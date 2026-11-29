@@ -1,0 +1,260 @@
+//go:build windows
+
+package hostfs
+
+import (
+	"strings"
+	"time"
+
+	"github.com/quasidock/runwhp/internal/fuse"
+)
+
+// intent is the change the guest's replayer is about to replay, with its
+// names resolved to host paths. The host has made it already; see
+// fuse.Replayer.
+type intent struct {
+	in     fuse.Intent
+	target path  // the name made or removed, or the rename's new name
+	old    path  // the rename's old name
+	node   *node // the node shown for the rename's old name, once looked up
+}
+
+// ghostIno marks the inode numbers of nodes for files the host no longer
+// has, which no file id gives.
+const ghostIno = 1 << 63
+
+// Intend implements fuse.Replayer.
+func (fs *FS) Intend(c fuse.Context, in fuse.Intent) error {
+	if in.Op == "" {
+		fs.mu.Lock()
+		fs.intent = nil
+		fs.mu.Unlock()
+		return nil
+	}
+	it := &intent{in: in}
+	var err error
+	if it.target, err = fs.resolve(in.Path); err != nil {
+		return err
+	}
+	if in.Op == fuse.IntentRename {
+		if it.old, err = fs.resolve(in.Old); err != nil {
+			return err
+		}
+	}
+	fs.mu.Lock()
+	fs.intent = it
+	fs.mu.Unlock()
+	return nil
+}
+
+// resolve turns a path relative to the root of all shares, beginning with a
+// share's index, into the host path of a name in a directory share.
+func (fs *FS) resolve(rel string) (path, error) {
+	elems := strings.Split(rel, "/")
+	sh, err := fs.shareNamed(elems[0])
+	if err != nil {
+		return "", err
+	}
+	if len(elems) < 2 {
+		return "", fuse.EINVAL // a share's root is neither made nor removed
+	}
+	if sh.File {
+		return "", fuse.ENOTDIR
+	}
+	p := sh.root
+	for _, e := range elems[1:] {
+		if e == "" || e == "." || e == ".." {
+			return "", fuse.EINVAL
+		}
+		hn, err := hostName(e)
+		if err != nil {
+			return "", err
+		}
+		p = p.child(hn)
+	}
+	return p, nil
+}
+
+func samePath(a, b path) bool { return a != "" && strings.EqualFold(string(a), string(b)) }
+
+// replayLookup answers the replayer's LOOKUP of target in p, if the intent
+// names it: the name as it was before the change.
+func (fs *FS) replayLookup(p *node, target path) (fuse.Entry, error, bool) {
+	fs.mu.Lock()
+	it := fs.intent
+	fs.mu.Unlock()
+	switch {
+	case it == nil:
+		return fuse.Entry{}, nil, false
+	case samePath(target, it.target) && it.in.Op != fuse.IntentRemove:
+		return fuse.Entry{}, fuse.ENOENT, true // not made yet
+	case samePath(target, it.old):
+		// The file renamed, as it is now at its new name.
+		st, err := statPath(it.target)
+		var stp *fileStat
+		if err == nil {
+			stp = &st
+			// The node the guest knows the file by, if it does, so that
+			// a watch on the file itself sees it move.
+			fs.mu.Lock()
+			n := fs.byKey[nodeKey{p.share, st.key}]
+			if n != nil && n.parent != nil && fs.intent == it {
+				n.lookups++
+				it.node = n
+				fs.mu.Unlock()
+				return fuse.Entry{Node: n.id, Attr: fs.attr(&st)}, nil, true
+			}
+			fs.mu.Unlock()
+		}
+		n, a := fs.ghost(p, baseName(target), it.in.Mode, stp)
+		fs.mu.Lock()
+		if fs.intent == it {
+			it.node = n
+		}
+		fs.mu.Unlock()
+		return fuse.Entry{Node: n.id, Attr: a}, nil, true
+	case samePath(target, it.target):
+		// The file removed, which the host no longer has.
+		n, a := fs.ghost(p, baseName(target), it.in.Mode, nil)
+		return fuse.Entry{Node: n.id, Attr: a}, nil, true
+	}
+	return fuse.Entry{}, nil, false
+}
+
+// ghost makes a node, with one lookup counted, for name in p, as the
+// replayer must be shown it, though the host has no such file there now:
+// the file st, if the host has it elsewhere, or a file of the type mode
+// otherwise. No file id leads to it, so a lookup by anyone else finds the
+// host's file, if any, as it is.
+func (fs *FS) ghost(p *node, name string, mode uint32, st *fileStat) (*node, fuse.Attr) {
+	var a fuse.Attr
+	if st != nil {
+		a = fs.attr(st)
+	}
+	if st == nil || a.Mode&fuse.ModeType != mode&fuse.ModeType {
+		owner := fs.owner.Load()
+		now := time.Now()
+		perm := uint32(defaultFileMode)
+		if mode&fuse.ModeType == fuse.ModeDir {
+			perm = defaultDirMode
+		}
+		a = fuse.Attr{Mode: mode&fuse.ModeType | perm, Nlink: 1, Atime: now, Mtime: now, Ctime: now,
+			UID: uint32(owner >> 32), GID: uint32(owner)}
+		st = nil
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	n := &node{id: fs.nextID, share: p.share, parent: p, name: name, lookups: 1,
+		dir: mode&fuse.ModeType == fuse.ModeDir}
+	if st != nil {
+		n.key = st.key
+	}
+	fs.nextID++
+	p.kids++
+	fs.nodes[n.id] = n
+	if a.Ino == 0 {
+		a.Ino = ghostIno | n.id
+	}
+	return n, a
+}
+
+// replayCreate answers the replayer's MKNOD, MKDIR, SYMLINK or CREATE of
+// name in parent: the file the host made, as it is now, or a node of the
+// type asked for if the host has removed it again, as a change to come will
+// replay.
+func (fs *FS) replayCreate(parent uint64, name string, mode uint32) (fuse.Entry, error) {
+	p, target, err := fs.child(parent, name, false)
+	if err != nil {
+		return fuse.Entry{}, err
+	}
+	if p == fs.root {
+		return fuse.Entry{}, fuse.EROFS
+	}
+	fs.mu.Lock()
+	it := fs.intent
+	ok := it != nil && it.in.Op == fuse.IntentCreate && samePath(target, it.target)
+	if ok {
+		fs.intent = nil
+	}
+	fs.mu.Unlock()
+	if !ok {
+		return fuse.Entry{}, fuse.EPERM
+	}
+	if st, err := statPath(target); err == nil && fs.attr(&st).Mode&fuse.ModeType == mode&fuse.ModeType {
+		return fs.entry(p, baseName(target), &st), nil
+	}
+	n, a := fs.ghost(p, baseName(target), mode, nil)
+	return fuse.Entry{Node: n.id, Attr: a}, nil
+}
+
+// replayRemove answers the replayer's UNLINK or RMDIR: the host has removed
+// the file already.
+func (fs *FS) replayRemove(parent uint64, name string) error {
+	_, target, err := fs.child(parent, name, false)
+	if err != nil {
+		return err
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	it := fs.intent
+	if it == nil || it.in.Op != fuse.IntentRemove || !samePath(target, it.target) {
+		return fuse.EPERM
+	}
+	fs.intent = nil
+	return nil
+}
+
+// replayRename answers the replayer's RENAME: the host has renamed the file
+// already, and only the node the guest knows it by moves.
+func (fs *FS) replayRename(parent uint64, name string, newParent uint64, newName string) error {
+	p, src, err := fs.child(parent, name, false)
+	if err != nil {
+		return err
+	}
+	np, dst, err := fs.child(newParent, newName, false)
+	if err != nil {
+		return err
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	it := fs.intent
+	if it == nil || it.in.Op != fuse.IntentRename || !samePath(src, it.old) || !samePath(dst, it.target) {
+		return fuse.EPERM
+	}
+	fs.intent = nil
+	n := it.node
+	if n == nil || fs.nodes[n.id] != n {
+		// The guest knew the old name already, so did not look it up.
+		n = nil
+		old := baseName(src)
+		for _, m := range fs.nodes {
+			if m.parent == p && strings.EqualFold(m.name, old) {
+				n = m
+				break
+			}
+		}
+	}
+	if n == nil {
+		return nil
+	}
+	if n.parent != np {
+		oldParent := n.parent
+		oldParent.kids--
+		np.kids++
+		n.parent = np
+		fs.reapLocked(oldParent)
+	}
+	n.name = baseName(dst)
+	return nil
+}
+
+// replayOpen opens a file for the replayer: a handle on nothing, as the
+// replayer reads and writes nothing.
+func (fs *FS) replayOpen() uint64 {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fh := fs.nextFH
+	fs.nextFH++
+	fs.handles[fh] = &handle{}
+	return fh
+}

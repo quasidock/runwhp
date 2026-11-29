@@ -277,9 +277,11 @@ func (e Errno) Error() string {
 }
 
 // Context is who made a request: the calling process's fsuid, fsgid and pid
-// in the guest.
+// in the guest. Replay is set when that is the replayer, which replays a
+// change made elsewhere rather than making one; see ReplayXattr.
 type Context struct {
 	UID, GID, PID uint32
+	Replay        bool
 }
 
 // Attr is a file's attributes, as stat(2) reports them.

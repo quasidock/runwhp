@@ -152,10 +152,11 @@ type Server struct {
 	// nanoseconds. Zero means 100, as NTFS and ReFS keep them.
 	TimeGran uint32
 
-	counts  [maxOpcode]atomic.Uint64
-	nanos   [maxOpcode]atomic.Int64 // time spent serving each opcode
-	failed  atomic.Uint64
-	readBuf sync.Pool
+	counts   [maxOpcode]atomic.Uint64
+	nanos    [maxOpcode]atomic.Int64 // time spent serving each opcode
+	failed   atomic.Uint64
+	readBuf  sync.Pool
+	replayer atomic.Uint32 // the replayer's process id, or 0; see ReplayXattr
 }
 
 func (s *Server) logf(format string, a ...any) {
@@ -207,6 +208,9 @@ func (s *Server) Serve(req []byte, reply [][]byte) uint32 {
 	unique := h.u64()
 	node := h.u64()
 	c := Context{UID: h.u32(), GID: h.u32(), PID: h.u32()}
+	if r := s.replayer.Load(); r != 0 && c.PID == r {
+		c.Replay = true
+	}
 	if int(total) >= inHeaderLen && int(total) < len(req) {
 		req = req[:total]
 	}
@@ -281,7 +285,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 			return nil, EINVAL
 		}
 		e, err := s.FS.Lookup(c, node, name)
-		if errors.Is(err, ENOENT) {
+		if errors.Is(err, ENOENT) && !c.Replay {
 			// Let the guest remember that the name does not exist.
 			w.entry(&Entry{}, t, 0)
 			return w.b, nil
@@ -402,7 +406,13 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 			}
 			// The page cache survives across opens; with AUTO_INVAL_DATA
 			// the kernel drops it when the file's size or mtime changes.
+			// A replayer opens a file another changed: its pages go, as
+			// the SETATTR that follows tells the kernel the new times
+			// without it comparing them.
 			openFlags = s.keepCache()
+			if c.Replay {
+				openFlags = 0
+			}
 		} else {
 			fh, err = s.FS.Opendir(c, node)
 		}
@@ -426,7 +436,11 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		}
 		w.entry(&e, t, t)
 		w.u64(fh)
-		w.u32(s.keepCache())
+		if c.Replay {
+			w.u32(0)
+		} else {
+			w.u32(s.keepCache())
+		}
 		w.u32(0)
 		return w.b, nil
 	case opWrite:
@@ -613,6 +627,9 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if r.bad || int(size) > len(r.b) {
 			return nil, EINVAL
 		}
+		if node == RootID && name == ReplayXattr {
+			return nil, s.replayXattr(c, r.b[:size])
+		}
 		return nil, s.FS.Setxattr(c, node, name, r.b[:size], flags)
 	case opReaddir, opReaddirplus:
 		fh, off, size := r.u64(), r.u64(), r.u32()
@@ -644,6 +661,8 @@ func (s *Server) init(r *reader) ([]byte, error) {
 	if r.bad || major < kernelVersion {
 		return nil, EPROTO
 	}
+	s.replayer.Store(0) // a new mount, whose replayer has yet to claim
+
 	w := &writer{}
 	w.u32(kernelVersion)
 	w.u32(min(minor, minorVersion))

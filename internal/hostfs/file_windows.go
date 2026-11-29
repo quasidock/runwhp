@@ -94,6 +94,9 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 	if n == fs.root {
 		return 0, fuse.EISDIR
 	}
+	if c.Replay {
+		return fs.replayOpen(), nil
+	}
 	if writes(flags) && n.share.ReadOnly {
 		return 0, fuse.EROFS
 	}
@@ -115,6 +118,13 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 }
 
 func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uint32) (fuse.Entry, uint64, error) {
+	if c.Replay {
+		e, err := fs.replayCreate(parent, name, fuse.ModeFile|mode&0o7777)
+		if err != nil {
+			return fuse.Entry{}, 0, err
+		}
+		return e, fs.replayOpen(), nil
+	}
 	p, target, err := fs.child(parent, name, true)
 	if err != nil {
 		return fuse.Entry{}, 0, err

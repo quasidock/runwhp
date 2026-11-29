@@ -92,6 +92,7 @@ type FS struct {
 	nextID  uint64
 	handles map[uint64]*handle
 	nextFH  uint64
+	intent  *intent // the replayer's, if any; see replay_windows.go
 
 	// owner is the default owner, uid<<32 | gid, of files without WSL
 	// metadata. Init sets it through guestspec.OwnerXattr.
@@ -337,6 +338,11 @@ func (fs *FS) Lookup(c fuse.Context, parent uint64, name string) (fuse.Entry, er
 		sh.node.lookups++
 		fs.mu.Unlock()
 		return fuse.Entry{Node: sh.node.id, Attr: fs.attr(&st)}, nil
+	}
+	if c.Replay {
+		if e, err, ok := fs.replayLookup(p, target); ok {
+			return e, err
+		}
 	}
 	st, err := statPath(target)
 	if err != nil {

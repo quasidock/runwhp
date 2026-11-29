@@ -14,6 +14,9 @@ import (
 )
 
 func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, error) {
+	if c.Replay {
+		return fs.Getattr(c, id) // the change is the host's, made already
+	}
 	n, p, err := fs.getPath(id)
 	if err != nil {
 		return fuse.Attr{}, err
@@ -145,6 +148,9 @@ func dup(h windows.Handle) (windows.Handle, error) {
 // and counts a lookup of it. If then fails, the file is removed again.
 func (fs *FS) create(c fuse.Context, parent uint64, name string, mode uint32, rdev []uint32,
 	then func(windows.Handle) error) (fuse.Entry, error) {
+	if c.Replay {
+		return fs.replayCreate(parent, name, mode)
+	}
 	p, target, err := fs.child(parent, name, true)
 	if err != nil {
 		return fuse.Entry{}, err
@@ -371,14 +377,23 @@ func (fs *FS) unlink(parent uint64, name string, dir bool) error {
 }
 
 func (fs *FS) Unlink(c fuse.Context, parent uint64, name string) error {
+	if c.Replay {
+		return fs.replayRemove(parent, name)
+	}
 	return fs.unlink(parent, name, false)
 }
 
 func (fs *FS) Rmdir(c fuse.Context, parent uint64, name string) error {
+	if c.Replay {
+		return fs.replayRemove(parent, name)
+	}
 	return fs.unlink(parent, name, true)
 }
 
 func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint64, newName string, flags uint32) error {
+	if c.Replay {
+		return fs.replayRename(parent, name, newParent, newName)
+	}
 	if flags&^fuse.RenameNoreplace != 0 {
 		return fuse.EINVAL // RENAME_EXCHANGE and RENAME_WHITEOUT
 	}
@@ -463,6 +478,9 @@ func (fs *FS) removeEmptyDir(p path) error {
 }
 
 func (fs *FS) Link(c fuse.Context, id, newParent uint64, newName string) (fuse.Entry, error) {
+	if c.Replay {
+		return fuse.Entry{}, fuse.EPERM // a new link replays as a file made
+	}
 	n, src, err := fs.getPath(id)
 	if err != nil {
 		return fuse.Entry{}, err
