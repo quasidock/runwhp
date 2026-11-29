@@ -67,23 +67,29 @@ func truncate(h windows.Handle, size uint64) error {
 	return setInfo(h, classEndOfFile, b)
 }
 
-func (fs *FS) addHandle(h windows.Handle) uint64 {
+func (fs *FS) addHandle(h windows.Handle, key fileID, write bool) uint64 {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fh := fs.nextFH
 	fs.nextFH++
-	fs.handles[fh] = &handle{h: h}
+	fs.handles[fh] = &handle{h: h, key: key, write: write}
 	return fh
 }
 
 func (fs *FS) file(fh uint64) (windows.Handle, error) {
+	h, _, err := fs.fileKey(fh)
+	return h, err
+}
+
+// fileKey returns the handle fh, and the id of the file it is open on.
+func (fs *FS) fileKey(fh uint64) (windows.Handle, fileID, error) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	h := fs.handles[fh]
 	if h == nil || h.h == 0 {
-		return 0, fuse.EBADF
+		return 0, fileID{}, fuse.EBADF
 	}
-	return h.h, nil
+	return h.h, h.key, nil
 }
 
 func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
@@ -109,12 +115,15 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 		return 0, errno(err)
 	}
 	if flags&fuse.OTrunc != 0 {
-		if err := truncate(h, 0); err != nil {
+		end := fs.mine(nil, n.key)
+		err := truncate(h, 0)
+		end()
+		if err != nil {
 			windows.CloseHandle(h)
 			return 0, errno(err)
 		}
 	}
-	return fs.addHandle(h), nil
+	return fs.addHandle(h, n.key, writes(flags)), nil
 }
 
 func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uint32) (fuse.Entry, uint64, error) {
@@ -138,25 +147,30 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 		ea = lxMetadata(c.UID, c.GID, fuse.ModeFile|mode&0o7777)
 	}
 	access, fallback := fs.openAccess(flags)
+	end := fs.mine([]path{target})
 	h, created, err := open(target, access, disposition, windows.FILE_NON_DIRECTORY_FILE, windows.FILE_ATTRIBUTE_NORMAL, ea)
 	if err != nil && fallback != 0 && errors.Is(errno(err), fuse.EACCES) {
 		h, created, err = open(target, fallback, disposition, windows.FILE_NON_DIRECTORY_FILE, windows.FILE_ATTRIBUTE_NORMAL, ea)
 	}
 	if err != nil {
+		end()
 		return fuse.Entry{}, 0, errno(err)
 	}
 	if !created && flags&fuse.OTrunc != 0 {
 		if err := truncate(h, 0); err != nil {
+			end()
 			windows.CloseHandle(h)
 			return fuse.Entry{}, 0, errno(err)
 		}
 	}
 	st, err := statHandle(h)
 	if err != nil {
+		end()
 		windows.CloseHandle(h)
 		return fuse.Entry{}, 0, errno(err)
 	}
-	return fs.entry(p, baseName(target), &st), fs.addHandle(h), nil
+	end(st.key)
+	return fs.entry(p, baseName(target), &st), fs.addHandle(h, st.key, true), nil
 }
 
 func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, error) {
@@ -182,10 +196,11 @@ func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, e
 }
 
 func (fs *FS) Write(c fuse.Context, id, fh uint64, off int64, data []byte) (int, error) {
-	h, err := fs.file(fh)
+	h, key, err := fs.fileKey(fh)
 	if err != nil {
 		return 0, err
 	}
+	defer fs.mine(nil, key)()
 	n := 0
 	for n < len(data) {
 		at := off + int64(n)
@@ -219,6 +234,10 @@ func (fs *FS) Release(id, fh uint64) {
 	delete(fs.handles, fh)
 	fs.mu.Unlock()
 	if h != nil && h.h != 0 {
+		if h.write {
+			// Windows may note the last write's time as the file is closed.
+			defer fs.mine(nil, h.key)()
+		}
 		windows.CloseHandle(h.h)
 	}
 }

@@ -57,6 +57,7 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 		return fuse.Attr{}, errno(err)
 	}
 	cur := fs.attr(&st)
+	defer fs.mine(nil, st.key)()
 
 	if in.Valid&fuse.SetMode != 0 && cur.Mode&fuse.ModeType == fuse.ModeFile {
 		// The owner's write bit is also the read-only attribute, which is
@@ -167,6 +168,8 @@ func (fs *FS) create(c fuse.Context, parent uint64, name string, mode uint32, rd
 	if then != nil {
 		access |= windows.FILE_WRITE_DATA | windows.FILE_WRITE_ATTRIBUTES
 	}
+	end := fs.mine([]path{target})
+	defer func() { end() }()
 	h, _, err := open(target, access, windows.FILE_CREATE, options, attrs, ea)
 	if err != nil {
 		return fuse.Entry{}, errno(err)
@@ -184,6 +187,8 @@ func (fs *FS) create(c fuse.Context, parent uint64, name string, mode uint32, rd
 	if err != nil {
 		return fuse.Entry{}, errno(err)
 	}
+	end(st.key)
+	end = func(...fileID) {}
 	return fs.entry(p, baseName(target), &st), nil
 }
 
@@ -351,6 +356,8 @@ func (fs *FS) unlink(parent uint64, name string, dir bool) error {
 	if err != nil {
 		return err
 	}
+	end := fs.mine([]path{target})
+	defer func() { end() }()
 	h, _, err := open(target, statAccess|windows.DELETE|windows.FILE_WRITE_ATTRIBUTES, windows.FILE_OPEN, 0, 0, nil)
 	if err != nil {
 		return errno(err)
@@ -367,6 +374,8 @@ func (fs *FS) unlink(parent uint64, name string, dir bool) error {
 	case !dir && isDir:
 		return fuse.EISDIR
 	}
+	end(st.key)
+	end = func(...fileID) {}
 	if err := remove(h); err != nil {
 		return errno(err)
 	}
@@ -408,6 +417,8 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 	if p.share != np.share {
 		return fuse.EXDEV
 	}
+	end := fs.mine([]path{src, dst})
+	defer func() { end() }()
 	h, _, err := open(src, statAccess|windows.DELETE, windows.FILE_OPEN, 0, 0, nil)
 	if err != nil {
 		return errno(err)
@@ -450,6 +461,8 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 		}
 		return errno(err)
 	}
+	end(st.key)
+	end = func(...fileID) {}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	if oldErr == nil && old.key != st.key {
@@ -492,6 +505,8 @@ func (fs *FS) Link(c fuse.Context, id, newParent uint64, newName string) (fuse.E
 	if n == fs.root || n.share != np.share {
 		return fuse.Entry{}, fuse.EXDEV
 	}
+	end := fs.mine([]path{dst}, n.key)
+	defer func() { end() }()
 	h, _, err := open(src, statAccess|windows.FILE_WRITE_ATTRIBUTES, windows.FILE_OPEN, 0, 0, nil)
 	if err != nil {
 		return fuse.Entry{}, errno(err)

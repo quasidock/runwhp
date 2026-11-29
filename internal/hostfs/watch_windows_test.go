@@ -1,0 +1,186 @@
+//go:build windows
+
+package hostfs
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/quasidock/runwhp/internal/fuse"
+	"github.com/quasidock/runwhp/internal/guestspec"
+)
+
+// watching starts fs's watcher and returns its changes as they come.
+func watching(t *testing.T, fs *FS) <-chan guestspec.WatchChange {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	c := make(chan guestspec.WatchChange, 1024)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fs.Watch(ctx, func(cs []guestspec.WatchChange) {
+			for _, ch := range cs {
+				c <- ch
+			}
+		})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	time.Sleep(50 * time.Millisecond) // the watches are set up
+	return c
+}
+
+// expect waits for a change to path with op, skipping others, and fails
+// after a while.
+func expect(t *testing.T, c <-chan guestspec.WatchChange, op, path string) guestspec.WatchChange {
+	t.Helper()
+	timeout := time.After(3 * time.Second)
+	var seen []string
+	for {
+		select {
+		case ch := <-c:
+			if ch.Op == op && ch.Path == path {
+				return ch
+			}
+			seen = append(seen, ch.Op+" "+ch.Path)
+		case <-timeout:
+			t.Fatalf("no %s %q; saw %v", op, path, seen)
+		}
+	}
+}
+
+// quiet fails if any change comes within d.
+func quiet(t *testing.T, c <-chan guestspec.WatchChange, d time.Duration, what string) {
+	t.Helper()
+	timeout := time.After(d)
+	for {
+		select {
+		case ch := <-c:
+			t.Errorf("%s: unexpected change %+v", what, ch)
+		case <-timeout:
+			return
+		}
+	}
+}
+
+func TestWatchHostChanges(t *testing.T) {
+	dir := testDir(t)
+	write(t, filepath.Join(dir, "sub", "old"), "x")
+	fs := newFS(t, Share{Path: dir})
+	c := watching(t, fs)
+
+	write(t, filepath.Join(dir, "a.txt"), "hello")
+	ch := expect(t, c, guestspec.WatchCreate, "a.txt")
+	if ch.Mode != fuse.ModeFile || ch.Ino == 0 || ch.Dir == 0 {
+		t.Errorf("create: mode %o, ino %d, dir %d", ch.Mode, ch.Ino, ch.Dir)
+	}
+	if root := walk(t, fs, "0"); ch.Dir != root.Attr.Ino {
+		t.Errorf("create's dir %d, want the share root's %d", ch.Dir, root.Attr.Ino)
+	}
+	if f := walk(t, fs, "0/a.txt"); ch.Ino != f.Attr.Ino {
+		t.Errorf("create's ino %d, want %d", ch.Ino, f.Attr.Ino)
+	}
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello again"), 0o644)
+	expect(t, c, guestspec.WatchModify, "a.txt")
+	os.Mkdir(filepath.Join(dir, "d"), 0o755)
+	if ch := expect(t, c, guestspec.WatchCreate, "d"); ch.Mode != fuse.ModeDir {
+		t.Errorf("mkdir: mode %o", ch.Mode)
+	}
+	os.Rename(filepath.Join(dir, "sub", "old"), filepath.Join(dir, "sub", "new"))
+	if ch := expect(t, c, guestspec.WatchRename, "sub/new"); ch.Old != "sub/old" {
+		t.Errorf("rename from %q", ch.Old)
+	}
+	os.Remove(filepath.Join(dir, "a.txt"))
+	expect(t, c, guestspec.WatchRemove, "a.txt")
+	// A name Windows forbids shows as the guest names it.
+	write(t, filepath.Join(dir, "q"+string(rune(0xf000+'?'))), "")
+	expect(t, c, guestspec.WatchCreate, "q?")
+}
+
+// The guest's own changes, through hostfs, raise none; a host change to a
+// file the guest wrote just before does.
+func TestWatchOwnChanges(t *testing.T) {
+	dir := testDir(t)
+	fs := newFS(t, Share{Path: dir})
+	share := walk(t, fs, "0")
+	c := watching(t, fs)
+
+	e, fh, err := fs.Create(ctx, share.Node, "mine", fuse.OWronly, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := fs.Write(ctx, e.Node, fh, int64(i*8), []byte("abcdefgh")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs.Release(e.Node, fh)
+	if _, err := fs.Setattr(ctx, e.Node, fuse.SetattrIn{Valid: fuse.SetSize, Size: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Mkdir(ctx, share.Node, "dir", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Rename(ctx, share.Node, "mine", walk(t, fs, "0/dir").Node, "moved", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Unlink(ctx, walk(t, fs, "0/dir").Node, "moved"); err != nil {
+		t.Fatal(err)
+	}
+	quiet(t, c, 500*time.Millisecond, "the guest's own changes")
+
+	// The host writes to a file the guest wrote to a moment before.
+	e, fh, err = fs.Create(ctx, share.Node, "both", fuse.OWronly, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.Write(ctx, e.Node, fh, 0, []byte("guest"))
+	fs.Release(e.Node, fh)
+	time.Sleep(50 * time.Millisecond)
+	os.WriteFile(filepath.Join(dir, "both"), []byte("host"), 0o644)
+	expect(t, c, guestspec.WatchModify, "both")
+}
+
+func TestWatchFileShare(t *testing.T) {
+	dir := testDir(t)
+	write(t, filepath.Join(dir, "conf"), "a")
+	fs := newFS(t, Share{Path: filepath.Join(dir, "conf"), File: true})
+	c := watching(t, fs)
+	write(t, filepath.Join(dir, "other"), "x")
+	os.WriteFile(filepath.Join(dir, "conf"), []byte("b"), 0o644)
+	ch := expect(t, c, guestspec.WatchModify, "")
+	if ch.Share != 0 {
+		t.Errorf("share %d", ch.Share)
+	}
+	// Replaced, as an editor saves it.
+	write(t, filepath.Join(dir, "conf.tmp"), "c")
+	os.Rename(filepath.Join(dir, "conf.tmp"), filepath.Join(dir, "conf"))
+	expect(t, c, guestspec.WatchModify, "")
+	quiet(t, c, 300*time.Millisecond, "a file share's directory's other files")
+}
+
+// Watch ends with its context, and when a share's directory goes.
+func TestWatchEnds(t *testing.T) {
+	dir := testDir(t)
+	sub := filepath.Join(dir, "s")
+	os.Mkdir(sub, 0o755)
+	fs := newFS(t, Share{Path: sub})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan WatchStats)
+	go func() { done <- fs.Watch(ctx, func([]guestspec.WatchChange) {}) }()
+	time.Sleep(50 * time.Millisecond)
+	if err := os.RemoveAll(sub); err != nil && !strings.Contains(err.Error(), "denied") {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Watch did not return")
+	}
+}

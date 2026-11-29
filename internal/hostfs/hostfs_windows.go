@@ -69,8 +69,10 @@ type nodeKey struct {
 }
 
 type handle struct {
-	h   windows.Handle // 0 for a directory
-	dir *dirHandle
+	h     windows.Handle // 0 for a directory
+	dir   *dirHandle
+	key   fileID // the file's
+	write bool   // opened for writing
 }
 
 // FS is a fuse.FileSystem over the shares.
@@ -97,6 +99,11 @@ type FS struct {
 	// owner is the default owner, uid<<32 | gid, of files without WSL
 	// metadata. Init sets it through guestspec.OwnerXattr.
 	owner atomic.Uint64
+
+	// watching is set once Watch runs, and own is then what the guest
+	// changes, which the watcher leaves out; see watch_windows.go.
+	watching atomic.Bool
+	own      owned
 }
 
 // New opens the shares. logf, when set, reports problems the guest only
@@ -110,6 +117,7 @@ func New(shares []Share, logf func(format string, a ...any)) (*FS, error) {
 		nextID:  fuse.RootID + 1,
 		handles: map[uint64]*handle{},
 		nextFH:  1,
+		own:     owned{files: map[fileID]*ownOp{}, names: map[string]*ownOp{}},
 	}
 	if fs.logf == nil {
 		fs.logf = func(string, ...any) {}
