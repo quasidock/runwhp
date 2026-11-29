@@ -105,8 +105,12 @@ func cmdStart(o options) int {
 	err = cmd.Start()
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		// containerd's job does not let its children leave it; the task
-		// then ends with containerd.
-		cmd.SysProcAttr.CreationFlags &^= breakawayFromJob
+		// then ends with containerd. A command is started once, even if
+		// starting it failed.
+		again := exec.Command(cmd.Path, cmd.Args[1:]...)
+		again.Dir, again.Env = cmd.Dir, cmd.Env
+		again.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess | windows.CREATE_NEW_PROCESS_GROUP}
+		cmd = again
 		err = cmd.Start()
 	}
 	if err != nil {
