@@ -77,9 +77,10 @@
   `tar -x` of them 72 s, against 0.27 ms, 0.7 ms, 0.18 s and 30 s on a bind
   mount. Reads and writes move about 200 MB/s, the guest's vsock taking
   what reaches it in 4 KiB pieces.
-- A container sees no inotify events for other containers' changes to a
-  shared volume, nor their writes through shared memory mappings until
-  they sync them.
+- A container sees other containers' writes to a shared volume through
+  shared memory mappings only once they sync them, and no inotify event
+  for them. The events for their other changes come in batches, every
+  20 ms at most, tens of milliseconds after the change.
 - A shared volume stays shared: it cannot be made a container's alone
   again but by making it anew.
 - When a shared volume's server dies, its containers get I/O errors from
@@ -109,9 +110,24 @@
   container has cached; see [Delegated mounts](../README.md#delegated-mounts).
   Large writes followed by an `fsync` take about twice as long on one,
   copied into the guest's page cache first.
-- Host changes in bind mounts raise no inotify events in the container.
-  Extended attributes cannot be set there, and file locks are not shared with
-  host programs.
+- Host changes in bind mounts raise inotify events only as init replays
+  them, in batches, about 22 ms after the change, and at about 700 files a
+  second when the host makes many at once; see [Watching
+  files](../README.md#watching-files). Only what something in the
+  container watches as the batch comes is replayed: files the host makes in
+  a directory a moment after it made the directory, before a watcher
+  watched it, raise nothing, and the watcher reads the directory, as on
+  Linux. Only what Windows reports is: on ReFS, a move is a removal and a
+  creation, and a rename over a file the file's removal and a write; a
+  change to a file's attributes alone is a write; extended attributes
+  raise nothing; and changes Windows loses, having too many to keep at
+  once, are lost. A host change to a name within 2 s of the container's
+  own, or to a file while the container writes to it, is taken as the
+  container's and raises nothing.
+- While a container runs, each directory it binds is held open by its
+  watcher, so Windows refuses to rename the directory above it.
+- Extended attributes cannot be set in bind mounts, and file locks are not
+  shared with host programs.
 - The kernel's first fetch needs ghcr.io, unless `--kernel` names one. A new
   kernel build reaches runwhp only when someone moves the pin in
   `internal/kernel/pin.go`, and the pinned digest is the only check on it:

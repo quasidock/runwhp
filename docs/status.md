@@ -1,5 +1,21 @@
 # Status
 
+- **Iteration 28** (2026-11-29): file watchers see changes made
+  elsewhere. A file saved on Windows into a bind mount raises inotify
+  events in the container, as one saved there would, so nodemon, vite's
+  and webpack's hot reload, `tsc --watch`, air, fsnotify and watchdog see
+  it without polling, and read what changed at once; so do changes
+  another container makes to a shared volume. The kernel stays
+  unmodified: the container's runwhp watches the bind mounts' directories
+  with `ReadDirectoryChangesW`, and a shared volume's server tells each
+  container what the others changed; init, on a vsock port of its own,
+  replays each change something watches through the guest's own file
+  system, from a thread whose requests runwhp's file systems answer as the
+  change, made already, would have them. The container's own changes come
+  once, so a watcher writing into what it watches does not loop. On large
+  ReFS volumes lookups no longer open the files they look up. See
+  [Watching files](../README.md#watching-files) and [Iteration 28
+  results](#iteration-28-results).
 - **Iteration 27** (2026-11-29): containers that outlive a logoff, and
   start again as Docker's daemon starts them. `runwhp daemon enable` has
   Windows start a daemon for the store, at boot and as the user logs on,
@@ -2579,3 +2595,132 @@ Starting a container's runwhp from a job that lets nothing leave it, as
 TestDaemonStartsBackground does without the daemon, failed, as Go starts
 a command once, even when starting it failed; a shared volume's server
 and the containerd shim's task retried the same way, and are fixed too.
+
+## Iteration 28 results
+
+Measured on the test machine with runwhp's kernel, from Git Bash, the
+store on NTFS (`C:`), with binds of a directory on NTFS (`C:`) and on
+ReFS (`E:`). "Iteration 27" is that iteration's build, run in turn with
+this one.
+
+Watching costs a run nothing measurable. `run --rm -m 512m alpine:3.20
+true`, ten runs, twenty with the ReFS bind:
+
+| Bind | Iteration 27 | Iteration 28 |
+| --- | --- | --- |
+| none | 188-206 ms | 183-212 ms |
+| NTFS | 188-203 ms | 191-206 ms |
+| ReFS | 188-212 ms | 184-208 ms |
+
+Nor does it slow the container's own writes to a bind, though runwhp
+notes each, three runs each:
+
+| Measurement | Iteration 27 | Iteration 28 |
+| --- | --- | --- |
+| 820-byte writes x10,000, NTFS | 1.12-1.28 s | 1.13-1.37 s |
+| the same, ReFS | 1.13-1.21 s | 1.27-1.28 s |
+| 200 MB in 1 MiB writes, then `fsync`, NTFS | 0.41-0.42 s | 0.41-0.43 s |
+| the same, ReFS | 0.43-0.49 s | 0.42-0.52 s |
+
+A container's runwhp, its bind watched and nothing changing, used
+0.1-0.6 s of CPU in 30 s, as did iteration 27's, 0.02-0.25 s, and this
+build's with `RUNWHP_WATCH=0`: what its guest does when idle varies more
+than the watching costs.
+
+From a write on the host to the event in the container, 180 writes to
+files the container knows, timed by the host's clock and the guest's,
+which follows it to within a millisecond:
+
+| Bind | p50 | p90 | p99 | max |
+| --- | --- | --- | --- | --- |
+| NTFS | 21.9 ms | 22.6 ms | 23.2 ms | 23.5 ms |
+| ReFS | 22.3 ms | 23.2 ms | 23.8 ms | 24.0 ms |
+
+The 20 ms the watcher waits for the rest of a change, as an editor's save
+is several, is nearly all of it: Windows reports a write within a
+millisecond, and init replays it in about one.
+
+Files made on the host at once, into a directory the container watches,
+each one's creation seen:
+
+| Files | Bind | Made in | The last event after the first file |
+| --- | --- | --- | --- |
+| 1,000 | NTFS | 0.60 s | 1.19 s |
+| 1,000 | ReFS | 0.29 s | 1.65 s |
+| 10,000 | NTFS | 5.84 s | 13.95 s |
+| 10,000 | ReFS | 3.02 s | 15.87 s |
+
+Replays go at about 700 files a second, each a few requests to the host
+on the vCPU that sends them. A directory nothing watches costs none: init
+replays only what its census of the guest's inotify watches names.
+
+A container on a shared volume making 1,000 files took 5.70-6.48 s with
+another container watching the volume, against 5.80-5.86 s alone: the
+server notes each change and sends the watching container a batch every
+20 ms. The watcher saw 983 of the 1,000: those made in their new
+directory before it had watched the directory, as inotify's watchers on
+Linux miss them, and find them as they read it.
+
+runwhp.exe is 24.97 MB, 0.19 MB more than in iteration 27, and
+runwhp-init 3.69 MB, 78 KB more.
+
+Spikes, before any commit, settled the design: replaying each kind of
+change raises the event a native one does, through read-only and
+delegated binds too, on runwhp's kernel and on WSL's, the content fresh
+at once; `ReadDirectoryChangesExW`'s extended records come on NTFS and
+not on ReFS; `/proc/*/fdinfo` names each watch's inode; and a write's
+change time against when the guest's own last write to the file returned
+tells the guest's changes from the host's. See [findings](findings.md).
+
+The end-to-end suite turned up what the spikes had not, now fixed: ReFS
+records no removal of a directory a handle was open on as it went, which
+the watcher's own stats, and hostfs's lookups, opened on a large ReFS
+volume, whose 128-bit file ids give no stat by name; a name a process in
+the container looked for as the host renamed it, remembered as missing,
+stopped the rename's replay; a replayed truncate cleared setuid bits
+through a ghost; a shared volume's server showed a directory removed
+since with no links, which the guest took for its removal; and the case
+and rename records ReFS and NTFS give. The store's records of containers,
+networks and volumes, renamed into place just after they are written, or
+aside to be removed, now wait out what briefly holds their files, an
+antivirus scanner say, which the suite's new tests, making thousands of
+files, kept busy: they failed with "Access is denied" in 22 tests of the
+first matrix run.
+
+The new tests cover:
+
+- **Replay mode:** the replayer's claim, first only and anew after INIT;
+  intents and their encoding, with inode numbers; a missing name
+  uncached for the replayer; opens without the page cache; ghosts'
+  attributes uncached; notes over a stream, and an unknown kind ending
+  it. In hostfs: a file made, a directory, a ghost of one gone again, a
+  removal, a rename looked up and not, a known file's old name, a write's
+  truncate answered as the file is, a read-only share, a tree the host
+  removed walked through as the guest knew it, and a file looked up again
+  by name, and one made anew under it.
+- **The watcher:** decoding both kinds of records, a record cut short;
+  renames, moves, a modify merged, a modify after a rename, ReFS's and
+  NTFS's renames of case alone, a removal no record told of; host changes
+  seen with their inode numbers, the guest's own not, a host write after
+  the guest's seen, a file share, a watch ending, and a directory removed
+  while held open, on NTFS and ReFS.
+- **Init:** fdinfo parsing, the kernel's device encoding, which changes
+  it wants, and each change's syscalls and the events they raise.
+- **volfs:** notes to the sessions that replay and not to the one that
+  changed, and replays of a create, a removed tree, a rename and a write
+  to a file moved since, shown the nodes the guest knew.
+- **End to end:** an inotify watcher built for the guest; host changes
+  of every kind, an editor's save, a rename of case alone, a removed tree
+  and 1,000 files at once, each seen and read at once; the container's
+  own changes seen once; read-only, single-file and delegated binds, and
+  `RUNWHP_WATCH=0`; Node's `fs.watch`; and one container's changes to a
+  shared volume seen by another.
+
+The whole suite passes with 1, the default and 16 vCPUs on runwhp's
+kernel, and on the WSL kernel with its vsock modules, nerdctl's tests
+included, with the stores on ReFS (`E:`) but for nerdctl's, on NTFS: two
+runs of the matrix, after the fixes above, taking 172 s and 183 s, 177 s
+and 163 s, 250 s and 251 s, and 228 s and 217 s, and nerdctl's tests
+17-18 s each time. init's TestUntarAsGoArchive fails, as it does built
+from iteration 27: a directory's time in the archive it extracts comes
+out 0.2 ms off.

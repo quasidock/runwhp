@@ -975,3 +975,41 @@
   does not, and `on-failure` needs a non-zero exit within its maximum;
   a container whose task was found dead gets exit code 255 when containerd
   has none.
+- **A guest's own requests can raise the inotify events of a change made
+  elsewhere.** The kernel's virtio-fs has no notification queue, and its
+  FUSE invalidations raise no fsnotify event, but a process in the guest
+  making the change again does: mknod, mkdir, symlink, unlink, rmdir,
+  rename, and an open for writing, a truncate and a close, each raise what
+  Linux raises for them, on runwhp's kernel 6.18 and on WSL's 6.6, through
+  a mount the container bound read-only too, as the superblock stays
+  writable. The file system has only to recognize the requests, whose
+  header carries the calling thread's id in the mounter's pid namespace,
+  and answer them as the change, made already, would have them. Every
+  open the replayer's thread makes is answered so, so it must make no
+  other. A truncate's reply gives the kernel the file's new times without
+  its comparing them, so a same-size edit would stay cached for good: the
+  replayer's open drops the pages.
+- **`/proc/PID/fdinfo` of an inotify descriptor lists each watch's inode
+  and device**, `inotify wd:1 ino:HEX sdev:HEX ...`, the device in the
+  kernel's encoding, `MAJOR<<20 | MINOR`. Reading every process's took
+  0.3 ms with 60 processes and about 4 ms with 250 holding 1,200
+  descriptors.
+- **ReFS gives no extended change records.**
+  `ReadDirectoryChangesExW(ReadDirectoryNotifyExtendedInformation)` fails
+  there with `ERROR_INVALID_FUNCTION`; NTFS gives each record's file id,
+  its directory's, size, times and attributes. On both, a move to another
+  directory is the old name removed and the new added, a rename within one
+  the old renamed and the new; a directory is modified as its entries
+  change. ReFS records a rename over a file as the source removed and the
+  target modified, and one that changes case alone as the old renamed and
+  the new modified; NTFS as the old removed, then renamed. Both reported
+  10,000 files made at once, three records a file on NTFS, with no
+  overflow, into a 64 KiB buffer; the first record of a write came 0.5 ms
+  after it on NTFS, less on ReFS.
+- **ReFS never reports the removal of a directory a handle was open on as
+  it went**, even once the handle is closed; NTFS does. And a large ReFS
+  volume's 128-bit file ids give no stat by name, so a stat there opens the
+  file: a watcher that stats a directory as the host removes it, or a guest
+  looking it up, loses the record of its removal. A directory watched
+  with `ReadDirectoryChangesW` can be renamed and removed, but not the
+  directory above it: "Access is denied".
