@@ -57,6 +57,7 @@ const usage = `Usage:
   runwhp system prune [-a] [--volumes] [-f]     remove what nothing uses
   runwhp containerd [--address PIPE]            run a containerd of your own for nerdctl, through runwhp
   runwhp docker-api start|stop|status           serve Docker's Engine API, for the docker CLI and its kin
+  runwhp daemon status|stop                     the daemon that starts containers as Docker's does
 
 Run 'runwhp run -h' for the run flags, and 'runwhp image', 'runwhp volume'
 or 'runwhp network' for their commands. A container is named by its ID, a
@@ -163,6 +164,8 @@ func realMain(args []string) int {
 		return cmdSupervise(args[1:])
 	case "__volume":
 		return cmdVolumeServer(args[1:])
+	case "daemon":
+		return cmdDaemon(args[1:])
 	case "docker-api":
 		return cmdDockerAPI(args[1:])
 	case "__api-job":
