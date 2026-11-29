@@ -218,7 +218,22 @@ type watcher struct {
 	pending []hostEvent
 	wake    chan struct{}
 	stats   WatchStats
+	// dirs are directories reported modified a moment ago, by lower-cased
+	// host path, to look at again: see recheck.
+	dirs map[string]dirCheck
 }
+
+type dirCheck struct {
+	e     hostEvent
+	until time.Time
+}
+
+// dirRecheck is how often, and dirRecheckFor how long, a directory
+// reported modified is looked at again.
+const (
+	dirRecheck    = 250 * time.Millisecond
+	dirRecheckFor = 2 * time.Second
+)
 
 // Watch tells emit of the changes the host makes to the shares, other than
 // the guest's own, a batch at a time, until ctx is done; emit may take as
@@ -226,7 +241,7 @@ type watcher struct {
 // It returns once every share's watch has ended.
 func (fs *FS) Watch(ctx context.Context, emit func([]guestspec.WatchChange)) WatchStats {
 	fs.watching.Store(true)
-	w := &watcher{fs: fs, emit: emit, wake: make(chan struct{}, 1)}
+	w := &watcher{fs: fs, emit: emit, wake: make(chan struct{}, 1), dirs: map[string]dirCheck{}}
 	var wg sync.WaitGroup
 	for i, sh := range fs.shares {
 		wg.Add(1)
@@ -406,6 +421,7 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 	switch e.action {
 	case actionModified:
 		if n.ext && n.attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+			w.noteDir(e, only)
 			return e, false
 		}
 		var key fileID
@@ -428,12 +444,18 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 			key, changed = st.key, st.changed
 		}
 		if e.mode == fuse.ModeDir {
+			w.noteDir(e, only)
 			return e, false
 		}
 		if keyed && w.fs.ownFile(key, changed) || w.fs.ownPath(string(full), changed) {
 			return e, own()
 		}
 	default:
+		if e.action == actionRemoved || e.action == actionRenamedOld {
+			w.mu.Lock()
+			delete(w.dirs, strings.ToLower(e.full))
+			w.mu.Unlock()
+		}
 		if w.fs.ownName(string(full), seen) {
 			return e, own()
 		}
@@ -442,6 +464,50 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 		}
 	}
 	return e, true
+}
+
+// noteDir notes a directory reported modified, to look at again.
+func (w *watcher) noteDir(e hostEvent, only string) {
+	if only != "" {
+		return
+	}
+	w.mu.Lock()
+	w.dirs[strings.ToLower(e.full)] = dirCheck{e, time.Now().Add(dirRecheckFor)}
+	w.mu.Unlock()
+}
+
+// recheck looks again at the directories reported modified a moment ago:
+// one that is gone, that the guest knew, and that no record told of the
+// removal of, was removed while some program held it open, which ReFS
+// records nothing of, even as the program lets it go.
+func (w *watcher) recheck(now time.Time) {
+	w.mu.Lock()
+	var check []dirCheck
+	for k, d := range w.dirs {
+		if now.After(d.until) {
+			delete(w.dirs, k)
+			continue
+		}
+		check = append(check, d)
+	}
+	w.mu.Unlock()
+	var gone []hostEvent
+	for _, d := range check {
+		_, _, err := statName(path(d.e.full))
+		if err == nil || !errors.Is(errno(err), fuse.ENOENT) {
+			continue
+		}
+		w.mu.Lock()
+		_, still := w.dirs[strings.ToLower(d.e.full)]
+		delete(w.dirs, strings.ToLower(d.e.full))
+		w.mu.Unlock()
+		if still && w.fs.knownDir(d.e.full) {
+			e := d.e
+			e.action, e.mode, e.gone, e.ino = actionRemoved, fuse.ModeDir, true, 0
+			gone = append(gone, e)
+		}
+	}
+	w.add(gone)
 }
 
 // typeOf is the type of a file with Windows attributes attrs and reparse
@@ -490,12 +556,17 @@ func (w *watcher) add(evs []hostEvent) {
 func (w *watcher) flush(ctx context.Context) {
 	tick := time.NewTicker(ownForget)
 	defer tick.Stop()
+	dirs := time.NewTicker(dirRecheck)
+	defer dirs.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
 			w.fs.forgetOwn(now)
+			continue
+		case now := <-dirs.C:
+			w.recheck(now)
 			continue
 		case <-w.wake:
 		}

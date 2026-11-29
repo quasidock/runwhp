@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
@@ -183,4 +185,28 @@ func TestWatchEnds(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Watch did not return")
 	}
+}
+
+// A directory removed while a program held it open, which ReFS records no
+// removal of, is removed in the guest all the same.
+func TestWatchRemovedWhileOpen(t *testing.T) {
+	dir := testDir(t)
+	write(t, filepath.Join(dir, "d", "f"), "x")
+	fs := newFS(t, Share{Path: dir})
+	walk(t, fs, "0/d/f") // the guest knows it
+	c := watching(t, fs)
+	p, _ := windows.UTF16PtrFromString(filepath.Join(dir, "d"))
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	windows.CloseHandle(h)
+	expect(t, c, guestspec.WatchRemove, "d/f")
+	expect(t, c, guestspec.WatchRemove, "d")
 }
