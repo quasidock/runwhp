@@ -159,6 +159,46 @@ func TestReplay(t *testing.T) {
 	}
 }
 
+// A tree the host removed: the replayer walks to each file through the
+// directories the guest knew, and is shown each as the guest knew it.
+func TestReplayRemovedTree(t *testing.T) {
+	dir := testDir(t)
+	write(t, filepath.Join(dir, "d", "e", "f"), "x")
+	fs := newFS(t, Share{Path: dir})
+	share := walk(t, fs, "0")
+	d, e, f := walk(t, fs, "0/d"), walk(t, fs, "0/d/e"), walk(t, fs, "0/d/e/f")
+	if err := os.RemoveAll(filepath.Join(dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	intend(t, fs, fuse.IntentRemove, 0, "0/d/e/f", "")
+	got, err := fs.Lookup(replayer, share.Node, "d")
+	if err != nil || got.Node != d.Node || got.Attr.Mode&fuse.ModeType != fuse.ModeDir {
+		t.Fatalf("replayer's lookup of a removed directory on the way: %+v, %v; want node %d, a directory", got, err, d.Node)
+	}
+	if got, err = fs.Lookup(replayer, d.Node, "e"); err != nil || got.Node != e.Node {
+		t.Fatalf("lookup of e: %+v, %v", got, err)
+	}
+	if got, err = fs.Lookup(replayer, e.Node, "f"); err != nil || got.Node != f.Node || got.Attr.Mode&fuse.ModeType != fuse.ModeFile {
+		t.Fatalf("lookup of the removed file: %+v, %v", got, err)
+	}
+	if err := fs.Unlink(replayer, e.Node, "f"); err != nil {
+		t.Fatal(err)
+	}
+	// The directory, its type unknown to the host: shown as the guest knew it.
+	intend(t, fs, fuse.IntentRemove, 0, "0/d/e", "")
+	if got, err = fs.Lookup(replayer, d.Node, "e"); err != nil || got.Attr.Mode&fuse.ModeType != fuse.ModeDir {
+		t.Errorf("lookup of the removed directory: %+v, %v", got, err)
+	}
+	// One the guest never knew: a ghost directory on the way.
+	intend(t, fs, fuse.IntentRemove, 0, "0/x/y", "")
+	if got, err = fs.Lookup(replayer, share.Node, "x"); err != nil || got.Attr.Mode&fuse.ModeType != fuse.ModeDir || got.Attr.Ino&ghostIno == 0 {
+		t.Errorf("lookup of an unknown removed directory on the way: %+v, %v", got, err)
+	}
+	// Anyone else sees what the host has.
+	_, err = fs.Lookup(ctx, share.Node, "d")
+	wantErr(t, "another's lookup of the removed directory", err, fuse.ENOENT)
+}
+
 // A read-only share takes replays: they change nothing.
 func TestReplayReadOnly(t *testing.T) {
 	dir := testDir(t)

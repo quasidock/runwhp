@@ -58,6 +58,8 @@ type node struct {
 	// A link to a directory is not one: the guest resolves links itself,
 	// and the host must never follow one.
 	dir bool
+	// typ is the file's type, as the guest last saw it.
+	typ uint32
 	// slow is set when the file's last stat said Windows may have to fetch
 	// its data before it can be opened or read.
 	slow bool
@@ -133,7 +135,11 @@ func New(shares []Share, logf func(format string, a ...any)) (*FS, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", s.Path, err)
 		}
-		n := &node{id: fs.nextID, share: sh, key: st.key, pinned: true, dir: !s.File}
+		typ := uint32(fuse.ModeDir)
+		if s.File {
+			typ = fuse.ModeFile
+		}
+		n := &node{id: fs.nextID, share: sh, key: st.key, pinned: true, dir: !s.File, typ: typ}
 		fs.nextID++
 		fs.nodes[n.id] = n
 		fs.byKey[nodeKey{sh, st.key}] = n
@@ -268,6 +274,7 @@ func (fs *FS) attachLocked(parent *node, name string, st *fileStat) *node {
 	k := nodeKey{parent.share, st.key}
 	if n := fs.byKey[k]; n != nil {
 		n.dir = st.isDir() && !st.isLink()
+		n.typ = fs.attr(st).Mode & fuse.ModeType
 		n.slow = st.recalls()
 		if n.parent == nil { // a share's root, seen through a link
 			return n
@@ -283,7 +290,7 @@ func (fs *FS) attachLocked(parent *node, name string, st *fileStat) *node {
 		return n
 	}
 	n := &node{id: fs.nextID, share: parent.share, parent: parent, name: name, key: st.key, dir: st.isDir() && !st.isLink(),
-		slow: st.recalls()}
+		slow: st.recalls(), typ: fs.attr(st).Mode & fuse.ModeType}
 	fs.nextID++
 	parent.kids++
 	fs.nodes[n.id] = n

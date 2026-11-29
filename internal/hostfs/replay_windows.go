@@ -115,10 +115,47 @@ func (fs *FS) replayLookup(p *node, target path) (fuse.Entry, error, bool) {
 		return fuse.Entry{Node: n.id, Attr: a}, nil, true
 	case samePath(target, it.target):
 		// The file removed, which the host no longer has.
-		n, a := fs.ghost(p, baseName(target), it.in.Mode, nil)
-		return fuse.Entry{Node: n.id, Attr: a}, nil, true
+		e := fs.shown(p, baseName(target), it.in.Mode)
+		return e, nil, true
+	case within(target, it.target) || within(target, it.old):
+		// A directory on the way to the change, which the host may have
+		// removed since, as it removes a tree: as the guest knew it.
+		if _, err := statPath(target); err == nil {
+			return fuse.Entry{}, nil, false
+		}
+		return fs.shown(p, baseName(target), fuse.ModeDir), nil, true
 	}
 	return fuse.Entry{}, nil, false
+}
+
+// within reports whether p is a directory above q.
+func within(p, q path) bool {
+	return len(q) > len(p) && q[len(p)] == '\\' && strings.EqualFold(string(q[:len(p)]), string(p))
+}
+
+// shown counts a lookup of the node the guest knows as name in p, which the
+// host no longer has, and returns its entry as the guest last saw it: or a
+// ghost's, of the type mode, if the guest knows no such node.
+func (fs *FS) shown(p *node, name string, mode uint32) fuse.Entry {
+	fs.mu.Lock()
+	var n *node
+	for _, m := range fs.nodes {
+		if m.parent == p && strings.EqualFold(m.name, name) && (n == nil || m.lookups > n.lookups) {
+			n = m
+		}
+	}
+	if n != nil {
+		n.lookups++
+		a := fs.ghostAttr(n.typ)
+		if a.Ino = n.key.ino(); n.key == (fileID{}) {
+			a.Ino = ghostIno | n.id
+		}
+		fs.mu.Unlock()
+		return fuse.Entry{Node: n.id, Attr: a}
+	}
+	fs.mu.Unlock()
+	g, a := fs.ghost(p, name, mode, nil)
+	return fuse.Entry{Node: g.id, Attr: a}
 }
 
 // ghost makes a node, with one lookup counted, for name in p, as the
@@ -132,20 +169,13 @@ func (fs *FS) ghost(p *node, name string, mode uint32, st *fileStat) (*node, fus
 		a = fs.attr(st)
 	}
 	if st == nil || a.Mode&fuse.ModeType != mode&fuse.ModeType {
-		owner := fs.owner.Load()
-		now := time.Now()
-		perm := uint32(defaultFileMode)
-		if mode&fuse.ModeType == fuse.ModeDir {
-			perm = defaultDirMode
-		}
-		a = fuse.Attr{Mode: mode&fuse.ModeType | perm, Nlink: 1, Atime: now, Mtime: now, Ctime: now,
-			UID: uint32(owner >> 32), GID: uint32(owner)}
+		a = fs.ghostAttr(mode)
 		st = nil
 	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	n := &node{id: fs.nextID, share: p.share, parent: p, name: name, lookups: 1,
-		dir: mode&fuse.ModeType == fuse.ModeDir}
+		dir: mode&fuse.ModeType == fuse.ModeDir, typ: a.Mode & fuse.ModeType}
 	if st != nil {
 		n.key = st.key
 	}
@@ -156,6 +186,19 @@ func (fs *FS) ghost(p *node, name string, mode uint32, st *fileStat) (*node, fus
 		a.Ino = ghostIno | n.id
 	}
 	return n, a
+}
+
+// ghostAttr is the attributes of a file of the type mode the host does not
+// have.
+func (fs *FS) ghostAttr(mode uint32) fuse.Attr {
+	owner := fs.owner.Load()
+	now := time.Now()
+	perm := uint32(defaultFileMode)
+	if mode&fuse.ModeType == fuse.ModeDir {
+		perm = defaultDirMode
+	}
+	return fuse.Attr{Mode: mode&fuse.ModeType | perm, Nlink: 1, Atime: now, Mtime: now, Ctime: now,
+		UID: uint32(owner >> 32), GID: uint32(owner)}
 }
 
 // replayCreate answers the replayer's MKNOD, MKDIR, SYMLINK or CREATE of
