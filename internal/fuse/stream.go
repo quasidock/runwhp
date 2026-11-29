@@ -30,6 +30,14 @@ import (
 // data, at most MaxPages pages, and a page for its headers.
 const MaxFrame = MaxPages*pageSize + pageSize
 
+// The server may also send a note no request asked for, as FUSE's
+// notifications come: a fuse_out_header whose unique is 0, with, in place
+// of an error, NoteRunwhp, then the note. runwhp's are the changes the
+// stream's guest did not make, which it replays; see ReplayXattr. A server
+// sends them only to a session whose replayer has claimed its role, so a
+// client too old to know them never gets one.
+const NoteRunwhp = 0x72770001
+
 const (
 	frameHeaderLen = 8
 	streamBuffer   = 256 << 10
@@ -160,6 +168,23 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 		}
 	})
 	defer fw.close()
+	if s.Notes != nil {
+		go func() {
+			for {
+				select {
+				case <-fw.stop:
+					return
+				case note, ok := <-s.Notes:
+					if !ok {
+						return
+					}
+					if !fw.send(outFrame{msg: noteMessage(note)}) {
+						return
+					}
+				}
+			}
+		}()
+	}
 	sem := make(chan struct{}, maxServing)
 	var wg sync.WaitGroup
 	pool := sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}
@@ -215,8 +240,9 @@ type Forwarder struct {
 	// Logf, when set, reports why the stream ended.
 	Logf func(format string, a ...any)
 
-	conn io.ReadWriteCloser
-	fw   *frameWriter
+	conn   io.ReadWriteCloser
+	fw     *frameWriter
+	notify atomic.Pointer[func([]byte)]
 
 	mu      sync.Mutex
 	pending map[uint64]forwarded
@@ -239,6 +265,11 @@ func NewForwarder(conn io.ReadWriteCloser) *Forwarder {
 	go f.read()
 	return f
 }
+
+// SetNotify has notify given each note the server sends, from then on; see
+// NoteRunwhp. It is called on the goroutine that reads replies, so must not
+// wait. Notes that come before are dropped.
+func (f *Forwarder) SetNotify(notify func(note []byte)) { f.notify.Store(&notify) }
 
 // ServeAsync forwards one request; done is called with the length of its
 // reply, once it has been written into reply.
@@ -291,6 +322,17 @@ func (f *Forwarder) read() {
 			return
 		}
 		unique := le.Uint64(msg[8:])
+		if unique == 0 {
+			// A note, which no request asked for.
+			if le.Uint32(msg[4:]) != NoteRunwhp {
+				f.fail(fmt.Errorf("fuse: a note of kind %#x", le.Uint32(msg[4:])))
+				return
+			}
+			if n := f.notify.Load(); n != nil {
+				(*n)(append([]byte(nil), msg[outHeaderLen:]...))
+			}
+			continue
+		}
 		f.mu.Lock()
 		p, ok := f.pending[unique]
 		delete(f.pending, unique)
@@ -347,6 +389,15 @@ func (f *Forwarder) Stats() string {
 	waiting := len(f.pending)
 	f.mu.Unlock()
 	return fmt.Sprintf("fuse requests forwarded: %d, %d waiting, %d failed", f.Requests.Load(), waiting, f.Failed.Load())
+}
+
+// noteMessage is a NoteRunwhp message carrying note.
+func noteMessage(note []byte) []byte {
+	m := make([]byte, outHeaderLen+len(note))
+	le.PutUint32(m[0:], uint32(len(m)))
+	le.PutUint32(m[4:], NoteRunwhp)
+	copy(m[outHeaderLen:], note)
+	return m
 }
 
 // errorReply writes a reply carrying only an error into dst, and returns

@@ -151,6 +151,9 @@ type Server struct {
 	// TimeGran is the granularity of the file system's times, in
 	// nanoseconds. Zero means 100, as NTFS and ReFS keep them.
 	TimeGran uint32
+	// Notes, when set, are notes ServeStream sends the guest unasked, each
+	// as a NoteRunwhp frame.
+	Notes <-chan []byte
 
 	counts   [maxOpcode]atomic.Uint64
 	nanos    [maxOpcode]atomic.Int64 // time spent serving each opcode

@@ -50,6 +50,13 @@ type Replayer interface {
 	Intend(c Context, in Intent) error
 }
 
+// ReplayClaimer is implemented by replayers that want to know when the
+// guest's replayer claims its role: from then on, the guest replays the
+// changes made elsewhere it is told of.
+type ReplayClaimer interface {
+	Claimed()
+}
+
 // IntentOp is what an Intent's change does to names.
 type IntentOp string
 
@@ -67,20 +74,72 @@ type Intent struct {
 	Mode uint32 // the file's type, as ModeType's bits
 	Path string // the name made or removed, or the rename's new name
 	Old  string // the rename's old name
+	// Inos and OldInos, when the file system that made the change knows
+	// them, are the inode numbers each element of Path and Old had when
+	// the change was made, so that a directory removed since may be shown
+	// as the node the guest knew.
+	Inos, OldInos []uint64
 }
 
-// Encode returns in as ReplayXattr's value.
+// Encode returns in as ReplayXattr's value: its fields with NULs between,
+// and last the inode numbers, in hexadecimal, after "i=" and "o=".
 func (in Intent) Encode() []byte {
 	parts := []string{string(in.Op), strconv.FormatUint(uint64(in.Mode), 8), in.Path}
 	if in.Op == IntentRename {
 		parts = append(parts, in.Old)
 	}
+	if len(in.Inos) > 0 {
+		parts = append(parts, "i="+hexList(in.Inos))
+	}
+	if len(in.OldInos) > 0 {
+		parts = append(parts, "o="+hexList(in.OldInos))
+	}
 	return []byte(strings.Join(parts, "\x00"))
+}
+
+func hexList(ns []uint64) string {
+	s := make([]string, len(ns))
+	for i, n := range ns {
+		s[i] = strconv.FormatUint(n, 16)
+	}
+	return strings.Join(s, ",")
+}
+
+func parseHexList(s string) ([]uint64, bool) {
+	var out []uint64
+	for _, f := range strings.Split(s, ",") {
+		n, err := strconv.ParseUint(f, 16, 64)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
 }
 
 // ParseIntent decodes ReplayXattr's value.
 func ParseIntent(b []byte) (Intent, bool) {
 	parts := strings.Split(string(b), "\x00")
+	var inos, oldInos []uint64
+	for len(parts) > 3 {
+		last := parts[len(parts)-1]
+		var list *[]uint64
+		switch {
+		case strings.HasPrefix(last, "i="):
+			list = &inos
+		case strings.HasPrefix(last, "o="):
+			list = &oldInos
+		}
+		if list == nil {
+			break
+		}
+		ns, ok := parseHexList(last[2:])
+		if !ok || *list != nil {
+			return Intent{}, false
+		}
+		*list = ns
+		parts = parts[:len(parts)-1]
+	}
 	if len(parts) < 3 {
 		return Intent{}, false
 	}
@@ -88,7 +147,7 @@ func ParseIntent(b []byte) (Intent, bool) {
 	if err != nil || uint32(mode)&^ModeType != 0 || parts[2] == "" {
 		return Intent{}, false
 	}
-	in := Intent{Op: IntentOp(parts[0]), Mode: uint32(mode), Path: parts[2]}
+	in := Intent{Op: IntentOp(parts[0]), Mode: uint32(mode), Path: parts[2], Inos: inos, OldInos: oldInos}
 	switch {
 	case in.Op == IntentRename && len(parts) == 4 && parts[3] != "":
 		in.Old = parts[3]
@@ -106,7 +165,13 @@ func (s *Server) replayXattr(c Context, value []byte) error {
 		return EOPNOTSUPP
 	}
 	if string(value) == ReplayClaim {
-		if s.replayer.CompareAndSwap(0, c.PID) || s.replayer.Load() == c.PID {
+		if s.replayer.CompareAndSwap(0, c.PID) {
+			if rc, ok := r.(ReplayClaimer); ok {
+				rc.Claimed()
+			}
+			return nil
+		}
+		if s.replayer.Load() == c.PID {
 			return nil
 		}
 		return EPERM

@@ -1,7 +1,10 @@
 package fuse
 
 import (
+	"net"
+	"reflect"
 	"testing"
+	"time"
 )
 
 // replayFS is a fakeFS that takes intents and notes who asked.
@@ -41,14 +44,17 @@ func TestIntentEncoding(t *testing.T) {
 		{Op: IntentCreate, Mode: ModeFile, Path: "0/a b/c"},
 		{Op: IntentRemove, Mode: ModeDir, Path: "1/x"},
 		{Op: IntentRename, Mode: ModeLink, Path: "0/new", Old: "0/old\nname"},
+		{Op: IntentRemove, Mode: ModeFile, Path: "_data/d/f", Inos: []uint64{0xc, 0x1f, 7}},
+		{Op: IntentRename, Mode: ModeDir, Path: "a/b", Old: "c", Inos: []uint64{2, 3}, OldInos: []uint64{4}},
 	} {
 		got, ok := ParseIntent(in.Encode())
-		if !ok || got != in {
+		if !ok || !reflect.DeepEqual(got, in) {
 			t.Errorf("%+v: round trip gave %+v, %v", in, got, ok)
 		}
 	}
 	for _, bad := range []string{"", "create", "create\x00100000", "create\x00100000\x00", "rename\x00100000\x00a",
-		"move\x00100000\x00a", "create\x00777\x00a", "create\x00x\x00a", "remove\x00100000\x00a\x00b"} {
+		"move\x00100000\x00a", "create\x00777\x00a", "create\x00x\x00a", "remove\x00100000\x00a\x00b",
+		"remove\x00100000\x00a\x00i=zz", "remove\x00100000\x00a\x00i=1\x00i=2", "remove\x00100000\x00a\x00i="} {
 		if in, ok := ParseIntent([]byte(bad)); ok {
 			t.Errorf("%q parsed as %+v", bad, in)
 		}
@@ -86,7 +92,7 @@ func TestReplayClaim(t *testing.T) {
 	if errno, _, _ := serve(t, s, setxattr(ReplayXattr, []byte(ReplayClear), 77)); errno != 0 {
 		t.Errorf("clear: %v", errno)
 	}
-	if len(fs.intents) != 2 || fs.intents[0] != in || fs.intents[1] != (Intent{}) {
+	if len(fs.intents) != 2 || !reflect.DeepEqual(fs.intents[0], in) || !reflect.DeepEqual(fs.intents[1], Intent{}) {
 		t.Errorf("intents %+v", fs.intents)
 	}
 
@@ -127,4 +133,64 @@ func TestReplayUnsupported(t *testing.T) {
 	if errno, _, _ := serve(t, s, setxattr(ReplayXattr, []byte(ReplayClaim), 77)); errno != EOPNOTSUPP {
 		t.Errorf("claim on a file system without replay: %v, want EOPNOTSUPP", errno)
 	}
+}
+
+// claimFS counts claims.
+type claimFS struct {
+	replayFS
+	claims int
+}
+
+func (f *claimFS) Claimed() { f.claims++ }
+
+func TestReplayClaimed(t *testing.T) {
+	fs := &claimFS{}
+	s := &Server{FS: fs}
+	for _, pid := range []uint32{77, 77, 78} {
+		serve(t, s, setxattr(ReplayXattr, []byte(ReplayClaim), pid))
+	}
+	if fs.claims != 1 {
+		t.Errorf("Claimed called %d times, want once", fs.claims)
+	}
+}
+
+// Notes reach the forwarder's Notify, between replies; an unknown kind of
+// note ends the stream.
+func TestNotes(t *testing.T) {
+	client, server := net.Pipe()
+	notes := make(chan []byte)
+	go ServeStream(server, &Server{FS: &fakeFS{}, Notes: notes}, nil)
+	f := NewForwarder(client)
+	t.Cleanup(func() { f.Close(); server.Close() })
+	got := make(chan string, 4)
+	f.SetNotify(func(b []byte) { got <- string(b) })
+	notes <- []byte("first")
+	call(t, f, request(opStatfs, 1))
+	notes <- []byte(`[{"op":"create"}]`)
+	for _, want := range []string{"first", `[{"op":"create"}]`} {
+		select {
+		case g := <-got:
+			if g != want {
+				t.Errorf("note %q, want %q", g, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no note %q", want)
+		}
+	}
+
+	// A note of another kind is no reply anyone waits for.
+	c2, s2 := net.Pipe()
+	f2 := NewForwarder(c2)
+	defer f2.Close()
+	go func() {
+		m := noteMessage([]byte("x"))
+		le.PutUint32(m[4:], 1) // FUSE_NOTIFY_POLL
+		var h [frameHeaderLen]byte
+		le.PutUint32(h[0:], uint32(len(m)))
+		s2.Write(append(h[:], m...))
+	}()
+	if errno, _ := call(t, f2, request(opStatfs, 1)); errno != EIO {
+		t.Errorf("after an unknown note: %v, want EIO", errno)
+	}
+	s2.Close()
 }
