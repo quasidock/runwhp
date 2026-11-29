@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// Restart policies, Docker's. Without a daemon to start containers again
-// when it starts, always and unless-stopped do the same.
+// Restart policies, Docker's. While the runwhp running a container runs,
+// always and unless-stopped do the same; they differ when runwhp's daemon
+// starts, as Docker's do when its daemon starts (see StartsWithDaemon).
 const (
 	RestartNo            = "no"
 	RestartOnFailure     = "on-failure"
@@ -75,6 +76,29 @@ func (p RestartPolicy) ShouldRestart(exit, count int) bool {
 		return true
 	case RestartOnFailure:
 		return exit != 0 && (p.MaxRetries == 0 || count < p.MaxRetries)
+	}
+	return false
+}
+
+// StartsWithDaemon decides, as Docker's daemon does as it starts, whether
+// a container that is not running is started then: one that has run
+// before, whose policy would start it again had it just ended so. always
+// starts even after a stop by hand; unless-stopped and on-failure do not,
+// and on-failure only after an exit other than 0, within its maximum. A
+// container whose runwhp died, at a logoff say, ended with 255 and not by
+// hand. A container to be removed when it stops never starts again.
+func StartsWithDaemon(cfg *Config, st State) bool {
+	p := cfg.Restart
+	if !p.IsSet() || cfg.AutoRemove || st.Active() || st.StartedAt.IsZero() {
+		return false
+	}
+	switch p.Name {
+	case RestartAlways:
+		return true
+	case RestartUnlessStopped:
+		return !st.ManuallyStopped
+	case RestartOnFailure:
+		return !st.ManuallyStopped && p.ShouldRestart(st.ExitCode, st.RestartCount)
 	}
 	return false
 }

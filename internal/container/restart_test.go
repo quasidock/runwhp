@@ -94,3 +94,45 @@ func TestBackoff(t *testing.T) {
 		t.Errorf("after Reset: %v", d)
 	}
 }
+
+func TestStartsWithDaemon(t *testing.T) {
+	ran := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	stopped := func(exit int, byHand bool, restarts int) State {
+		return State{Status: Stopped, StartedAt: ran, FinishedAt: ran.Add(time.Minute), ExitCode: exit, ManuallyStopped: byHand, RestartCount: restarts}
+	}
+	policy := func(s string) RestartPolicy {
+		p, err := ParseRestartPolicy(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, c := range []struct {
+		policy string
+		rm     bool
+		st     State
+		want   bool
+	}{
+		{"no", false, stopped(255, false, 0), false},
+		{"always", false, stopped(0, false, 0), true},
+		{"always", false, stopped(143, true, 0), true}, // Docker's always starts after a stop by hand
+		{"always", true, stopped(255, false, 0), false},
+		{"always", false, State{Status: Stopped}, false},                    // never started
+		{"always", false, State{Status: Created, StartedAt: ran}, false},    // has a runwhp
+		{"always", false, State{Status: Restarting, StartedAt: ran}, false}, // has a runwhp
+		{"unless-stopped", false, stopped(255, false, 0), true},             // its runwhp died
+		{"unless-stopped", false, stopped(0, false, 0), true},
+		{"unless-stopped", false, stopped(143, true, 0), false},
+		{"on-failure", false, stopped(255, false, 0), true},
+		{"on-failure", false, stopped(1, false, 7), true},
+		{"on-failure", false, stopped(0, false, 0), false},
+		{"on-failure", false, stopped(137, true, 0), false},
+		{"on-failure:2", false, stopped(1, false, 1), true},
+		{"on-failure:2", false, stopped(1, false, 2), false},
+	} {
+		cfg := &Config{Restart: policy(c.policy), AutoRemove: c.rm}
+		if got := StartsWithDaemon(cfg, c.st); got != c.want {
+			t.Errorf("%s rm=%v %+v: %v", c.policy, c.rm, c.st, got)
+		}
+	}
+}

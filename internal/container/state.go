@@ -58,6 +58,11 @@ type State struct {
 	// RestartCount counts the times the runwhp running the container has
 	// started it again, as its restart policy says.
 	RestartCount int `json:"restartCount,omitempty"`
+	// ManuallyStopped says the container's last run was ended by hand, by
+	// a stop, a kill or delete -f, as Docker's HasBeenManuallyStopped: an
+	// unless-stopped container so ended is not started again when the
+	// daemon starts. Each start clears it.
+	ManuallyStopped bool `json:"manuallyStopped,omitempty"`
 	// Paused says the running container's processes are frozen, by runwhp
 	// pause, until runwhp unpause.
 	Paused bool `json:"paused,omitempty"`

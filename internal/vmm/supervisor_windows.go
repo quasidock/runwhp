@@ -353,6 +353,7 @@ func (s *Supervisor) endBoot(b *vmBoot, code int, err error) (restart bool, dela
 		}
 		b.vm = nil
 		byHand := s.stopping || b.killed || b.proxy.signaled.Load()
+		st.ManuallyStopped = byHand
 		restart = s.armed && !byHand && s.policy.ShouldRestart(st.ExitCode, s.restarts)
 		if !restart {
 			st.Status, st.Pid = container.Stopped, 0
@@ -393,11 +394,12 @@ func (s *Supervisor) waitRestart(delay time.Duration) bool {
 }
 
 // stoppedRestarting records that a container waiting to start again was
-// stopped instead, with how its last run ended.
+// stopped instead, with how its last run ended: by hand, unless a hand-off
+// failed.
 func (s *Supervisor) stoppedRestarting() {
 	s.update(func(st *container.State) {
 		if st.Status == container.Restarting {
-			st.Status, st.Pid = container.Stopped, 0
+			st.Status, st.Pid, st.ManuallyStopped = container.Stopped, 0, s.stopping
 		}
 	})
 }

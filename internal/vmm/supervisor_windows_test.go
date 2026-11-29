@@ -76,6 +76,8 @@ func TestRestartDecisions(t *testing.T) {
 			}
 		} else if st.Status != container.Stopped || st.ExitCode != 3 {
 			t.Errorf("last: %+v", st)
+		} else if s.state.ManuallyStopped {
+			t.Error("an exit is recorded as by hand")
 		}
 	}
 	// The record says so.
@@ -111,6 +113,9 @@ func TestRestartByHand(t *testing.T) {
 	if restart, _ := s.endBoot(b, 0, nil); restart {
 		t.Error("restarted after a kill")
 	}
+	if !s.state.ManuallyStopped {
+		t.Error("a kill is not recorded as by hand")
+	}
 
 	s = testSupervisor(t, "always")
 	p := testProxy(t)
@@ -119,6 +124,9 @@ func TestRestartByHand(t *testing.T) {
 	p.signaled.Store(true)
 	if restart, _ := s.endBoot(b, 130, nil); restart {
 		t.Error("restarted after a signal to its runwhp")
+	}
+	if !s.state.ManuallyStopped {
+		t.Error("a signal is not recorded as by hand")
 	}
 
 	// stop between boots ends the restarts, keeping the last exit.
@@ -142,6 +150,9 @@ func TestRestartByHand(t *testing.T) {
 	}
 	if st := s.reply(); st.Status != container.Stopped || st.ExitCode != 4 {
 		t.Errorf("after stop: %+v", st)
+	}
+	if c, err := s.store.Get(s.rec.ID); err != nil || !c.State.ManuallyStopped {
+		t.Errorf("a stop while restarting is not recorded as by hand: %+v, %v", c.State, err)
 	}
 	if s.beginBoot(testProxy(t)) != nil {
 		t.Error("booted after a stop")
@@ -249,5 +260,31 @@ func TestPause(t *testing.T) {
 	s.endBoot(b, 0, nil)
 	if s.state.Paused {
 		t.Error("paused after the boot ended")
+	}
+}
+
+// TestStartClearsByHand checks that a container stopped by hand is no
+// longer so once it is started again, as Docker's start clears it.
+func TestStartClearsByHand(t *testing.T) {
+	s := testSupervisor(t, "unless-stopped")
+	b := s.beginBoot(testProxy(t))
+	s.started(b, 1)
+	s.Kill(guestspec.SIGKILL, false)
+	s.endBoot(b, 137, nil)
+	s.finish()
+	rec, err := s.store.Get(s.rec.ID)
+	if err != nil || !rec.State.ManuallyStopped {
+		t.Fatalf("after a kill: %+v, %v", rec.State, err)
+	}
+	if container.StartsWithDaemon(rec.Config, rec.State) {
+		t.Error("unless-stopped, killed, would start with the daemon")
+	}
+	again, err := Supervise(s.root, s.store, rec, container.OutputLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.finish()
+	if again.state.ManuallyStopped {
+		t.Error("starting again keeps the stop by hand")
 	}
 }
