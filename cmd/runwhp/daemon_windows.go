@@ -156,6 +156,9 @@ func daemonClient(root string) *http.Client {
 	pipe := daemonPipe(root)
 	return &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if c := takeDaemonConn(root); c != nil {
+				return c, nil
+			}
 			return winio.DialPipeContext(ctx, pipe)
 		},
 	}}

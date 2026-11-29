@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -120,7 +121,12 @@ func openDaemon(root string) windows.Handle {
 	if err != nil {
 		return 0
 	}
-	defer c.Close()
+	kept := false
+	defer func() {
+		if !kept {
+			c.Close()
+		}
+	}()
 	type fder interface{ Fd() uintptr }
 	f, ok := c.(fder)
 	if !ok {
@@ -135,7 +141,35 @@ func openDaemon(root string) windows.Handle {
 		errorf("warning: runwhp's daemon, process %d, cannot be reached (%v): what runwhp starts in the background ends with this session", pid, err)
 		return 0
 	}
+	// The request goes on this connection: dialling again at once would
+	// find the pipe busy, and go-winio then waits 10 ms.
+	spareDaemonConn.Lock()
+	if spareDaemonConn.m == nil {
+		spareDaemonConn.m = map[string]net.Conn{}
+	}
+	if old := spareDaemonConn.m[root]; old != nil {
+		old.Close()
+	}
+	spareDaemonConn.m[root], kept = c, true
+	spareDaemonConn.Unlock()
 	return h
+}
+
+// spareDaemonConn holds the connection openDaemon made, for the first
+// request after it.
+var spareDaemonConn struct {
+	sync.Mutex
+	m map[string]net.Conn
+}
+
+// takeDaemonConn returns the spare connection to root's daemon, if there
+// is one.
+func takeDaemonConn(root string) net.Conn {
+	spareDaemonConn.Lock()
+	defer spareDaemonConn.Unlock()
+	c := spareDaemonConn.m[root]
+	delete(spareDaemonConn.m, root)
+	return c
 }
 
 // forgetDaemon drops the handle to the daemon of root, once it has ended.
