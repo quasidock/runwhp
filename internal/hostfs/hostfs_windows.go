@@ -3,6 +3,7 @@
 package hostfs
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -60,6 +61,9 @@ type node struct {
 	dir bool
 	// typ is the file's type, as the guest last saw it.
 	typ uint32
+	// created is the file's creation time, as the guest last saw it, which
+	// tells it from another file given its name since.
+	created int64
 	// slow is set when the file's last stat said Windows may have to fetch
 	// its data before it can be opened or read.
 	slow bool
@@ -74,6 +78,7 @@ type handle struct {
 	h     windows.Handle // 0 for a directory
 	dir   *dirHandle
 	key   fileID // the file's
+	path  string // the lower-cased host path it was opened at, while a watcher runs
 	write bool   // opened for writing
 }
 
@@ -90,9 +95,12 @@ type FS struct {
 	start  time.Time
 	logf   func(format string, a ...any)
 
-	mu      sync.Mutex
-	nodes   map[uint64]*node
-	byKey   map[nodeKey]*node
+	mu    sync.Mutex
+	nodes map[uint64]*node
+	byKey map[nodeKey]*node
+	// byName indexes the nodes with file ids by their parent and lower-cased
+	// name: see statKnown.
+	byName  map[nameKey]*node
 	nextID  uint64
 	handles map[uint64]*handle
 	nextFH  uint64
@@ -116,10 +124,11 @@ func New(shares []Share, logf func(format string, a ...any)) (*FS, error) {
 		logf:    logf,
 		nodes:   map[uint64]*node{},
 		byKey:   map[nodeKey]*node{},
+		byName:  map[nameKey]*node{},
 		nextID:  fuse.RootID + 1,
 		handles: map[uint64]*handle{},
 		nextFH:  1,
-		own:     owned{files: map[fileID]*ownOp{}, names: map[string]*ownOp{}},
+		own:     owned{files: map[fileID]*ownOp{}, names: map[string]*ownOp{}, contents: map[string]*ownOp{}, changing: map[string]time.Time{}},
 	}
 	if fs.logf == nil {
 		fs.logf = func(string, ...any) {}
@@ -139,7 +148,7 @@ func New(shares []Share, logf func(format string, a ...any)) (*FS, error) {
 		if s.File {
 			typ = fuse.ModeFile
 		}
-		n := &node{id: fs.nextID, share: sh, key: st.key, pinned: true, dir: !s.File, typ: typ}
+		n := &node{id: fs.nextID, share: sh, key: st.key, pinned: true, dir: !s.File, typ: typ, created: st.created}
 		fs.nextID++
 		fs.nodes[n.id] = n
 		fs.byKey[nodeKey{sh, st.key}] = n
@@ -276,32 +285,83 @@ func (fs *FS) attachLocked(parent *node, name string, st *fileStat) *node {
 		n.dir = st.isDir() && !st.isLink()
 		n.typ = fs.attr(st).Mode & fuse.ModeType
 		n.slow = st.recalls()
+		n.created = st.created
 		if n.parent == nil { // a share's root, seen through a link
 			return n
 		}
-		if n.parent != parent {
-			old := n.parent
-			old.kids--
-			parent.kids++
-			n.parent = parent
-			fs.reapLocked(old)
-		}
-		n.name = name
+		fs.moveLocked(n, parent, name)
 		return n
 	}
 	n := &node{id: fs.nextID, share: parent.share, parent: parent, name: name, key: st.key, dir: st.isDir() && !st.isLink(),
-		slow: st.recalls(), typ: fs.attr(st).Mode & fuse.ModeType}
+		slow: st.recalls(), typ: fs.attr(st).Mode & fuse.ModeType, created: st.created}
 	fs.nextID++
 	parent.kids++
 	fs.nodes[n.id] = n
 	fs.byKey[k] = n
+	fs.byName[n.nameKey()] = n
 	return n
+}
+
+// nameKey is a node's key in FS.byName.
+type nameKey struct {
+	parent uint64
+	name   string
+}
+
+func (n *node) nameKey() nameKey {
+	var p uint64
+	if n.parent != nil {
+		p = n.parent.id
+	}
+	return nameKey{p, strings.ToLower(n.name)}
+}
+
+// moveLocked gives n the name name in parent, as a rename does.
+func (fs *FS) moveLocked(n, parent *node, name string) {
+	if fs.byName[n.nameKey()] == n {
+		delete(fs.byName, n.nameKey())
+	}
+	if n.parent != parent {
+		old := n.parent
+		old.kids--
+		parent.kids++
+		n.parent = parent
+		fs.reapLocked(old)
+	}
+	n.name = name
+	if n.key != (fileID{}) {
+		fs.byName[n.nameKey()] = n
+	}
+}
+
+// statKnown stats target, called name in p, opening it only if Windows
+// cannot give its id by name and the guest knows no file there created
+// when it was: on a large ReFS volume, whose ids do not fit in 64 bits.
+// Opening is slower, and ReFS records no removal of a directory a handle
+// was open on as it went; see statName.
+func (fs *FS) statKnown(p *node, target path) (fileStat, error) {
+	st, keyed, err := statName(target)
+	if err != nil || keyed {
+		return st, err
+	}
+	fs.mu.Lock()
+	n := fs.byName[nameKey{p.id, strings.ToLower(baseName(target))}]
+	if n != nil && n.created == st.created && n.created != 0 {
+		st.key = n.key
+		fs.mu.Unlock()
+		return st, nil
+	}
+	fs.mu.Unlock()
+	return statPath(target)
 }
 
 // reapLocked drops n, and then its ancestors, once nothing refers to them.
 func (fs *FS) reapLocked(n *node) {
 	for n != nil && !n.pinned && n.lookups == 0 && n.kids == 0 {
 		delete(fs.nodes, n.id)
+		if fs.byName[n.nameKey()] == n {
+			delete(fs.byName, n.nameKey())
+		}
 		if k := (nodeKey{n.share, n.key}); fs.byKey[k] == n {
 			delete(fs.byKey, k)
 		}
@@ -359,9 +419,13 @@ func (fs *FS) Lookup(c fuse.Context, parent uint64, name string) (fuse.Entry, er
 			return e, err
 		}
 	}
-	st, err := statPath(target)
+	st, err := fs.statKnown(p, target)
 	if err != nil {
-		return fuse.Entry{}, errno(err)
+		err = errno(err)
+		if errors.Is(err, fuse.ENOENT) && fs.changing(target) {
+			return fuse.Entry{}, fuse.ENOENTUncached
+		}
+		return fuse.Entry{}, err
 	}
 	return fs.entry(p, baseName(target), &st), nil
 }
@@ -390,6 +454,13 @@ func (fs *FS) Forget(id, nlookup uint64) {
 }
 
 func (fs *FS) Getattr(c fuse.Context, id uint64) (fuse.Attr, error) {
+	if c.Replay {
+		return fs.replayAttr(id)
+	}
+	return fs.getattr(id)
+}
+
+func (fs *FS) getattr(id uint64) (fuse.Attr, error) {
 	n, p, err := fs.getPath(id)
 	if err != nil {
 		return fuse.Attr{}, err
@@ -397,7 +468,19 @@ func (fs *FS) Getattr(c fuse.Context, id uint64) (fuse.Attr, error) {
 	if n == fs.root {
 		return fs.rootAttr(), nil
 	}
-	st, err := statPath(p)
+	// By name, as statKnown, when the file is the one the node is.
+	st, keyed, err := statName(p)
+	if err == nil && !keyed {
+		fs.mu.Lock()
+		same := n.created == st.created && n.created != 0 && n.key != (fileID{})
+		key := n.key
+		fs.mu.Unlock()
+		if same {
+			st.key = key
+		} else {
+			st, err = statPath(p)
+		}
+	}
 	if err != nil {
 		return fuse.Attr{}, errno(err)
 	}

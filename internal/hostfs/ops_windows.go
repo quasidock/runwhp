@@ -15,7 +15,7 @@ import (
 
 func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, error) {
 	if c.Replay {
-		return fs.Getattr(c, id) // the change is the host's, made already
+		return fs.replayAttr(id) // the change is the host's, made already
 	}
 	n, p, err := fs.getPath(id)
 	if err != nil {
@@ -57,7 +57,7 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 		return fuse.Attr{}, errno(err)
 	}
 	cur := fs.attr(&st)
-	defer fs.mine(nil, st.key)()
+	defer fs.mineFile(st.key, strings.ToLower(string(p)))()
 
 	if in.Valid&fuse.SetMode != 0 && cur.Mode&fuse.ModeType == fuse.ModeFile {
 		// The owner's write bit is also the read-only attribute, which is
@@ -469,14 +469,7 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 		fs.forgetKeyLocked(p.share, &old)
 	}
 	if n := fs.byKey[nodeKey{p.share, st.key}]; n != nil && n.parent != nil {
-		if n.parent != np {
-			n.parent.kids--
-			np.kids++
-			oldParent := n.parent
-			n.parent = np
-			fs.reapLocked(oldParent)
-		}
-		n.name = baseName(dst)
+		fs.moveLocked(n, np, baseName(dst))
 	}
 	return nil
 }

@@ -273,6 +273,32 @@ func statPath(p path) (fileStat, error) {
 	return statHandle(h)
 }
 
+// statName stats p by name alone, opening nothing, and reports whether the
+// stat's key is the file's: a file whose id does not fit in 64 bits, as on a
+// large ReFS volume, gets a zero key. A watcher must open nothing: ReFS
+// never reports the removal of a directory a handle was open on as it was
+// removed. Where Windows cannot stat by name, it opens the file after all.
+func statName(p path) (fileStat, bool, error) {
+	if procQueryByName.Find() != nil {
+		st, err := statPath(p)
+		return st, err == nil, err
+	}
+	b := buffer(96)
+	if err := queryByName(p, classStatLx, b); err != nil {
+		if unsupported(err) {
+			st, err := statPath(p)
+			return st, err == nil, err
+		}
+		return fileStat{}, false, err
+	}
+	st := parseStat(b)
+	if !validID(le.Uint64(b)) {
+		st.key = fileID{}
+		return st, false, nil
+	}
+	return st, true, nil
+}
+
 // queryByName calls NtQueryInformationByName, which does not follow a
 // reparse point at p.
 func queryByName(p path, class uint32, b []byte) error {

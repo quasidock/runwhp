@@ -75,7 +75,17 @@ func (fs *FS) resolve(rel string) (path, error) {
 	return p, nil
 }
 
-func samePath(a, b path) bool { return a != "" && strings.EqualFold(string(a), string(b)) }
+// samePath reports whether a and b are one name: their directories alike
+// but for case, as the guest may know them spelt otherwise than the host
+// reported them, and their last elements exactly, as both are the guest's,
+// and a rename may change only their case.
+func samePath(a, b path) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	i, j := strings.LastIndexByte(string(a), '\\'), strings.LastIndexByte(string(b), '\\')
+	return a[i:] == b[j:] && strings.EqualFold(string(a[:i]), string(b[:j]))
+}
 
 // replayLookup answers the replayer's LOOKUP of target in p, if the intent
 // names it: the name as it was before the change.
@@ -86,6 +96,13 @@ func (fs *FS) replayLookup(p *node, target path) (fuse.Entry, error, bool) {
 	switch {
 	case it == nil:
 		return fuse.Entry{}, nil, false
+	case samePath(target, it.target) && it.in.Op == fuse.IntentModify:
+		// The file written to, renamed or removed since, as the guest knew
+		// it if the host no longer has it.
+		if _, _, err := statName(target); err == nil {
+			return fuse.Entry{}, nil, false
+		}
+		return fs.shown(p, baseName(target), fuse.ModeFile), nil, true
 	case samePath(target, it.target) && it.in.Op != fuse.IntentRemove:
 		return fuse.Entry{}, fuse.ENOENT, true // not made yet
 	case samePath(target, it.old):
@@ -120,7 +137,7 @@ func (fs *FS) replayLookup(p *node, target path) (fuse.Entry, error, bool) {
 	case within(target, it.target) || within(target, it.old):
 		// A directory on the way to the change, which the host may have
 		// removed since, as it removes a tree: as the guest knew it.
-		if _, err := statPath(target); err == nil {
+		if _, _, err := statName(target); err == nil {
 			return fuse.Entry{}, nil, false
 		}
 		return fs.shown(p, baseName(target), fuse.ModeDir), nil, true
@@ -198,7 +215,7 @@ func (fs *FS) ghostAttr(mode uint32) fuse.Attr {
 		perm = defaultDirMode
 	}
 	return fuse.Attr{Mode: mode&fuse.ModeType | perm, Nlink: 1, Atime: now, Mtime: now, Ctime: now,
-		UID: uint32(owner >> 32), GID: uint32(owner)}
+		UID: uint32(owner >> 32), GID: uint32(owner), Uncached: true}
 }
 
 // replayCreate answers the replayer's MKNOD, MKDIR, SYMLINK or CREATE of
@@ -233,7 +250,7 @@ func (fs *FS) replayCreate(parent uint64, name string, mode uint32) (fuse.Entry,
 // replayRemove answers the replayer's UNLINK or RMDIR: the host has removed
 // the file already.
 func (fs *FS) replayRemove(parent uint64, name string) error {
-	_, target, err := fs.child(parent, name, false)
+	p, target, err := fs.child(parent, name, false)
 	if err != nil {
 		return err
 	}
@@ -244,6 +261,16 @@ func (fs *FS) replayRemove(parent uint64, name string) error {
 		return fuse.EPERM
 	}
 	fs.intent = nil
+	// As an unlink does: the file's id no longer leads to the node the guest
+	// knew, so a file the host makes there next, perhaps the same one
+	// renamed but for case, is a node of its own.
+	for _, m := range fs.nodes {
+		if m.parent == p && strings.EqualFold(m.name, baseName(target)) {
+			if k := (nodeKey{m.share, m.key}); fs.byKey[k] == m && !m.pinned {
+				delete(fs.byKey, k)
+			}
+		}
+	}
 	return nil
 }
 
@@ -280,15 +307,29 @@ func (fs *FS) replayRename(parent uint64, name string, newParent uint64, newName
 	if n == nil {
 		return nil
 	}
-	if n.parent != np {
-		oldParent := n.parent
-		oldParent.kids--
-		np.kids++
-		n.parent = np
-		fs.reapLocked(oldParent)
-	}
-	n.name = baseName(dst)
+	fs.moveLocked(n, np, baseName(dst))
 	return nil
+}
+
+// replayAttr answers the replayer's GETATTR and SETATTR: the file's attributes as they
+// are, or, for a file the host has renamed or removed since the write the
+// replayer replays, as the guest last saw its type.
+func (fs *FS) replayAttr(id uint64) (fuse.Attr, error) {
+	a, err := fs.getattr(id)
+	if err == nil {
+		return a, nil
+	}
+	n, gerr := fs.get(id)
+	if gerr != nil {
+		return fuse.Attr{}, err
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	a = fs.ghostAttr(n.typ)
+	if a.Ino = n.key.ino(); n.key == (fileID{}) {
+		a.Ino = ghostIno | n.id
+	}
+	return a, nil
 }
 
 // replayOpen opens a file for the replayer: a handle on nothing, as the

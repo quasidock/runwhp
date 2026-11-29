@@ -4,6 +4,7 @@ package hostfs
 
 import (
 	"errors"
+	"strings"
 
 	"golang.org/x/sys/windows"
 
@@ -67,29 +68,36 @@ func truncate(h windows.Handle, size uint64) error {
 	return setInfo(h, classEndOfFile, b)
 }
 
-func (fs *FS) addHandle(h windows.Handle, key fileID, write bool) uint64 {
+func (fs *FS) addHandle(h windows.Handle, key fileID, p path, write bool) uint64 {
+	var lower string
+	if fs.watching.Load() {
+		lower = strings.ToLower(string(p))
+	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fh := fs.nextFH
 	fs.nextFH++
-	fs.handles[fh] = &handle{h: h, key: key, write: write}
+	fs.handles[fh] = &handle{h: h, key: key, path: lower, write: write}
 	return fh
 }
 
 func (fs *FS) file(fh uint64) (windows.Handle, error) {
-	h, _, err := fs.fileKey(fh)
-	return h, err
+	h, err := fs.openFile(fh)
+	if err != nil {
+		return 0, err
+	}
+	return h.h, nil
 }
 
-// fileKey returns the handle fh, and the id of the file it is open on.
-func (fs *FS) fileKey(fh uint64) (windows.Handle, fileID, error) {
+// openFile returns the open file fh.
+func (fs *FS) openFile(fh uint64) (*handle, error) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	h := fs.handles[fh]
 	if h == nil || h.h == 0 {
-		return 0, fileID{}, fuse.EBADF
+		return nil, fuse.EBADF
 	}
-	return h.h, h.key, nil
+	return h, nil
 }
 
 func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
@@ -115,7 +123,7 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 		return 0, errno(err)
 	}
 	if flags&fuse.OTrunc != 0 {
-		end := fs.mine(nil, n.key)
+		end := fs.mineFile(n.key, strings.ToLower(string(p)))
 		err := truncate(h, 0)
 		end()
 		if err != nil {
@@ -123,7 +131,7 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 			return 0, errno(err)
 		}
 	}
-	return fs.addHandle(h, n.key, writes(flags)), nil
+	return fs.addHandle(h, n.key, p, writes(flags)), nil
 }
 
 func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uint32) (fuse.Entry, uint64, error) {
@@ -170,7 +178,7 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 		return fuse.Entry{}, 0, errno(err)
 	}
 	end(st.key)
-	return fs.entry(p, baseName(target), &st), fs.addHandle(h, st.key, true), nil
+	return fs.entry(p, baseName(target), &st), fs.addHandle(h, st.key, target, true), nil
 }
 
 func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, error) {
@@ -196,11 +204,12 @@ func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, e
 }
 
 func (fs *FS) Write(c fuse.Context, id, fh uint64, off int64, data []byte) (int, error) {
-	h, key, err := fs.fileKey(fh)
+	of, err := fs.openFile(fh)
 	if err != nil {
 		return 0, err
 	}
-	defer fs.mine(nil, key)()
+	h := of.h
+	defer fs.mineFile(of.key, of.path)()
 	n := 0
 	for n < len(data) {
 		at := off + int64(n)
@@ -236,7 +245,7 @@ func (fs *FS) Release(id, fh uint64) {
 	if h != nil && h.h != 0 {
 		if h.write {
 			// Windows may note the last write's time as the file is closed.
-			defer fs.mine(nil, h.key)()
+			defer fs.mineFile(h.key, h.path)()
 		}
 		windows.CloseHandle(h.h)
 	}

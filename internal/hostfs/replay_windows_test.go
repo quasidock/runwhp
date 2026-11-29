@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/fuse"
 )
@@ -235,5 +236,26 @@ func TestIntendResolves(t *testing.T) {
 		if tc.want == nil && err != nil || tc.want != nil && err != tc.want {
 			t.Errorf("intent for %q: %v, want %v", tc.path, err, tc.want)
 		}
+	}
+}
+
+// A file looked up again is its node, without opening it where its id does
+// not fit in 64 bits; a file made anew under its name is another node.
+func TestLookupKnownByName(t *testing.T) {
+	dir := testDir(t)
+	write(t, filepath.Join(dir, "f"), "one")
+	fs := newFS(t, Share{Path: dir})
+	a := walk(t, fs, "0/f")
+	if b := walk(t, fs, "0/f"); b.Node != a.Node || b.Attr.Ino != a.Attr.Ino {
+		t.Errorf("looked up again: node %d ino %d, want %d %d", b.Node, b.Attr.Ino, a.Node, a.Attr.Ino)
+	}
+	if g, err := fs.Getattr(ctx, a.Node); err != nil || g.Ino != a.Attr.Ino || g.Size != 3 {
+		t.Errorf("getattr: %+v, %v", g, err)
+	}
+	os.Remove(filepath.Join(dir, "f"))
+	time.Sleep(20 * time.Millisecond) // a creation time of its own
+	write(t, filepath.Join(dir, "f"), "second")
+	if c := walk(t, fs, "0/f"); c.Node == a.Node || c.Attr.Size != 6 {
+		t.Errorf("made anew: node %d size %d; want a node other than %d", c.Node, c.Attr.Size, a.Node)
 	}
 }

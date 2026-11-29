@@ -44,6 +44,46 @@ type owned struct {
 	mu    sync.Mutex
 	files map[fileID]*ownOp
 	names map[string]*ownOp // lower-cased host paths
+	// contents are the files written to, by the lower-cased host path they
+	// were opened at: where a file's id does not fit in 64 bits, a stat by
+	// name, the only one a watcher may make, gives none.
+	contents map[string]*ownOp
+	// changing holds when the host last changed each directory, by its
+	// lower-cased host path: see FS.changing.
+	changing map[string]time.Time
+}
+
+// mineFile notes that the guest is about to change the content or
+// attributes of the file key, opened at p, until the function it returns
+// is called. It does nothing unless a watcher runs.
+func (fs *FS) mineFile(key fileID, p string) func() {
+	if !fs.watching.Load() {
+		return func() {}
+	}
+	o := &fs.own
+	o.mu.Lock()
+	f, c := opOf(o.files, key), opOf(o.contents, p)
+	f.inflight++
+	c.inflight++
+	o.mu.Unlock()
+	return func() {
+		now := time.Now()
+		o.mu.Lock()
+		f.inflight--
+		c.inflight--
+		f.done, c.done = now, now
+		o.mu.Unlock()
+	}
+}
+
+// ownPath reports whether a change to the file at host path p whose change
+// time is changed is the guest's, by the path the guest opened it at.
+func (fs *FS) ownPath(p string, changed int64) bool {
+	o := &fs.own
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	op := o.contents[strings.ToLower(p)]
+	return op != nil && (op.inflight > 0 || changed <= filetime(op.done))
 }
 
 // mine notes that the guest is about to change the files keys and the names
@@ -121,11 +161,34 @@ func (fs *FS) forgetOwn(now time.Time) {
 			delete(o.files, k)
 		}
 	}
-	for k, op := range o.names {
-		if op.inflight == 0 && now.Sub(op.done) > ownForget {
-			delete(o.names, k)
+	for _, m := range []map[string]*ownOp{o.names, o.contents} {
+		for k, op := range m {
+			if op.inflight == 0 && now.Sub(op.done) > ownForget {
+				delete(m, k)
+			}
 		}
 	}
+	for k, at := range o.changing {
+		if now.Sub(at) > changingFor {
+			delete(o.changing, k)
+		}
+	}
+}
+
+// knownInos returns the inode numbers of the files the guest knows, by
+// their lower-cased host paths. Only these can be watched: a watch needs a
+// lookup first.
+func (fs *FS) knownInos() map[string]uint64 {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	out := make(map[string]uint64, len(fs.nodes))
+	for _, n := range fs.nodes {
+		if n == fs.root || n.key == (fileID{}) {
+			continue
+		}
+		out[strings.ToLower(string(fs.pathLocked(n)))] = n.key.ino()
+	}
+	return out
 }
 
 // Watching.
@@ -250,7 +313,8 @@ func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 		}
 		var got []hostEvent
 		for i := range evs {
-			if e, ok := w.classify(index, sh, root, only, &evs[i], seen); ok {
+			e, ok := w.classify(index, sh, root, only, &evs[i], seen)
+			if ok {
 				got = append(got, e)
 			}
 		}
@@ -279,8 +343,8 @@ func (w *watcher) read(h windows.Handle, buf []byte, ov *windows.Overlapped, sub
 // guest's own change, or of nothing the guest would see change: a file
 // share's directory's other files, or a directory's modification time.
 func (w *watcher) classify(index int, sh *share, root path, only string, n *notifyEvent, seen time.Time) (hostEvent, bool) {
-	e := hostEvent{share: index, action: n.action}
 	full := root.child(n.name)
+	e := hostEvent{share: index, action: n.action, full: string(full)}
 	if only != "" {
 		if !strings.EqualFold(n.name, only) {
 			return e, false
@@ -296,6 +360,7 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 		}
 		e.path = strings.Join(parts, "/")
 		e.dir = string(full[:strings.LastIndexByte(string(full), '\\')])
+		w.fs.noteChanging(e.dir)
 	}
 	own := func() bool {
 		w.mu.Lock()
@@ -317,17 +382,24 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 			e.dirIno = k.ino()
 		}
 	}
+	// Stats by name alone: see statName.
 	var st fileStat
-	statted := false
+	statted, keyed := false, false
+	var statErr error
 	stat := func() bool {
 		if !statted {
 			var err error
-			st, err = statPath(full)
+			st, keyed, err = statName(full)
 			if err != nil {
+				statErr = err
 				return false
 			}
+
 			statted = true
-			e.size, e.mode, e.ino = st.size, w.fs.attr(&st).Mode&fuse.ModeType, st.key.ino()
+			e.size, e.mode = st.size, w.fs.attr(&st).Mode&fuse.ModeType
+			if keyed {
+				e.ino = st.key.ino()
+			}
 		}
 		return true
 	}
@@ -340,16 +412,25 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 		changed := n.changed
 		if n.ext && validID(n.id) && only == "" {
 			le.PutUint64(key[:], n.id)
+			keyed = true
 		} else {
 			if !stat() {
-				return e, false // gone already: a record of its removal follows
+				// Gone already: a record of its removal follows, but for a
+				// directory on ReFS, which may record none. A directory the
+				// guest knows is taken as removed, unless a record says
+				// otherwise; see hostEvent.gone.
+				if errors.Is(errno(statErr), fuse.ENOENT) && only == "" && w.fs.knownDir(string(full)) {
+					e.action, e.mode, e.gone = actionRemoved, fuse.ModeDir, true
+					return e, true
+				}
+				return e, false
 			}
 			key, changed = st.key, st.changed
 		}
 		if e.mode == fuse.ModeDir {
 			return e, false
 		}
-		if w.fs.ownFile(key, changed) {
+		if keyed && w.fs.ownFile(key, changed) || w.fs.ownPath(string(full), changed) {
 			return e, own()
 		}
 	default:
@@ -428,19 +509,16 @@ func (w *watcher) flush(ctx context.Context) {
 		evs := w.pending
 		w.pending = nil
 		w.mu.Unlock()
-		inos := map[string]uint64{}
+		// The inode numbers the guest knows: what it does not know, it
+		// cannot watch. Nothing is stat'd here: see statName.
+		known := w.fs.knownInos()
+		for i := range evs {
+			if evs[i].ino == 0 {
+				evs[i].ino = known[strings.ToLower(evs[i].full)]
+			}
+		}
 		changes := assemble(evs, w.fs.Writeback, func(e *hostEvent) uint64 {
-			if ino, ok := inos[e.dir]; ok {
-				return ino
-			}
-			var ino uint64
-			if e.dir != "" {
-				if st, err := statPath(path(e.dir)); err == nil {
-					ino = st.key.ino()
-				}
-			}
-			inos[e.dir] = ino
-			return ino
+			return known[strings.ToLower(e.dir)]
 		})
 		if len(changes) == 0 {
 			continue
@@ -450,4 +528,44 @@ func (w *watcher) flush(ctx context.Context) {
 		w.mu.Unlock()
 		w.emit(changes)
 	}
+}
+
+// knownDir reports whether the guest knows a directory at host path p.
+func (fs *FS) knownDir(p string) bool {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for _, n := range fs.nodes {
+		if n.dir && n != fs.root && strings.EqualFold(string(fs.pathLocked(n)), p) {
+			return true
+		}
+	}
+	return false
+}
+
+// changingFor is how long after the host changed a directory a name looked
+// up in it and found missing is not remembered so by the guest: the guest
+// may be about to replay its making, or its renaming, which a name it
+// remembers as missing would stop.
+const changingFor = 2 * time.Second
+
+// noteChanging notes that the host has changed the directory dir.
+func (fs *FS) noteChanging(dir string) {
+	o := &fs.own
+	o.mu.Lock()
+	o.changing[strings.ToLower(dir)] = time.Now()
+	o.mu.Unlock()
+}
+
+// changing reports whether the host changed the directory p is in a moment
+// ago.
+func (fs *FS) changing(p path) bool {
+	if !fs.watching.Load() {
+		return false
+	}
+	dir := strings.ToLower(string(p[:max(strings.LastIndexByte(string(p), '\\'), 0)]))
+	o := &fs.own
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	at, ok := o.changing[dir]
+	return ok && time.Since(at) < changingFor
 }
