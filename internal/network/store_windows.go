@@ -333,7 +333,9 @@ func (s *Store) removeLocked(n *Network) error {
 	var b [6]byte
 	rand.Read(b[:])
 	aside := filepath.Join(s.dir(), "removed-"+hex.EncodeToString(b[:]))
-	if err := os.Rename(s.netDir(n.ID), aside); err != nil {
+	// No container uses it, but one exiting may hold a lease file of it a
+	// moment longer, or an antivirus scanner a file.
+	if err := storefile.RenameNew(s.netDir(n.ID), aside); err != nil {
 		return err
 	}
 	if id, err := storefile.Read(s.nameFile(n.Name)); err == nil && string(id) == n.ID {
