@@ -62,48 +62,49 @@ type watchFS struct {
 }
 
 type watchServer struct {
-	r      *replayer
-	shares *watchFS // nil if none
-	deleg  *watchFS
+	r       *replayer
+	shares  *watchFS // nil if none
+	deleg   *watchFS
+	volumes map[int]*watchFS // shared volumes, by index in Spec's volumes
 
 	censusAt time.Time
 	watched  map[uint64]map[uint64]bool // inodes watched, by s_dev
 }
 
-// startWatchServer claims the replayer's role on the shares' file systems
-// and listens on WatchPort, or logs why it cannot. It runs before the
-// container's process starts, so that no process of the container's can
-// claim the role first.
+// startWatchServer claims the replayer's role on the shares' and shared
+// volumes' file systems and listens on WatchPort, or logs why it cannot. It
+// runs before the container's process starts, so that no process of the
+// container's can claim the role first.
 func startWatchServer(spec *guestspec.Spec) {
 	if !spec.Watch {
 		return
 	}
-	s := &watchServer{r: newReplayer()}
-	var claimErr error
+	s := &watchServer{r: newReplayer(), volumes: map[int]*watchFS{}}
+	claim := func(fd int, what string) *watchFS {
+		if err := unix.Fsetxattr(fd, fuse.ReplayXattr, []byte(fuse.ReplayClaim), 0); err != nil {
+			logf("changes made elsewhere to %s will raise no inotify events: %v", what, err)
+			return nil
+		}
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return nil
+		}
+		return &watchFS{fd: fd, dev: kernelDev(st.Dev)}
+	}
 	s.r.do(func() {
-		for _, p := range []struct {
-			fd  int
-			dst **watchFS
-		}{{storage.shares, &s.shares}, {storage.delegated, &s.deleg}} {
-			if p.fd < 0 {
-				continue
+		if storage.shares >= 0 {
+			s.shares = claim(storage.shares, "the bind mounts")
+		}
+		if storage.delegated >= 0 {
+			s.deleg = claim(storage.delegated, "the delegated bind mounts")
+		}
+		for j, fd := range storage.sharedVolumes {
+			if fs := claim(fd, "a shared volume"); fs != nil {
+				s.volumes[storage.sharedIndex[j]] = fs
 			}
-			if err := unix.Fsetxattr(p.fd, fuse.ReplayXattr, []byte(fuse.ReplayClaim), 0); err != nil {
-				claimErr = err
-				continue
-			}
-			var st unix.Stat_t
-			if err := unix.Fstat(p.fd, &st); err != nil {
-				claimErr = err
-				continue
-			}
-			*p.dst = &watchFS{fd: p.fd, dev: kernelDev(st.Dev)}
 		}
 	})
-	if claimErr != nil {
-		logf("host changes to bind mounts will raise no inotify events: %v", claimErr)
-	}
-	if s.shares == nil && s.deleg == nil {
+	if s.shares == nil && s.deleg == nil && len(s.volumes) == 0 {
 		return
 	}
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
@@ -256,21 +257,22 @@ func (s *watchServer) wants(fs *watchFS, c guestspec.WatchChange) bool {
 
 // replay replays c, if anything watches it, and reports whether it did.
 func (s *watchServer) replay(c guestspec.WatchChange) bool {
-	if c.Volume != nil {
-		return false // the host sends no shared volume's changes yet
-	}
 	fs := s.shares
 	if c.Delegated {
 		fs = s.deleg
-	}
-	if fs == nil || !s.wants(fs, c) {
-		return false
 	}
 	rel := func(p string) string {
 		if p == "" {
 			return strconv.Itoa(c.Share)
 		}
 		return strconv.Itoa(c.Share) + "/" + p
+	}
+	if c.Volume != nil {
+		// A shared volume's paths are its server's, from the root.
+		fs, rel = s.volumes[*c.Volume], func(p string) string { return p }
+	}
+	if fs == nil || !s.wants(fs, c) {
+		return false
 	}
 	var err error
 	s.r.do(func() { err = replayChange(fs.fd, c, rel(c.Path), rel(c.Old)) })
@@ -288,7 +290,7 @@ var errNotReplayed = errors.New("not a change to replay")
 // replayer's thread.
 func replayChange(fd int, c guestspec.WatchChange, path, old string) error {
 	intend := func(op fuse.IntentOp, mode uint32, p, o string) error {
-		in := fuse.Intent{Op: op, Mode: mode, Path: p, Old: o}
+		in := fuse.Intent{Op: op, Mode: mode, Path: p, Old: o, Inos: c.Inos, OldInos: c.OldInos}
 		return unix.Fsetxattr(fd, fuse.ReplayXattr, in.Encode(), 0)
 	}
 	drop := func() { unix.Fsetxattr(fd, fuse.ReplayXattr, []byte(fuse.ReplayClear), 0) }

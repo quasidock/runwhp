@@ -16,12 +16,16 @@ import (
 	"github.com/quasidock/runwhp/internal/virtio"
 )
 
-// watchEnabled reports whether a container's bind mounts are watched for
-// host changes, which init replays for the container's watchers to see:
-// unless RUNWHP_WATCH is 0.
+// watchEnabled reports whether a container is told of the changes made
+// elsewhere to its files, the host's to its bind mounts and other
+// containers' to its shared volumes, which init replays for the container's
+// watchers to see: unless RUNWHP_WATCH is 0.
 func watchEnabled() bool { return os.Getenv("RUNWHP_WATCH") != "0" }
 
-// guestWatch carries the changes the host makes to a container's shares to
+// watchPendingMax caps the changes waiting for init; more are dropped.
+const watchPendingMax = 1 << 17
+
+// guestWatch carries the changes made elsewhere to a container's files to
 // its init, a batch at a time, once init listens on guestspec.WatchPort.
 type guestWatch struct {
 	vsock *virtio.Vsock
@@ -29,24 +33,62 @@ type guestWatch struct {
 	ready chan struct{} // closed once init listens, as the guest has said it is ready or started
 	once  sync.Once
 
-	mu       sync.Mutex // one batch at a time, from any share group
-	conn     *virtio.VsockConn
-	r        *bufio.Reader
-	failed   bool
-	seq      uint64
+	mu       sync.Mutex
+	pending  []guestspec.WatchChange
+	wake     chan struct{}
+	dropped  int
+	volumes  int // changes from shared volumes
 	replayed int
 	skipped  int
 }
 
 func newGuestWatch(vsock *virtio.Vsock, logf func(string, ...any)) *guestWatch {
-	return &guestWatch{vsock: vsock, logf: logf, ready: make(chan struct{})}
+	return &guestWatch{vsock: vsock, logf: logf, ready: make(chan struct{}), wake: make(chan struct{}, 1)}
 }
 
 // listening is called when init says it is ready or has started the
 // container's process: by then it listens.
 func (w *guestWatch) listening() { w.once.Do(func() { close(w.ready) }) }
 
-// run watches fss until ctx is done, and returns once each watch has ended.
+// post queues changes for init. It does not wait.
+func (w *guestWatch) post(cs []guestspec.WatchChange) {
+	if len(cs) == 0 {
+		return
+	}
+	w.mu.Lock()
+	room := watchPendingMax - len(w.pending)
+	if len(cs) > room {
+		w.dropped += len(cs) - max(room, 0)
+		cs = cs[:max(room, 0)]
+	}
+	w.pending = append(w.pending, cs...)
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// postVolume queues a shared volume's server's note: the changes other
+// containers made to the volume Spec.Mounts mounts at index i.
+func (w *guestWatch) postVolume(i int, note []byte) {
+	var cs []guestspec.WatchChange
+	if err := json.Unmarshal(note, &cs); err != nil {
+		w.logf("a shared volume's server sent a note runwhp cannot read: %v", err)
+		return
+	}
+	for j := range cs {
+		cs[j].Volume = &i
+		cs[j].Share, cs[j].Delegated = 0, false
+	}
+	w.mu.Lock()
+	w.volumes += len(cs)
+	w.mu.Unlock()
+	w.post(cs)
+}
+
+// run watches fss, and sends init what they and the shared volumes' servers
+// report, until ctx is done; it returns once each watch has ended.
 func (w *guestWatch) run(ctx context.Context, fss []*hostfs.FS) {
 	var wg sync.WaitGroup
 	stats := make([]hostfs.WatchStats, len(fss))
@@ -54,14 +96,11 @@ func (w *guestWatch) run(ctx context.Context, fss []*hostfs.FS) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			stats[i] = fs.Watch(ctx, func(cs []guestspec.WatchChange) { w.send(ctx, cs) })
+			stats[i] = fs.Watch(ctx, w.post)
 		}()
 	}
+	w.send(ctx)
 	wg.Wait()
-	w.mu.Lock()
-	if w.conn != nil {
-		w.conn.Close()
-	}
 	var total hostfs.WatchStats
 	for _, s := range stats {
 		total.Changes += s.Changes
@@ -69,78 +108,119 @@ func (w *guestWatch) run(ctx context.Context, fss []*hostfs.FS) {
 		total.Overflows += s.Overflows
 		total.Dropped += s.Dropped
 	}
-	if total.Changes+total.Own+total.Overflows > 0 {
-		w.logf("watched bind mounts: %d host changes, %d replayed, %d skipped, %d of the guest's own, %d overflows, %d dropped",
-			total.Changes, w.replayed, w.skipped, total.Own, total.Overflows, total.Dropped)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if total.Changes+total.Own+total.Overflows+w.volumes > 0 {
+		w.logf("watched: %d host changes, %d of the guest's own, %d overflows; %d shared volume changes; %d replayed, %d skipped, %d dropped",
+			total.Changes, total.Own, total.Overflows, w.volumes, w.replayed, w.skipped, total.Dropped+w.dropped)
 	}
-	w.mu.Unlock()
 }
 
-// send hands init a batch and waits for its answer. Changes made before init
+// send hands init what is pending, a batch at a time, each once init has
+// answered the one before, until ctx is done. Changes made before init
 // listens wait for it; once the connection fails, changes are dropped.
-func (w *guestWatch) send(ctx context.Context, cs []guestspec.WatchChange) {
+func (w *guestWatch) send(ctx context.Context) {
 	select {
 	case <-w.ready:
 	case <-ctx.Done():
 		return
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.failed {
-		return
-	}
-	if w.conn == nil {
-		if err := w.dial(ctx); err != nil {
-			if ctx.Err() == nil {
-				w.logf("host changes to bind mounts will not reach the container's watchers: %v", err)
+	var conn *virtio.VsockConn
+	var r *bufio.Reader
+	var seq uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.wake:
+		}
+		w.mu.Lock()
+		cs := w.pending
+		w.pending = nil
+		w.mu.Unlock()
+		if len(cs) == 0 {
+			continue
+		}
+		if conn == nil {
+			var err error
+			if conn, err = w.dial(ctx); err != nil {
+				if ctx.Err() == nil {
+					w.logf("changes made elsewhere will not reach the container's watchers: %v", err)
+				}
+				w.drop(ctx)
+				return
 			}
-			w.failed = true
+			defer conn.Close()
+			r = bufio.NewReader(conn)
+		}
+		seq++
+		ack, err := w.batch(conn, r, seq, cs)
+		if err != nil {
+			if ctx.Err() == nil {
+				w.logf("sending changes made elsewhere to the container's init: %v", err)
+			}
+			w.drop(ctx)
 			return
 		}
+		w.mu.Lock()
+		w.replayed += ack.Replayed
+		w.skipped += ack.Skipped
+		w.mu.Unlock()
 	}
-	w.seq++
-	b, err := json.Marshal(guestspec.WatchBatch{Seq: w.seq, Changes: cs})
-	if err == nil {
-		_, err = w.conn.Write(append(b, '\n'))
-	}
+}
+
+func (w *guestWatch) batch(conn *virtio.VsockConn, r *bufio.Reader, seq uint64, cs []guestspec.WatchChange) (guestspec.WatchAck, error) {
 	var ack guestspec.WatchAck
-	if err == nil {
-		var line []byte
-		if line, err = w.r.ReadBytes('\n'); err == nil {
-			err = json.Unmarshal(line, &ack)
-		}
-	}
-	if err == nil && ack.Seq != w.seq {
-		err = fmt.Errorf("init answered batch %d for %d", ack.Seq, w.seq)
-	}
+	b, err := json.Marshal(guestspec.WatchBatch{Seq: seq, Changes: cs})
 	if err != nil {
-		if ctx.Err() == nil {
-			w.logf("sending host changes to the container's init: %v", err)
-		}
-		w.conn.Close()
-		w.failed = true
-		return
+		return ack, err
 	}
-	w.replayed += ack.Replayed
-	w.skipped += ack.Skipped
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		return ack, err
+	}
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		return ack, err
+	}
+	if err := json.Unmarshal(line, &ack); err != nil {
+		return ack, err
+	}
+	if ack.Seq != seq {
+		return ack, fmt.Errorf("init answered batch %d for %d", ack.Seq, seq)
+	}
+	return ack, nil
+}
+
+// drop throws away what comes until ctx is done, once init cannot be told.
+func (w *guestWatch) drop(ctx context.Context) {
+	for {
+		w.mu.Lock()
+		w.dropped += len(w.pending)
+		w.pending = nil
+		w.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.wake:
+		}
+	}
 }
 
 // dial connects to init, which may take a moment to listen once it has
-// said it is ready. The connection is closed as ctx ends, so that a send
+// said it is ready. The connection is closed as ctx ends, so that a batch
 // waiting for init's answer then returns.
-func (w *guestWatch) dial(ctx context.Context) error {
+func (w *guestWatch) dial(ctx context.Context) (*virtio.VsockConn, error) {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for {
 		c, err := w.vsock.Dial(dctx, guestspec.WatchPort)
 		if err == nil {
-			w.conn, w.r = c, bufio.NewReader(c)
 			context.AfterFunc(ctx, func() { c.Close() })
-			return nil
+			return c, nil
 		}
 		select {
 		case <-dctx.Done():
-			return err
+			return nil, err
 		case <-time.After(50 * time.Millisecond):
 		}
 	}

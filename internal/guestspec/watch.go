@@ -43,7 +43,12 @@ type WatchChange struct {
 	Dir uint64 `json:"dir,omitempty"`
 	// OldDir is the inode number of the directory a rename's Old was in.
 	OldDir uint64 `json:"oldDir,omitempty"`
-	Size   int64  `json:"size,omitempty"`
+	// Inos and OldInos are the inode numbers of Path's and Old's elements
+	// when the change was made, where the server knows them, as a shared
+	// volume's does: see fuse.Intent.
+	Inos    []uint64 `json:"inos,omitempty"`
+	OldInos []uint64 `json:"oldInos,omitempty"`
+	Size    int64    `json:"size,omitempty"`
 }
 
 // WatchBatch is changes in the order they were made.

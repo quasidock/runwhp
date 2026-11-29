@@ -190,6 +190,7 @@ func mountSharedVolume(i int, dir string) (int, error) {
 		return -1, err
 	}
 	storage.sharedVolumes = append(storage.sharedVolumes, fd)
+	storage.sharedIndex = append(storage.sharedIndex, i)
 	return fd, nil
 }
 

@@ -19,7 +19,9 @@ var storage = struct {
 	// sharedVolumes are the virtio-fs mounts of volumes served by their own
 	// guests.
 	sharedVolumes []int
-	rw            int // a kept writable layer's file system, or -1
+	// sharedIndex is each one's index in Spec's volumes.
+	sharedIndex []int
+	rw          int // a kept writable layer's file system, or -1
 	// rcuExpedited is /sys/kernel/rcu_expedited, opened while the
 	// initramfs's sysfs is still reachable and writable, or -1.
 	rcuExpedited int

@@ -198,7 +198,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	if opts.serve == "" {
 		spec.Reclaim = reclaimPolicy(logf)
 		spec.ClockSync = clockPeriod(logf) > 0
-		spec.Watch = len(storage.watched) > 0 && watchEnabled()
+		spec.Watch = (len(storage.watched) > 0 || len(storage.forwarders) > 0) && watchEnabled()
 		if hasSockets(cfg.Mounts) {
 			spec.SocketToken = socketToken()
 		}
@@ -267,9 +267,13 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		defer vsock.Drain(context.Background())
 	}
 	if spec.Watch {
-		// Host changes to the shares reach init once it listens, which it
-		// does before it says it is ready or started.
+		// Host changes to the shares, and other containers' to the shared
+		// volumes, reach init once it listens, which it does before it
+		// says it is ready or started.
 		w := newGuestWatch(vsock, logf)
+		for i, f := range storage.forwarders {
+			f.SetNotify(func(note []byte) { w.postVolume(i, note) })
+		}
 		ready, started := status.onReady, status.onStarted
 		status.onReady = func() {
 			w.listening()
@@ -395,7 +399,10 @@ type containerStorage struct {
 	direct []string
 	// watched are the shares' file systems, whose host changes reach init.
 	watched []*hostfs.FS
-	closers []func()
+	// forwarders are the shared volumes' streams to their servers, by
+	// volume index, whose servers tell of the changes other containers make.
+	forwarders map[int]*fuse.Forwarder
+	closers    []func()
 }
 
 // openStorage opens a container's storage but its writable layer: its
@@ -453,6 +460,10 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, logf f
 			})
 			s.volumes = append(s.volumes, &virtio.Fs{Tag: guestspec.VolumeFSTag(i), Handler: fwd, AsyncWait: volumeAsyncWait()})
 			s.shared = append(s.shared, i)
+			if s.forwarders == nil {
+				s.forwarders = map[int]*fuse.Forwarder{}
+			}
+			s.forwarders[i] = fwd
 			continue
 		}
 		if err != nil {

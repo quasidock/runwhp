@@ -107,7 +107,7 @@ func serveSession(vol *volfs.Volume, conn *os.File) {
 	// past an open: another container may change any of them at any
 	// time, and one acting on what it remembers, a file another removed
 	// and made again, as SQLite's journal is, say, acts on the wrong file.
-	srv := &fuse.Server{FS: s, TimeGran: 1, NoKeepCache: true, Timeout: -1, Logf: debugf}
+	srv := &fuse.Server{FS: s, TimeGran: 1, NoKeepCache: true, Timeout: -1, Logf: debugf, Notes: s.Notes()}
 	err := fuse.ServeStream(conn, srv, s.Close)
 	s.Close()
 	if err != nil {
