@@ -194,3 +194,27 @@ func TestNotes(t *testing.T) {
 	}
 	s2.Close()
 }
+
+// A ghost's name and attributes are not cached.
+func TestUncached(t *testing.T) {
+	fs := &fakeFS{
+		lookup: func(parent uint64, name string) (Entry, error) {
+			return Entry{Node: 5, Attr: Attr{Ino: 5, Mode: ModeFile, Uncached: name == "ghost"}}, nil
+		},
+		setattr: func(in SetattrIn) (Attr, error) { return Attr{Ino: 5, Mode: ModeFile, Uncached: true}, nil },
+	}
+	s := &Server{FS: fs}
+	for _, tc := range []struct {
+		name string
+		want uint64
+	}{{"ghost", 0}, {"real", 1}} {
+		_, out, _ := serve(t, s, request(opLookup, RootID, tc.name))
+		if le.Uint64(out[16:]) != tc.want || le.Uint64(out[24:]) != tc.want {
+			t.Errorf("%s: entry_valid %d, attr_valid %d, want %d", tc.name, le.Uint64(out[16:]), le.Uint64(out[24:]), tc.want)
+		}
+	}
+	_, out, _ := serve(t, s, request(opSetattr, 5, make([]byte, 88)))
+	if le.Uint64(out[0:]) != 0 {
+		t.Errorf("a ghost's setattr: attr_valid %d, want 0", le.Uint64(out[0:]))
+	}
+}

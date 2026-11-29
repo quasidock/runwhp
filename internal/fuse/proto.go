@@ -294,6 +294,10 @@ type Attr struct {
 	Nlink               uint32
 	UID, GID            uint32
 	Rdev                uint32
+	// Uncached keeps the guest from caching the attributes, and a name
+	// they come with, for a node that stands for no file of its own, as a
+	// replay's ghost.
+	Uncached bool
 }
 
 // Entry is a name's node and the node's attributes.

@@ -64,6 +64,9 @@ const (
 	IntentCreate IntentOp = "create"
 	IntentRemove IntentOp = "remove"
 	IntentRename IntentOp = "rename"
+	// IntentModify names a file written to, which may since have been
+	// renamed or removed: shown, if so, as the node the guest knew.
+	IntentModify IntentOp = "modify"
 )
 
 // Intent is a change the replayer is about to replay: a name made, removed
@@ -151,7 +154,7 @@ func ParseIntent(b []byte) (Intent, bool) {
 	switch {
 	case in.Op == IntentRename && len(parts) == 4 && parts[3] != "":
 		in.Old = parts[3]
-	case (in.Op == IntentCreate || in.Op == IntentRemove) && len(parts) == 3:
+	case (in.Op == IntentCreate || in.Op == IntentRemove || in.Op == IntentModify) && len(parts) == 3:
 	default:
 		return Intent{}, false
 	}
@@ -188,3 +191,14 @@ func (s *Server) replayXattr(c Context, value []byte) error {
 	}
 	return r.Intend(c, in)
 }
+
+// ENOENTUncached is ENOENT for a name the guest is not to remember as
+// missing: one in a directory changing elsewhere, as the host's are, whose
+// replayed changes the guest's memory of it would stop.
+var ENOENTUncached error = errUncachedENOENT
+
+var errUncachedENOENT = uncachedErrno{ENOENT}
+
+type uncachedErrno struct{ Errno }
+
+func (u uncachedErrno) Unwrap() error { return u.Errno }

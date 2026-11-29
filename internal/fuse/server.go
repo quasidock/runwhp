@@ -171,7 +171,7 @@ func (s *Server) logf(format string, a ...any) {
 // killSuidgid has the file system clear node's setuid and setgid bits, if
 // the kernel asked and the file system offered to.
 func (s *Server) killSuidgid(c Context, node, fh uint64, asked bool) error {
-	if !asked {
+	if !asked || c.Replay { // a replay changes nothing
 		return nil
 	}
 	if k, ok := s.FS.(SuidgidKiller); ok {
@@ -274,7 +274,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if err != nil {
 			return nil, err
 		}
-		w.entry(&e, t, t)
+		w.entry(&e, entryTimeout(&e, t), entryTimeout(&e, t))
 		return w.b, nil
 	}
 	switch op {
@@ -288,7 +288,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 			return nil, EINVAL
 		}
 		e, err := s.FS.Lookup(c, node, name)
-		if errors.Is(err, ENOENT) && !c.Replay {
+		if errors.Is(err, ENOENT) && !c.Replay && !errors.Is(err, errUncachedENOENT) {
 			// Let the guest remember that the name does not exist.
 			w.entry(&Entry{}, t, 0)
 			return w.b, nil
@@ -299,7 +299,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if err != nil {
 			return nil, err
 		}
-		w.attrOut(&a, t)
+		w.attrOut(&a, attrTimeout(&a, t))
 		return w.b, nil
 	case opSetattr:
 		in := SetattrIn{Valid: r.u32()}
@@ -323,7 +323,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if err != nil {
 			return nil, err
 		}
-		if in.Valid&setKillSuidgid != 0 {
+		if in.Valid&setKillSuidgid != 0 && !c.Replay {
 			fh := uint64(0)
 			if in.Valid&SetHandle != 0 {
 				fh = in.Handle
@@ -335,7 +335,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 				return nil, err
 			}
 		}
-		w.attrOut(&a, t)
+		w.attrOut(&a, attrTimeout(&a, t))
 		return w.b, nil
 	case opReadlink:
 		target, err := s.FS.Readlink(c, node)
@@ -437,7 +437,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if err != nil {
 			return nil, err
 		}
-		w.entry(&e, t, t)
+		w.entry(&e, entryTimeout(&e, t), entryTimeout(&e, t))
 		w.u64(fh)
 		if c.Replay {
 			w.u32(0)
@@ -782,4 +782,20 @@ func (s *Server) Stats() string {
 		parts[i] = fmt.Sprintf("%s=%d/%dus", c.op, c.n, c.total.Microseconds()/int64(c.n))
 	}
 	return fmt.Sprintf("fuse requests (count/average): %s; %d failed", strings.Join(parts, " "), s.failed.Load())
+}
+
+// entryTimeout is how long the guest may cache e's name and attributes.
+func entryTimeout(e *Entry, t time.Duration) time.Duration {
+	if e.Attr.Uncached {
+		return 0
+	}
+	return t
+}
+
+// attrTimeout is how long the guest may cache a.
+func attrTimeout(a *Attr, t time.Duration) time.Duration {
+	if a.Uncached {
+		return 0
+	}
+	return t
 }
