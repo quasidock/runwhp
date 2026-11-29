@@ -131,7 +131,7 @@ func (s *Store) CreateWith(name string, labels map[string]string) (*Network, err
 	if err := os.Mkdir(filepath.Join(tmp, "endpoints"), 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp, s.netDir(n.ID)); err != nil {
+	if err := storefile.RenameNew(tmp, s.netDir(n.ID)); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(s.nameFile(name)), 0o755); err != nil {

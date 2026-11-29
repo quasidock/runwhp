@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/quasidock/runwhp/internal/storefile"
 	"github.com/quasidock/runwhp/internal/volume"
 )
 
@@ -193,19 +194,8 @@ func (s *Store) CreateWith(cfg *Config, name string, st State) (*Container, erro
 		return nil, err
 	}
 	c.dir = s.dir(cfg.ID)
-	// Windows will not rename a directory holding a file that is open, as
-	// an antivirus scanner opens files just written, for a moment, longer
-	// when the machine is busy.
-	delay := 10 * time.Millisecond
-	for deadline := time.Now().Add(removeRetry); ; delay = min(2*delay, 200*time.Millisecond) {
-		err := os.Rename(work, c.dir)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, os.ErrPermission) || time.Now().After(deadline) {
-			return nil, fmt.Errorf("recording container %s: %w", c.Short(), err)
-		}
-		time.Sleep(delay)
+	if err := storefile.RenameNew(work, c.dir); err != nil {
+		return nil, fmt.Errorf("recording container %s: %w", c.Short(), err)
 	}
 	// The name is reserved once the record is in place, so that a name
 	// whose container is not there was left by one that is gone. A name

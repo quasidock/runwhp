@@ -235,7 +235,7 @@ func (s *Store) CreateOpts(name string, o Options) (*Volume, error) {
 		return nil, err
 	}
 	v.dir = s.dir(name)
-	if err := os.Rename(work, v.dir); err != nil {
+	if err := storefile.RenameNew(work, v.dir); err != nil {
 		if _, gerr := s.Get(name); gerr == nil {
 			return nil, fmt.Errorf("%s: %w", name, ErrExists)
 		}

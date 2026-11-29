@@ -157,3 +157,29 @@ func createNew(path string, data []byte) error {
 	}
 	return err
 }
+
+// renameWait is how long RenameNew waits out what holds a file it renames.
+const renameWait = 3 * time.Second
+
+// RenameNew renames from, a file or directory just made, to to, which must
+// not exist. Windows refuses to rename a directory holding a file that is
+// open, and an antivirus scanner opens files just written, for a moment,
+// longer on a busy machine: RenameNew tries again for a while.
+func RenameNew(from, to string) error {
+	delay := 10 * time.Millisecond
+	for deadline := time.Now().Add(renameWait); ; delay = min(2*delay, 200*time.Millisecond) {
+		err := os.Rename(from, to)
+		if err == nil || !(errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)) || exists(to) ||
+			time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(delay)
+	}
+}
+
+// exists reports whether p is there: a rename onto it is refused as access
+// denied too, and waiting changes nothing.
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
