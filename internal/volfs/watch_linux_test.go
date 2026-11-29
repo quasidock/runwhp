@@ -3,8 +3,11 @@ package volfs
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -132,8 +135,8 @@ func TestVolumeReplay(t *testing.T) {
 		t.Fatalf("told %+v", cs)
 	}
 	b.Intend(replayer, fuse.Intent{Op: fuse.IntentRemove, Mode: cs[0].Mode, Path: cs[0].Path, Inos: cs[0].Inos})
-	if got, err := b.Lookup(replayer, fuse.RootID, "d"); err != nil || got.Node != bd.Node {
-		t.Errorf("replayer's lookup of the removed d: %+v, %v; want the node it knew, %d", got, err, bd.Node)
+	if got, err := b.Lookup(replayer, fuse.RootID, "d"); err != nil || got.Node != bd.Node || got.Attr.Nlink == 0 {
+		t.Errorf("replayer's lookup of the removed d: %+v, %v; want the node it knew, %d, with its links", got, err, bd.Node)
 	}
 	if got, err := b.Lookup(replayer, bd.Node, "f"); err != nil || got.Node != bf.Node {
 		t.Errorf("replayer's lookup of the removed f: %+v, %v; want %d", got, err, bf.Node)
@@ -178,5 +181,53 @@ func TestVolumeReplay(t *testing.T) {
 	// The replayer's changes are told no one, as they change nothing.
 	if own := notes(t, a, 100*time.Millisecond); len(own) != 0 {
 		t.Errorf("a was told of b's replays: %+v", own)
+	}
+}
+
+// A write replayed after the file was renamed: shown as the node the guest
+// knew, or a ghost of it, and its truncate answered.
+func TestVolumeReplayModifyMoved(t *testing.T) {
+	v, _ := volume(t)
+	a, b := session(t, v), session(t, v)
+	b.Claimed()
+	for _, knew := range []bool{true, false} {
+		name := fmt.Sprintf("m%v", knew)
+		e, fh := create(t, a, root, fuse.RootID, name, 0o644)
+		if knew {
+			if _, err := b.Lookup(root, fuse.RootID, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.Write(root, e.Node, fh, 0, []byte("x"))
+		a.Release(e.Node, fh)
+		cs := notes(t, b, 200*time.Millisecond)
+		if err := a.Rename(root, fuse.RootID, name, fuse.RootID, name+"-moved", 0); err != nil {
+			t.Fatal(err)
+		}
+		var m guestspec.WatchChange
+		for _, c := range cs {
+			if c.Op == guestspec.WatchModify {
+				m = c
+			}
+		}
+		if m.Op == "" {
+			t.Fatalf("knew %v: no modify in %+v", knew, cs)
+		}
+		if _, err := b.Lookup(replayer, fuse.RootID, name); !errors.Is(err, fuse.ENOENT) {
+			t.Fatalf("knew %v: the replayer's plain lookup: %v", knew, err)
+		}
+		b.Intend(replayer, fuse.Intent{Op: fuse.IntentModify, Mode: fuse.ModeFile, Path: m.Path, Inos: m.Inos})
+		got, err := b.Lookup(replayer, fuse.RootID, name)
+		if err != nil || got.Node != e.Node {
+			t.Fatalf("knew %v: lookup with the intent: %+v, %v; want node %d", knew, got, err, e.Node)
+		}
+		rfh, err := b.Open(replayer, got.Node, uint32(unix.O_WRONLY))
+		if err != nil {
+			t.Fatalf("knew %v: open: %v", knew, err)
+		}
+		if _, err := b.Setattr(replayer, got.Node, fuse.SetattrIn{Valid: fuse.SetSize | fuse.SetHandle, Handle: rfh, Size: 1}); err != nil {
+			t.Errorf("knew %v: truncate: %v", knew, err)
+		}
+		b.Release(got.Node, rfh)
 	}
 }

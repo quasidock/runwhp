@@ -333,6 +333,13 @@ func (s *Session) Forget(id, n uint64) {
 }
 
 func (s *Session) Getattr(c fuse.Context, id uint64) (fuse.Attr, error) {
+	if c.Replay {
+		return s.replayAttr(id)
+	}
+	return s.getattr(id)
+}
+
+func (s *Session) getattr(id uint64) (fuse.Attr, error) {
 	n, err := s.node(id)
 	if err != nil {
 		return fuse.Attr{}, err
@@ -346,7 +353,7 @@ func (s *Session) Getattr(c fuse.Context, id uint64) (fuse.Attr, error) {
 
 func (s *Session) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, error) {
 	if c.Replay {
-		return s.Getattr(c, id) // made already
+		return s.replayAttr(id) // made already
 	}
 	n, err := s.node(id)
 	if err != nil {

@@ -263,12 +263,23 @@ func (s *Session) modified(n *node) {
 	if !ok {
 		return
 	}
-	var st unix.Stat_t
-	var dirIno uint64
-	if unix.Fstatat(s.v.root, path.Dir(rel), &st, unix.AT_SYMLINK_NOFOLLOW) == nil {
-		dirIno = st.Ino
+	// The inode numbers of its path, so that a guest replaying the write
+	// after the file was renamed or removed is shown the file it knew.
+	var inos []uint64
+	at := ""
+	for _, e := range strings.Split(rel, "/") {
+		at = path.Join(at, e)
+		var st unix.Stat_t
+		if unix.Fstatat(s.v.root, at, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			return // gone already: what came of it is told next
+		}
+		inos = append(inos, st.Ino)
 	}
-	c := guestspec.WatchChange{Op: guestspec.WatchModify, Path: rel, Mode: unix.S_IFREG, Ino: n.ino, Dir: dirIno}
+	dirIno := s.v.ino
+	if len(inos) > 1 {
+		dirIno = inos[len(inos)-2]
+	}
+	c := guestspec.WatchChange{Op: guestspec.WatchModify, Path: rel, Mode: unix.S_IFREG, Ino: n.ino, Dir: dirIno, Inos: inos}
 	if fst, err := fstat(n.fd); err == nil {
 		c.Size = fst.Size
 	}
@@ -347,6 +358,16 @@ func (s *Session) replayLookup(p *node, name string) (fuse.Entry, error, bool) {
 		want = inos[k]
 	}
 	switch {
+	case last && it.Op == fuse.IntentModify:
+		// The file written to, as it is, unless renamed or removed since:
+		// then as the guest knew it.
+		if e, err := s.entry(p, name); err == nil {
+			if want == 0 || e.Node == want {
+				return e, nil, true
+			}
+			s.Forget(e.Node, 1)
+		}
+		return s.shown(want, fuse.ModeFile), nil, true
 	case last && !old && it.Op != fuse.IntentRemove:
 		return fuse.Entry{}, fuse.ENOENT, true // not made yet
 	case !last:
@@ -380,6 +401,10 @@ func (s *Session) shown(id uint64, mode uint32) fuse.Entry {
 		a := fuse.Attr{Ino: n.ino, Mode: n.mode | 0o755, Nlink: 1}
 		if st, err := fstat(n.fd); err == nil {
 			a = attrOf(&st)
+			// Removed, the file has no links; the guest knew it with some,
+			// and its kernel would take none for its removal, before the
+			// change that removes it is replayed.
+			a.Nlink = max(a.Nlink, 1)
 		}
 		return fuse.Entry{Node: id, Attr: a}
 	}
@@ -446,4 +471,21 @@ func (s *Session) replayDone(parent uint64, name string, op fuse.IntentOp) error
 	}
 	s.Intend(fuse.Context{}, fuse.Intent{})
 	return nil
+}
+
+// replayAttr answers the replayer's GETATTR and SETATTR: the file's
+// attributes as they are, with a link at least, or a ghost's, of the type
+// the guest knew, for a file the volume no longer has.
+func (s *Session) replayAttr(id uint64) (fuse.Attr, error) {
+	a, err := s.getattr(id)
+	if err == nil {
+		a.Nlink = max(a.Nlink, 1) // its removal, if any, is yet to be replayed
+		return a, nil
+	}
+	n, nerr := s.node(id)
+	if nerr != nil {
+		return fuse.Attr{}, err
+	}
+	now := time.Now()
+	return fuse.Attr{Ino: n.ino, Mode: n.mode | 0o644, Nlink: 1, Atime: now, Mtime: now, Ctime: now}, nil
 }

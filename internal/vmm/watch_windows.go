@@ -165,6 +165,9 @@ func (w *guestWatch) send(ctx context.Context) {
 		w.mu.Lock()
 		w.replayed += ack.Replayed
 		w.skipped += ack.Skipped
+		for _, e := range ack.Errors {
+			w.logf("replaying a change made elsewhere: %s", e)
+		}
 		w.mu.Unlock()
 	}
 }

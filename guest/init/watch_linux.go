@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"strconv"
@@ -161,9 +162,13 @@ func (s *watchServer) serve(conn *os.File) error {
 		ack := guestspec.WatchAck{Seq: b.Seq}
 		s.refreshCensus(len(b.Changes))
 		for _, c := range b.Changes {
-			if s.replay(c) {
+			switch ok, err := s.replay(c); {
+			case ok:
 				ack.Replayed++
-			} else {
+			case err != nil && len(ack.Errors) < 4:
+				ack.Errors = append(ack.Errors, fmt.Sprintf("%s of %s: %v", c.Op, c.Path, err))
+				fallthrough
+			default:
 				ack.Skipped++
 			}
 		}
@@ -243,20 +248,20 @@ func parseInotifyFdinfo(info string, out map[uint64]map[uint64]bool) {
 }
 
 // wants reports whether anything watches what c changed on fs: the file,
-// the directory it is in, or, for a rename, the directory it left.
+// the directory it is in, or, for a rename, the directory it left. An inode
+// number the host gives as 0 is one the guest does not know, and so cannot
+// watch.
 func (s *watchServer) wants(fs *watchFS, c guestspec.WatchChange) bool {
 	set := s.watched[fs.dev]
 	if len(set) == 0 {
 		return false
 	}
-	if c.Dir == 0 && c.Path != "" {
-		return true // where it is is unknown
-	}
 	return c.Ino != 0 && set[c.Ino] || c.Dir != 0 && set[c.Dir] || c.OldDir != 0 && set[c.OldDir]
 }
 
-// replay replays c, if anything watches it, and reports whether it did.
-func (s *watchServer) replay(c guestspec.WatchChange) bool {
+// replay replays c, if anything watches it, and reports whether it did, or
+// why it could not.
+func (s *watchServer) replay(c guestspec.WatchChange) (bool, error) {
 	fs := s.shares
 	if c.Delegated {
 		fs = s.deleg
@@ -272,15 +277,18 @@ func (s *watchServer) replay(c guestspec.WatchChange) bool {
 		fs, rel = s.volumes[*c.Volume], func(p string) string { return p }
 	}
 	if fs == nil || !s.wants(fs, c) {
-		return false
+		return false, nil
 	}
 	var err error
 	s.r.do(func() { err = replayChange(fs.fd, c, rel(c.Path), rel(c.Old)) })
-	if err != nil {
-		debugf("replaying %s of %s: %v", c.Op, c.Path, err)
-		return false
+	if errors.Is(err, errNotReplayed) {
+		return false, nil
 	}
-	return true
+	if err != nil {
+		return false, err
+	}
+	debugf("replayed %s of %s", c.Op, c.Path)
+	return true, nil
 }
 
 var errNotReplayed = errors.New("not a change to replay")
@@ -294,6 +302,14 @@ func replayChange(fd int, c guestspec.WatchChange, path, old string) error {
 		return unix.Fsetxattr(fd, fuse.ReplayXattr, in.Encode(), 0)
 	}
 	drop := func() { unix.Fsetxattr(fd, fuse.ReplayXattr, []byte(fuse.ReplayClear), 0) }
+	// A file written to and renamed or removed since is to be shown to the
+	// replayer as the guest knew it.
+	modifyIntent := func() (func(), error) {
+		if err := intend(fuse.IntentModify, unix.S_IFREG, path, ""); err != nil {
+			return nil, err
+		}
+		return drop, nil
+	}
 	mode := c.Mode & unix.S_IFMT
 	switch c.Op {
 	case guestspec.WatchCreate:
@@ -316,7 +332,7 @@ func replayChange(fd int, c guestspec.WatchChange, path, old string) error {
 			drop()
 			if errors.Is(err, unix.EEXIST) && mode == unix.S_IFREG {
 				// The guest knew the name already: the file changed.
-				return modifyAt(fd, path, c.Size)
+				return modifyAt(fd, path, c.Size, modifyIntent)
 			}
 		}
 		return err
@@ -341,6 +357,9 @@ func replayChange(fd int, c guestspec.WatchChange, path, old string) error {
 		if err != nil {
 			drop()
 		}
+		if errors.Is(err, unix.ENOENT) {
+			return errNotReplayed // removed already, as told twice
+		}
 		return err
 	case guestspec.WatchRename:
 		if mode == 0 {
@@ -358,7 +377,7 @@ func replayChange(fd int, c guestspec.WatchChange, path, old string) error {
 		if mode != 0 && mode != unix.S_IFREG {
 			return errNotReplayed // only a file's content is written to
 		}
-		return modifyAt(fd, path, c.Size)
+		return modifyAt(fd, path, c.Size, modifyIntent)
 	}
 	return errNotReplayed
 }
@@ -367,11 +386,25 @@ func replayChange(fd int, c guestspec.WatchChange, path, old string) error {
 // size it has, and a close, which raise IN_OPEN, IN_MODIFY and
 // IN_CLOSE_WRITE. The server answers the open without the page cache, so
 // the guest reads what the host wrote.
-func modifyAt(fd int, path string, size int64) error {
-	f, err := unix.Openat(fd, path, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+// If the file is gone from path, renamed or removed since, intend says so to
+// the server first, and the open is tried again.
+func modifyAt(fd int, path string, size int64, intend func() (func(), error)) error {
+	const flags = unix.O_WRONLY | unix.O_NONBLOCK | unix.O_NOFOLLOW | unix.O_NOCTTY | unix.O_CLOEXEC
+	f, err := unix.Openat(fd, path, flags, 0)
+	if errors.Is(err, unix.ENOENT) {
+		done, ierr := intend()
+		if ierr != nil {
+			return err
+		}
+		defer done()
+		f, err = unix.Openat(fd, path, flags, 0)
+	}
 	if err != nil {
 		return err
 	}
 	defer unix.Close(f)
-	return unix.Ftruncate(f, max(size, 0))
+	if err := unix.Ftruncate(f, max(size, 0)); err != nil {
+		return fmt.Errorf("truncating: %w", err)
+	}
+	return nil
 }

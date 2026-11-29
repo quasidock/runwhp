@@ -50,7 +50,7 @@ func TestWatchWants(t *testing.T) {
 		{guestspec.WatchChange{Path: "a", Ino: 11, Dir: 21}, false},            // neither
 		{guestspec.WatchChange{Path: "a", Ino: 11, Dir: 21, OldDir: 20}, true}, // the directory it left
 		{guestspec.WatchChange{Path: "a", Ino: 30, Dir: 30}, false},            // another file system's
-		{guestspec.WatchChange{Path: "a"}, true},                               // where it is unknown
+		{guestspec.WatchChange{Path: "a"}, false},                              // in a directory the guest does not know
 		{guestspec.WatchChange{Path: "", Ino: 10}, true},                       // a file share's file
 		{guestspec.WatchChange{Path: "", Ino: 12}, false},
 	} {

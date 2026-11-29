@@ -63,4 +63,7 @@ type WatchAck struct {
 	Seq      uint64 `json:"seq"`
 	Replayed int    `json:"replayed"`
 	Skipped  int    `json:"skipped"`
+	// Errors are why some of the changes skipped could not be replayed, a
+	// few of them at most.
+	Errors []string `json:"errors,omitempty"`
 }
