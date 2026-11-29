@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -285,4 +287,68 @@ func TestDaemonStartsBackground(t *testing.T) {
 	}
 	closeJob()
 	s.waitStatus("jailed", "stopped", 10*time.Second)
+}
+
+// TestDaemonEnable registers the daemon's scheduled task for a store of
+// the test's own, as you log on, which needs no administrator, checks
+// that the task's daemon starts what runs in the background and the
+// Engine API, and removes the task. It registers a real scheduled task,
+// so it runs only with RUNWHP_E2E_DAEMON_TASK=1; with =s4u it registers
+// the task that outlives a logoff, which UAC asks consent for.
+func TestDaemonEnable(t *testing.T) {
+	mode := os.Getenv("RUNWHP_E2E_DAEMON_TASK")
+	if mode == "" {
+		t.Skip("registers a scheduled task: set RUNWHP_E2E_DAEMON_TASK=1, or s4u")
+	}
+	s := newOwnStore(t)
+	img := mirrored(t, alpine)
+	s.ok("pull", img)
+	args := []string{"daemon", "enable", "--docker-api"}
+	wantLogon := "batch"
+	if mode != "s4u" {
+		args, wantLogon = append(args, "--logon-only"), "interactive"
+	}
+	t.Cleanup(func() {
+		if r := s.cli("", "daemon", "disable"); r.code != 0 {
+			t.Errorf("disable: %+v", r)
+		}
+		s.cli("", "docker-api", "stop")
+	})
+	r := s.ok(args...)
+	if !strings.Contains(r.stdout, `\runwhp\daemon-`) || !strings.Contains(r.stdout, "Engine API") {
+		t.Errorf("enable: %+v", r)
+	}
+	st := s.ok("daemon", "status").stdout
+	if !strings.Contains(st, wantLogon+" logon") {
+		t.Errorf("status: %s", st)
+	}
+	var daemon struct{ Pid int }
+	if m := regexp.MustCompile(`process +(\d+),`).FindStringSubmatch(st); m != nil {
+		daemon.Pid, _ = strconv.Atoi(m[1])
+	} else {
+		t.Fatalf("status names no process: %s", st)
+	}
+	if r := s.cli("", "docker-api", "status"); r.code != 0 {
+		t.Errorf("the daemon did not start the API: %+v", r)
+	}
+	s.ok("run", "-d", "--name", "by-task", img, "sleep", "3600")
+	c := s.waitStatus("by-task", "running", 10*time.Second)
+	if parentOf(t, c.Pid) != daemon.Pid {
+		t.Errorf("the container's runwhp %d is %d's, not the task's daemon %d", c.Pid, parentOf(t, c.Pid), daemon.Pid)
+	}
+	var session uint32
+	windows.ProcessIdToSessionId(uint32(c.Pid), &session)
+	if mode == "s4u" && session != 0 {
+		t.Errorf("the container's runwhp is in session %d", session)
+	}
+
+	if r := s.ok("daemon", "disable"); !strings.Contains(r.stdout, "containers keep running") {
+		t.Errorf("disable: %+v", r)
+	}
+	if r := s.cli("", "daemon", "status"); r.code != 3 || !strings.Contains(r.stdout, "none:") {
+		t.Errorf("status after disable: %+v", r)
+	}
+	if st := s.state("by-task"); st.Status != "running" {
+		t.Errorf("after disable: %+v", st)
+	}
 }

@@ -57,7 +57,7 @@ const usage = `Usage:
   runwhp system prune [-a] [--volumes] [-f]     remove what nothing uses
   runwhp containerd [--address PIPE]            run a containerd of your own for nerdctl, through runwhp
   runwhp docker-api start|stop|status           serve Docker's Engine API, for the docker CLI and its kin
-  runwhp daemon status|stop                     the daemon that starts containers as Docker's does
+  runwhp daemon enable|disable|status            have Windows start containers as Docker's daemon does
 
 Run 'runwhp run -h' for the run flags, and 'runwhp image', 'runwhp volume'
 or 'runwhp network' for their commands. A container is named by its ID, a

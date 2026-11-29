@@ -30,16 +30,36 @@ import (
 // not run containers itself; each keeps a runwhp of its own, and outlives
 // the daemon.
 
-const daemonUsage = `Usage: runwhp daemon status|stop
+const daemonUsage = `Usage: runwhp daemon enable|disable|start|stop|status
 
 runwhp's daemon starts, as it starts, the containers whose restart policy
 says to, as Docker's daemon does: always, unless-stopped unless stopped by
 hand, and on-failure after a failure. While it runs, the runwhps that run
-containers in the background, and the Engine API's, are started under it,
-not in the session that started them.
+containers in the background, and the Engine API's, are started by it,
+not in the session that started them, so that they outlive that session
+and any job it keeps its processes in.
 
-  status                          say whether it runs, and where
-  stop                            stop it; containers keep running
+  enable [--docker-api] [--docker-engine] [--logon-only]
+                                  have Windows start the daemon, now and
+                                  from then on: as a scheduled task that
+                                  runs at boot and logon, whether or not
+                                  you are logged on, which only an
+                                  administrator can register, so UAC asks
+                                  once; containers then outlive a logoff.
+                                  Declined, or with --logon-only, it runs
+                                  as you log on, and ends as you log off,
+                                  with its containers. --docker-api has it
+                                  start the Engine API too, as docker-api
+                                  start does, and --docker-engine serve
+                                  Docker's own pipe, docker_engine
+  disable                         stop the daemon and remove its task;
+                                  containers keep running
+  start                           start the daemon's task now
+  stop                            stop the daemon; containers keep running
+  status                          say whether it runs, and how
+
+The store is %LOCALAPPDATA%\runwhp unless RUNWHP_ROOT is set; each store
+has a daemon of its own. Its log is in the store, in daemon\daemon.log.
 `
 
 func cmdDaemon(args []string) int {
@@ -50,6 +70,14 @@ func cmdDaemon(args []string) int {
 	switch args[0] {
 	case "serve":
 		return daemonServe(args[1:])
+	case "enable":
+		return daemonEnableCmd(args[1:])
+	case "disable":
+		return daemonDisableCmd(args[1:])
+	case "start":
+		return daemonStartCmd(args[1:])
+	case "__schtasks":
+		return cmdElevatedSchtasks(args[1:])
 	case "status":
 		return daemonStatusCmd(args[1:])
 	case "stop":
@@ -74,6 +102,8 @@ type daemonSettings struct {
 	// serving Docker's own pipe too with DockerEngine.
 	DockerAPI    bool `json:"dockerAPI,omitempty"`
 	DockerEngine bool `json:"dockerEngine,omitempty"`
+	// Tier is how its scheduled task runs it: tierS4U or tierLogon.
+	Tier string `json:"tier,omitempty"`
 }
 
 func daemonSettingsPath(root string) string { return filepath.Join(daemonDir(root), "daemon.json") }
@@ -154,7 +184,12 @@ func askDaemon(root string) (*daemonStatus, error) {
 func daemonServe(args []string) int {
 	fs := flag.NewFlagSet("daemon serve", flag.ContinueOnError)
 	var rootFlag string
+	var task, filtered bool
 	fs.StringVar(&rootFlag, "root", "", "")
+	// Started by its scheduled task; filtered, again under the token
+	// filteredToken makes.
+	fs.BoolVar(&task, "task", false, "")
+	fs.BoolVar(&filtered, "filtered", false, "")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
 		return 2
 	}
@@ -172,6 +207,20 @@ func daemonServe(args []string) int {
 		return 1
 	}
 	os.Setenv("RUNWHP_ROOT", root)
+	if task && !filtered && elevatedToken() {
+		// An administrator's task runs with their whole token: the daemon,
+		// and the containers it runs, run with UAC's filtered one, as the
+		// user's own unelevated processes do, which must reach them.
+		if err := relaunchFiltered(root, []string{"daemon", "serve", "--task", "--filtered", "--root", root}); err != nil {
+			os.MkdirAll(daemonDir(root), 0o755)
+			if f, ferr := openServerLog(filepath.Join(daemonDir(root), "daemon.log")); ferr == nil {
+				fmt.Fprintf(f, "%s starting again with a filtered token: %v\n", time.Now().Format("2006-01-02T15:04:05.000Z07:00"), err)
+				f.Close()
+			}
+			return 1
+		}
+		return 0
+	}
 	// What it starts, and what that starts, it starts here, in the
 	// daemon's session.
 	os.Setenv(daemonChildEnv, "1")
@@ -375,13 +424,36 @@ func daemonStatusCmd(args []string) int {
 		errorf("%v", err)
 		return 1
 	}
+	if root, err = filepath.Abs(root); err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	task := "none: 'runwhp daemon enable' registers one"
+	if taskRegistered(root) {
+		settings, _ := readDaemonSettings(root)
+		switch settings.Tier {
+		case tierS4U:
+			task = daemonTaskName(root) + ", at boot and logon, whether or not you are logged on"
+		case tierLogon:
+			task = daemonTaskName(root) + ", as you log on"
+		default:
+			task = daemonTaskName(root)
+		}
+		if settings.DockerAPI {
+			task += "; it starts the Engine API"
+		}
+	}
 	st, err := askDaemon(root)
 	if err != nil {
-		fmt.Printf("runwhp's daemon is not running for %s.\n", root)
+		fmt.Printf("runwhp's daemon is not running for %s.\n  task     %s\n", root, task)
 		return 3
 	}
-	fmt.Printf("runwhp's daemon runs\n  process  %d, session %d, %s logon\n  since    %s\n  store    %s\n  version  %s\n  log      %s\n",
-		st.Pid, st.Session, st.Logon, st.Started.Local().Format(time.RFC3339), st.Root, st.Version, st.Log)
+	outlives := "no: it ends with your logon"
+	if st.Logon == "batch" {
+		outlives = "yes"
+	}
+	fmt.Printf("runwhp's daemon runs\n  process  %d, session %d, %s logon\n  logoff   containers outlive it: %s\n  task     %s\n  since    %s\n  store    %s\n  version  %s\n  log      %s\n",
+		st.Pid, st.Session, st.Logon, outlives, task, st.Started.Local().Format(time.RFC3339), st.Root, st.Version, st.Log)
 	return 0
 }
 
@@ -411,6 +483,16 @@ func stopDaemon(root string) error {
 		fmt.Printf("runwhp's daemon is not running for %s.\n", root)
 		return nil
 	}
+	if err := stopDaemonProcess(root, st); err != nil {
+		return err
+	}
+	fmt.Printf("runwhp's daemon has stopped; containers keep running.\n")
+	return nil
+}
+
+// stopDaemonProcess asks the daemon st describes to stop, and waits for
+// its process to end.
+func stopDaemonProcess(root string, st *daemonStatus) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://runwhp/stop", nil)
@@ -423,6 +505,5 @@ func stopDaemon(root string) error {
 		windows.WaitForSingleObject(h, 12_000)
 		windows.CloseHandle(h)
 	}
-	fmt.Printf("runwhp's daemon has stopped; containers keep running.\n")
 	return nil
 }
