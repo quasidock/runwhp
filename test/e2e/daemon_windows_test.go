@@ -8,8 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -150,4 +153,136 @@ func TestDaemonBootRestart(t *testing.T) {
 	if n := strings.Count(string(data), "started container"); n != 3 {
 		t.Errorf("a second daemon started more:\n%s", data)
 	}
+}
+
+var procNtResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+
+// jailedCommand runs cmd in a job of its own that kills everything in it
+// when closed and lets nothing leave it, as some ssh servers and CI
+// runners make, and returns the job's close.
+func jailedCommand(t *testing.T, cmd *exec.Cmd) (closeJob func()) {
+	t.Helper()
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		t.Fatal(err)
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_SUSPEND_RESUME, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	if err := windows.AssignProcessToJobObject(job, h); err != nil {
+		cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	if r, _, _ := procNtResumeProcess.Call(uintptr(h)); r != 0 {
+		t.Fatalf("NtResumeProcess: %#x", r)
+	}
+	var once sync.Once
+	closeJob = func() { once.Do(func() { windows.CloseHandle(job) }) }
+	t.Cleanup(closeJob)
+	return closeJob
+}
+
+// parentOf is the pid of process pid's parent.
+func parentOf(t *testing.T, pid int) int {
+	t.Helper()
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(snap)
+	var e windows.ProcessEntry32
+	e.Size = uint32(unsafe.Sizeof(e))
+	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
+		if int(e.ProcessID) == pid {
+			return int(e.ParentProcessID)
+		}
+	}
+	t.Fatalf("no process %d", pid)
+	return 0
+}
+
+// TestDaemonStartsBackground checks that, while the daemon runs, the
+// runwhps a command starts in the background are the daemon's, and so
+// outlive a job that kills what is in it as it closes; and that without
+// it they do not.
+func TestDaemonStartsBackground(t *testing.T) {
+	parallel(t)
+	s := newOwnStore(t)
+	img := mirrored(t, alpine)
+	s.ok("pull", img)
+	daemon := s.startDaemon()
+
+	runJailed := func(env []string, args ...string) (result, func()) {
+		cmd := command(t, args...)
+		cmd.Env = append(append(cmd.Env, "RUNWHP_ROOT="+s.root), env...)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		closeJob := jailedCommand(t, cmd)
+		err := cmd.Wait()
+		return result{stdout.String(), stderr.String(), exitCode(err)}, closeJob
+	}
+
+	r, closeJob := runJailed(nil, "run", "-d", "--name", "kept", img, "sleep", "3600")
+	if r.code != 0 || strings.Contains(r.stderr, "warning") {
+		t.Fatalf("run -d in a job: %+v", r)
+	}
+	st := s.waitStatus("kept", "running", 10*time.Second)
+	if p := parentOf(t, st.Pid); p != daemon.Process.Pid {
+		t.Errorf("the container's runwhp %d is %d's, not the daemon's, %d", st.Pid, p, daemon.Process.Pid)
+	}
+	closeJob()
+	time.Sleep(time.Second)
+	if st := s.state("kept"); st.Status != "running" {
+		t.Errorf("the container ended with the job: %+v", st)
+	}
+	// Output to a file it was given still reaches the file.
+	out := filepath.Join(t.TempDir(), "out.txt")
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := command(t, "run", "-d", "--name", "to-file", img, "echo", "to the file")
+	cmd.Env, cmd.Stdout = append(cmd.Env, "RUNWHP_ROOT="+s.root), f
+	err = cmd.Run()
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.waitStatus("to-file", "stopped", 10*time.Second)
+	if data, _ := os.ReadFile(out); !strings.Contains(string(data), "to the file") {
+		t.Errorf("the file holds %q", data)
+	}
+
+	// The Engine API's server too.
+	r, closeJob = runJailed(nil, "docker-api", "start")
+	if r.code != 0 {
+		t.Fatalf("docker-api start in a job: %+v", r)
+	}
+	t.Cleanup(func() { s.cli("", "docker-api", "stop") })
+	closeJob()
+	time.Sleep(time.Second)
+	if r := s.cli("", "docker-api", "status"); r.code != 0 {
+		t.Errorf("the API ended with the job: %+v", r)
+	}
+	s.ok("docker-api", "stop")
+
+	// Without the daemon, what is started in a job ends with it.
+	r, closeJob = runJailed([]string{"RUNWHP_DAEMON=0"}, "run", "-d", "--name", "jailed", img, "sleep", "3600")
+	if r.code != 0 || !strings.Contains(r.stderr, "daemon enable") {
+		t.Fatalf("run -d in a job, without the daemon: %+v", r)
+	}
+	closeJob()
+	s.waitStatus("jailed", "stopped", 10*time.Second)
 }

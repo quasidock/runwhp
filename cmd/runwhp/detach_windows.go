@@ -11,12 +11,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -84,7 +82,7 @@ func spawnSupervisor(ctx context.Context, root string, rec *container.Container,
 	if waitStart {
 		args = append(args, "--wait-start")
 	}
-	return startSupervisor(ctx, root, rec, args, ownIO, nil)
+	return startSupervisor(ctx, root, rec, func([]uint64) []string { return args }, ownIO, nil)
 }
 
 // spawnHandOff starts a runwhp in the background to take container rec
@@ -97,15 +95,18 @@ func spawnHandOff(ctx context.Context, root string, rec *container.Container, lo
 	if err != nil {
 		return container.Reply{}, err
 	}
-	args := []string{"--lock", strconv.FormatUint(uint64(h), 10),
-		"--restart-after", delay.String(), "--restart-count", strconv.Itoa(restarts)}
-	return startSupervisor(ctx, root, rec, args, false, []syscall.Handle{syscall.Handle(h)})
+	args := func(handles []uint64) []string {
+		return []string{"--lock", strconv.FormatUint(handles[0], 10),
+			"--restart-after", delay.String(), "--restart-count", strconv.Itoa(restarts)}
+	}
+	return startSupervisor(ctx, root, rec, args, false, []windows.Handle{h})
 }
 
-// startSupervisor starts a runwhp running cmdSupervise for rec, with args
-// and the handles to inherit beside its ready pipe, and waits for its
-// reply.
-func startSupervisor(ctx context.Context, root string, rec *container.Container, extra []string, ownIO bool, handles []syscall.Handle) (container.Reply, error) {
+// startSupervisor starts a runwhp running cmdSupervise for rec, with the
+// arguments extra gives, from the values of the handles to inherit beside
+// its ready pipe, and waits for its reply. While the store's daemon runs,
+// the daemon starts it.
+func startSupervisor(ctx context.Context, root string, rec *container.Container, extra func(handles []uint64) []string, ownIO bool, handles []windows.Handle) (container.Reply, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return container.Reply{}, err
@@ -123,36 +124,36 @@ func startSupervisor(ctx context.Context, root string, rec *container.Container,
 		return container.Reply{}, err
 	}
 	defer readR.Close()
-	args := append([]string{"__supervise", "--ready", strconv.FormatUint(uint64(readW.Fd()), 10)}, extra...)
-	cmd := exec.Command(exe, append(args, rec.ID)...)
-	// Not the caller's working directory, which a process that stays
-	// there would keep from being removed or renamed.
-	cmd.Dir = abs
-	cmd.Env = append(os.Environ(), "RUNWHP_ROOT="+abs)
+	c := bgCommand{
+		exe: exe,
+		args: func(h []uint64) []string {
+			args := append([]string{"__supervise", "--ready", strconv.FormatUint(h[0], 10)}, extra(h[1:])...)
+			return append(args, rec.ID)
+		},
+		// Not the caller's working directory, which a process that stays
+		// there would keep from being removed or renamed.
+		dir:     abs,
+		env:     append(os.Environ(), "RUNWHP_ROOT="+abs),
+		inherit: append([]windows.Handle{windows.Handle(readW.Fd())}, handles...),
+	}
 	if ownIO && classify(os.Stdout) == handleFile {
-		cmd.Stdout = os.Stdout
+		c.stdout = os.Stdout
 	}
 	if ownIO && classify(os.Stderr) == handleFile {
-		cmd.Stderr = os.Stderr
+		c.stderr = os.Stderr
 	}
 	if k := classify(os.Stdin); ownIO && rec.Config.Stdin && (k == handleFile || k == handlePipe) {
-		cmd.Stdin = os.Stdin
+		c.stdin = os.Stdin
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags:              detachedProcess | windows.CREATE_NEW_PROCESS_GROUP | breakawayFromJob,
-		AdditionalInheritedHandles: append([]syscall.Handle{syscall.Handle(readW.Fd())}, handles...),
+	direct := false
+	if drive, ok := sessionDrives(rec.Config); ok {
+		// The daemon's logon has no such drive.
+		if _, daemon := daemonFor(abs); daemon {
+			errorf("warning: container %s binds a folder on %s, which only this logon session has, so it is not started by runwhp's daemon, and ends with this session", rec.Short(), drive)
+		}
+		direct = true
 	}
-	err = cmd.Start()
-	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		// This process is in a job that does not let its children leave
-		// it, as some ssh servers and CI runners make. The container then
-		// ends when the job does.
-		breakawayWarning.Do(func() {
-			errorf("warning: this session keeps its processes in a job they cannot leave, so the container will stop when the session ends")
-		})
-		cmd.SysProcAttr.CreationFlags &^= breakawayFromJob
-		err = cmd.Start()
-	}
+	p, err := startBackground(abs, c, direct)
 	readW.Close()
 	if err != nil {
 		return container.Reply{}, fmt.Errorf("starting runwhp for container %s: %w", rec.Short(), err)
@@ -164,17 +165,17 @@ func startSupervisor(ctx context.Context, root string, rec *container.Container,
 	}()
 	select {
 	case <-ctx.Done():
-		cmd.Process.Kill()
-		cmd.Wait()
+		p.p.Kill()
+		p.wait()
 		return container.Reply{}, ctx.Err()
 	case line := <-lines:
 		var rep container.Reply
 		if err := json.Unmarshal(line, &rep); err == nil {
-			cmd.Process.Release()
+			p.p.Release()
 			return rep, nil
 		}
 		// It ended without a word.
-		werr := cmd.Wait()
+		werr := p.wait()
 		msg := fmt.Sprintf("runwhp's process for container %s ended at once (%v)", rec.Short(), werr)
 		if log, err := os.ReadFile(filepath.Join(rec.Dir(), "runwhp.log")); err == nil && len(log) > 0 {
 			msg += ": " + lastLine(string(log))

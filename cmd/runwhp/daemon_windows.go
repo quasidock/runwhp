@@ -172,6 +172,9 @@ func daemonServe(args []string) int {
 		return 1
 	}
 	os.Setenv("RUNWHP_ROOT", root)
+	// What it starts, and what that starts, it starts here, in the
+	// daemon's session.
+	os.Setenv(daemonChildEnv, "1")
 	if err := os.MkdirAll(daemonDir(root), 0o755); err != nil {
 		errorf("%v", err)
 		return 1
@@ -261,6 +264,7 @@ func (d *daemon) listen() error {
 		writeJSON(w, daemonStatus{Pid: os.Getpid(), Root: d.root, Version: versionString(), Started: d.started,
 			Session: d.session, Logon: d.logon, Log: d.logPath})
 	})
+	mux.HandleFunc("POST /spawn", d.spawn)
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		d.stop()

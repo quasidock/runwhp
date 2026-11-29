@@ -15,14 +15,12 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Microsoft/go-winio"
@@ -361,20 +359,15 @@ func spawnAPIServer(root string, extra []string) error {
 		return err
 	}
 	defer readR.Close()
-	args := append([]string{"docker-api", "serve", "--ready", strconv.FormatUint(uint64(readW.Fd()), 10)}, extra...)
-	cmd := exec.Command(exe, args...)
-	cmd.Dir = abs
-	cmd.Env = append(os.Environ(), "RUNWHP_ROOT="+abs)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags:              detachedProcess | windows.CREATE_NEW_PROCESS_GROUP | breakawayFromJob,
-		AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(readW.Fd())},
-	}
-	err = cmd.Start()
-	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		errorf("warning: this session keeps its processes in a job they cannot leave, so the API will stop serving when the session ends")
-		cmd.SysProcAttr.CreationFlags &^= breakawayFromJob
-		err = cmd.Start()
-	}
+	p, err := startBackground(abs, bgCommand{
+		exe: exe,
+		args: func(h []uint64) []string {
+			return append([]string{"docker-api", "serve", "--ready", strconv.FormatUint(h[0], 10)}, extra...)
+		},
+		dir:     abs,
+		env:     append(os.Environ(), "RUNWHP_ROOT="+abs),
+		inherit: []windows.Handle{windows.Handle(readW.Fd())},
+	}, false)
 	readW.Close()
 	if err != nil {
 		return fmt.Errorf("starting runwhp to serve the API: %w", err)
@@ -386,13 +379,13 @@ func spawnAPIServer(root string, extra []string) error {
 	}
 	if json.Unmarshal(line, &rep) == nil {
 		if !rep.OK {
-			cmd.Wait()
+			p.wait()
 			return errors.New(rep.Error)
 		}
-		cmd.Process.Release()
+		p.p.Release()
 		return nil
 	}
-	werr := cmd.Wait()
+	werr := p.wait()
 	return fmt.Errorf("runwhp's API server ended at once (%v); see %s", werr, filepath.Join(apiDir(root), "server.log"))
 }
 
