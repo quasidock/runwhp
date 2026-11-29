@@ -5,10 +5,33 @@
   attached runwhp that stops reading holds the container's output up, as
   with Docker, `runwhp attach` included; once the container's process has
   ended, it is let go after 5 s.
-- Restart policies end with the runwhp running the container: a logoff,
-  or killing that runwhp, ends the container for good, and nothing starts
-  containers at logon, so `unless-stopped` is `always`. There is no
-  `update --restart`: a container's policy is the one it was made with.
+- Without runwhp's daemon, restart policies end with the runwhp running
+  the container: a logoff, or killing that runwhp, ends the container for
+  good, and nothing starts it again. With the daemon as you log on, which
+  `daemon enable --logon-only` registers, a logoff still ends it, and it
+  starts again as you log on. Only the daemon that runs whether or not you
+  are logged on, which an administrator registers, through UAC, has
+  containers outlive a logoff; a standard user cannot have it.
+- A shutdown ends containers as killing their runwhps would, with 255,
+  rather than stopping them with their stop signal as Docker's daemon
+  does; their writable layers replay their journals as they start again.
+- The daemon starts containers four at a time, in no order: not as their
+  links or compose's `depends_on` would have them, as Docker's does with
+  links.
+- `update` changes only the restart policy: `docker update`'s resources
+  are refused.
+- While the daemon runs, a container that binds a folder on a mapped
+  network drive, or a drive `subst` made, is started in the session that
+  asked, as without the daemon, as only that logon has the drive. A UNC
+  path works from the daemon's.
+- The daemon's task names the `runwhp.exe` it was enabled with: a runwhp
+  moved elsewhere needs `daemon enable` again. The daemon holds that
+  `runwhp.exe` open, as a container in the background does.
+- The daemon that runs whether or not you are logged on runs in an S4U
+  logon, which has no access to the network as you, nor to what Windows
+  keeps for you with your password, Credential Manager's secrets among
+  them: a pull by the Engine API it started, with credentials docker
+  login keeps there, is untried. A container's runwhp never pulls.
 - A newer runwhp's `system prune` can remove the kernel an older runwhp's
   container is waiting to restart on; it then fails to boot, and is
   tried again every minute.
@@ -18,9 +41,10 @@
   runwhp received them, which, for writes close together, may not be the
   order the container made them in.
 - A foreground `run` ends with its terminal. A container in the background
-  outlives the terminal, but not a logoff, which ends it as killing its
-  runwhp would, nor a session whose job object keeps its processes in, as
-  some ssh servers and CI runners do. Whether it outlives closing Windows
+  outlives the terminal; without runwhp's daemon, it does not outlive a
+  logoff, which ends it as killing its runwhp would, nor a session whose
+  job object keeps its processes in, as some ssh servers and CI runners
+  do. Whether it outlives closing Windows
   Terminal, VS Code or mintty has been checked only with a pseudo console
   closed under it.
 - A container run with `--rm` cannot be restarted, nor given `--restart`.
@@ -206,9 +230,17 @@
 - The API serves its own pipe, `\\.\pipe\runwhp_engine`, and Docker's
   `docker_engine` only when started with `--docker-engine`; without it,
   tools that take no docker context, testcontainers-go and Docker's Go
-  SDK among them, need `DOCKER_HOST`. It runs until `docker-api stop`, a
-  logoff, or the end of a session whose job object keeps its processes
-  in, and nothing starts it at logon.
+  SDK among them, need `DOCKER_HOST`. Without runwhp's daemon, it runs
+  until `docker-api stop`, a logoff, or the end of a session whose job
+  object keeps its processes in; `daemon enable --docker-api` has Windows
+  start it.
+- An attached `docker run` of a container that writes as fast as it can,
+  64 MiB to a slow reader, can lose 0.1-3 MB of its output when other
+  guests keep the machine busy: TestDockerRun lost it in one of
+  iteration 27's two runs with 16 vCPUs, and in one of three beside two
+  guests spinning 16 vCPUs each, the other two outrunning their timeout;
+  iteration 26's build lost it in all three such runs. Why is not yet
+  known.
 - Execs, attaches, log follows and event streams the API serves end with
   the server; the containers do not, nor the processes of execs started
   with `-d`, though their inspect no longer learns how they end.
@@ -249,7 +281,7 @@
 - `top` lists the guest's processes, with the guest's PIDs, where
   Docker's lists the host's, and takes `ps` options `-ef` and `aux`
   alone. It runs no `ps`: init reads its `/proc`.
-- The API has no `update` (but an empty one), image search,
+- The API's `update` changes only a restart policy. It has no image search,
   `attach/ws`, checkpoints, plugins or swarm. A classic build, as
   `docker build` makes without buildx, refuses secrets and ssh,
   `--cache-from`, `--output` and a git or URL context; with buildx,

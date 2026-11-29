@@ -1,5 +1,25 @@
 # Status
 
+- **Iteration 27** (2026-11-29): containers that outlive a logoff, and
+  start again as Docker's daemon starts them. `runwhp daemon enable` has
+  Windows start a daemon for the store, at boot and as the user logs on,
+  as a scheduled task that runs whether or not they are logged on, in an
+  S4U logon of its own, which a logoff does not end: only an administrator
+  can register it, so UAC asks once, and the daemon then runs with UAC's
+  filtered token, so that no container runs elevated. Declined, or with
+  `--logon-only`, it runs as the user logs on, and ends as they log off.
+  As it starts, it starts the containers Docker's daemon would: `always`
+  ones, even stopped by hand, and `unless-stopped` and `on-failure` ones
+  that a logoff or shutdown ended, now that a stop by hand is recorded;
+  with `--docker-api`, the Engine API too. While it runs, the runwhps that
+  `run -d`, `create`, `start`, a restart's hand-over and `docker-api
+  start` want in the background are its own, started from the handles the
+  asker gives it, so that they outlive the asker's logon and any job that
+  keeps its processes in, as ssh servers and CI runners make; without it,
+  starting one from such a job failed. `runwhp update --restart`, and the
+  Engine API's update, change a container's restart policy. See [The
+  daemon](../README.md#the-daemon) and [Iteration 27
+  results](#iteration-27-results).
 - **Iteration 26** (2026-11-28): networking as Docker's. UDP ports are
   published, by `-p 53:53/udp`, `-P`, compose, the Engine API and
   nerdctl, each client of the host's port in a flow of its own, and
@@ -2473,3 +2493,89 @@ and nerdctl's tests 18-19 s each time. In the first, with the default
 vCPUs, TestSharedVolumeCreated waited more than its 15 s for a
 container's log once; it passed six times on its own and in the second
 run, and nothing of this iteration's is on its path.
+
+## Iteration 27 results
+
+Measured on the test machine with runwhp's kernel, from Git Bash, the
+store on NTFS (`C:`). "Iteration 26" is that iteration's build, run in
+turn with this one.
+
+Starting a container's runwhp through the daemon costs about 1 ms more
+than starting it in the caller's session: from the asking runwhp's
+handles duplicated into the daemon to the new runwhp's process, 7.4 ms
+on average against 6.5 ms, over 30 starts each. What follows, the
+guest's boot until the container is created, does not differ: 180 ms on
+average through the daemon, 184 ms without it. `run -d alpine:3.20 sleep
+60`, ten runs each:
+
+| `run -d` | Median | Range |
+| --- | --- | --- |
+| iteration 26 | 264 ms | 256-276 ms |
+| iteration 27, no daemon | 264 ms | 255-278 ms |
+| iteration 27, through the daemon | 269 ms | 252-285 ms |
+| iteration 27, `RUNWHP_DAEMON=0` with a daemon running | 264 ms | 254-342 ms |
+
+The difference in the medians is the boot's spread: thirty runs of each,
+in turn, gave medians of 181 ms and 179 ms to created. `docker run -d`
+through the Engine API takes 293 ms, the median of ten, with the API
+under the daemon, against 304 ms without, as the API's own runwhps then
+start theirs where they are.
+
+The daemon, idle, holds a working set of 19.4 MB, 51 MB private, 163
+handles and 13 threads. Ten `always` containers, stopped by hand, were
+all running 1.1 s after it started, four at a time, 240-371 ms each.
+runwhp.exe is 24.8 MB, 0.2 MB more than in iteration 26.
+
+On the test machine, an administrator's account in Performance Log
+Users, `schtasks /create` of the S4U task needed elevation, and `/run`
+of it did not; the task's daemon ran in session 0, in a BATCH logon of
+its own, and started itself again with the filtered token, at medium
+integrity. TestDaemonEnable passed with both kinds of task, registering
+and removing each, UAC asking twice for the S4U one.
+
+By hand, with `daemon enable --docker-api`: a container run with
+`runwhp run -d --restart unless-stopped`, writing the time every 5 s,
+and one run with `docker run -d` and no policy, both outlived a sign-out
+and sign-in, the first's log going on every 5 s throughout, and the
+daemon and the API serving still, in session 0. After a reboot, the
+daemon started at boot, in its BATCH logon; the `unless-stopped`
+container, which the shutdown had ended with 255, was running again
+from the same second, 31 s after its last line before the reboot, and
+the one with no policy had exited with 255, as Docker's daemon leaves
+it.
+
+The new tests cover:
+
+- **Stopped by hand:** a stop, a kill and a stop while waiting to restart
+  recorded, a start clearing it; Docker's rule for what the daemon starts,
+  for each policy, exit and maximum, never started and `--rm`; end to end
+  with eight containers, of which exactly the three the rule names start.
+- **update --restart:** a running container's next exit decided by its
+  new policy, one waiting to restart stopped by it, the record, `--rm`
+  refused; the API's update of a policy, resources refused; end to end
+  with runwhp and the docker CLI.
+- **The daemon:** one per store, its status and stop, containers and the
+  API outliving it, a second daemon starting nothing that runs; the task's
+  XML for both kinds; what it agrees to start; `run -d`, a file for its
+  output and `docker-api start` from a job that kills what is in it as it
+  closes, outliving the job under the daemon and ending with it without;
+  `enable` and `disable` with each kind of task, by hand.
+
+The whole suite passes with 1, the default and 16 vCPUs on runwhp's
+kernel, and on the WSL kernel with its vsock modules, nerdctl's tests
+included, but for what follows: two runs of the matrix, taking 220 s and
+177 s, 176 s and 194 s, 243 s and 249 s, and 207 s and 199 s, and
+nerdctl's tests 16-19 s each time. In the first, Docker Hub and ghcr.io
+could not be reached for a while, and five tests that pull from them
+failed, with `--cpus=1` and `--cpus=16`; and with `--cpus=1`, of the two
+containers TestDockerCompose's project has Docker Compose create at once
+on one volume, the second was refused the volume, as if the first had
+it to itself and ran, which it did not: why is not yet known, and it
+passed in the seven other runs. In the second, with 16 vCPUs,
+TestDockerRun's attached 64 MiB lost 108 KB: iteration 26's build loses
+it too on a machine kept busy (see [gaps](gaps.md)).
+
+Starting a container's runwhp from a job that lets nothing leave it, as
+TestDaemonStartsBackground does without the daemon, failed, as Go starts
+a command once, even when starting it failed; a shared volume's server
+and the containerd shim's task retried the same way, and are fixed too.

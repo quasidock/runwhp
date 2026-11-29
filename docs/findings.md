@@ -936,3 +936,42 @@
   line, and inspect keeps it as `["."]`; `Dns` is null when unset, the
   others empty lists. nerdctl's `network-config.json` names a UDP port's
   protocol `udp`, and gives `0.0.0.0` for a port with no address.
+- **Only an administrator registers a task that runs whether or not its
+  user is logged on.** `schtasks /create` of an S4U task, one that keeps
+  no password, fails with "Access is denied" from an unelevated process,
+  even an administrator's with UAC's filtered token, and works elevated;
+  `schtasks /run` of it then works unelevated. A task's XML must be
+  UTF-16, with a byte order mark: UTF-8 fails with "The task XML is
+  malformed ... unable to switch the encoding".
+- **An administrator's S4U task runs with their whole token**, at high
+  integrity with Administrators enabled, whatever its `RunLevel` asks,
+  in session 0, in a BATCH logon of its own, with its own logon ID, as a
+  child of the Schedule service. It has the user's profile, so
+  `%LOCALAPPDATA%` and the default store are the user's. Its job lets
+  children leave it silently (`SILENT_BREAKAWAY_OK`) and does not kill them
+  as it closes, so what the task starts outlives it. `CreateRestrictedToken`
+  with `LUA_TOKEN`, medium integrity, and a default DACL and owner of the
+  user's make UAC's filtered token from it, which a process may start a
+  process with unprivileged: Administrators deny-only, medium integrity,
+  the same session and logon. Under that token `QueryDosDevice` gives
+  nothing for the local drives, though they are there and work.
+- **A process started with another as its parent takes that process's
+  token and job, but its creator's session.** With
+  `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`, Go's `SysProcAttr.ParentProcess`,
+  an interactive process started a child of the daemon's in session 1,
+  with the daemon's BATCH logon: so runwhp's daemon starts the runwhps
+  itself, from handles the asker duplicates into it. Opening a high
+  integrity process for that from a medium one fails, as integrity
+  levels keep a medium process from writing to a higher one. Starting
+  either way took about 22 ms, the child's own start included.
+- **Go starts a command once**, even when starting it failed: `Start`
+  again on the same `exec.Cmd` returns "exec: already started". runwhp's
+  retry without `CREATE_BREAKAWAY_FROM_JOB`, for a job that lets nothing
+  leave it, used the command that had failed, and so never started a
+  container, a shared volume's server or the shim's task from such a job.
+- **Docker's daemon starts, as it starts, what its restart manager would
+  restart** (moby's `restore`): `AutoRestart && ShouldRestart() &&
+  HasBeenStartedBefore`. `always` ignores a stop by hand, `unless-stopped`
+  does not, and `on-failure` needs a non-zero exit within its maximum;
+  a container whose task was found dead gets exit code 255 when containerd
+  has none.

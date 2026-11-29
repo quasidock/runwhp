@@ -17,7 +17,10 @@ network of the user's reach each other by name, as on Docker's user-defined
 networks, with no daemon between them. Containers are kept
 after they stop, can run in the background, and can be started again,
 stopped, signalled, attached to and run more commands in, and started
-again by Docker's restart policies; their logs carry the time of each
+again by Docker's restart policies, which `update` changes; runwhp's
+daemon, which Windows starts at boot and logon, starts them as Docker's
+daemon does, and runs them in a logon of its own that outlives the
+user's. Their logs carry the time of each
 line and are rotated. A container has half the
 machine's memory by default, but takes only what it uses, and gives back
 what it frees. Images, containers and volumes can be listed, measured and
@@ -179,7 +182,7 @@ A container's files:
 | --- | --- | --- |
 | `-d`, `--detach` | off | Run the container in the background and print its ID; see [Containers](#containers) |
 | `--rm` | off | Remove the container when it stops. Without it, the container is kept, with its writable layer, until `runwhp delete` |
-| `--restart` | `no` | Start the container again when its process ends: `on-failure[:N]` when it exits non-zero, at most N times, `always`, or `unless-stopped`, the same here. Not with `--rm`; see **Restarting** under [Containers](#containers) |
+| `--restart` | `no` | Start the container again when its process ends: `on-failure[:N]` when it exits non-zero, at most N times, `always`, or `unless-stopped`, which differ only when [runwhp's daemon](#the-daemon) starts. Not with `--rm`; `update --restart` changes it; see **Restarting** under [Containers](#containers) |
 | `--log-driver` | `local` | `local` keeps the container's output in its log; `none` keeps none. `json-file` is `local` under Docker's name, which the Engine API reports |
 | `--log-opt` | `max-size=20m`, `max-file=5` | `max-size=SIZE` rotates the log as a file would grow past SIZE, `-1` never; `max-file=N` keeps N files, the one being written included; repeatable. See **Output** under [Containers](#containers) |
 | `--name` | none | Name the container, as well as its 64-digit ID. Names are case-insensitive |
@@ -318,8 +321,10 @@ from the console, in a process group of its own and, where the caller's
 job object allows, out of that job, so closing the terminal or the IDE
 leaves it running. A session whose job does not let its processes leave
 it, as some ssh servers and CI runners make, gets a warning, and its
-containers end with it. No container outlives the logon session: logging
-off ends them as killing their runwhp would. A container whose runwhp died
+containers end with it. Logging off ends them as killing their runwhp
+would, unless [runwhp's daemon](#the-daemon) runs: it then starts those
+runwhps itself, in a logon of its own that outlives the session that asked
+and its job. A container whose runwhp died
 is recorded as stopped, with exit code 255, by whoever looks next; its
 writable layer replays its journal when it starts again, keeping what the
 container had synced. The runwhp running a container, in the foreground or
@@ -400,8 +405,9 @@ exits with 137.
 **Restarting.** `--restart` starts a container again when its process
 ends, in a new VM on the writable layer it left: `on-failure` when it
 exits other than 0, at most N times with `on-failure:N`, and `always` or
-`unless-stopped` whatever it exits with; without a daemon that starts
-containers as it starts, the last two do the same. The runwhp running the
+`unless-stopped` whatever it exits with; the last two differ only when
+[runwhp's daemon](#the-daemon) starts, as Docker's do when its daemon
+starts. The runwhp running the
 container restarts it, after Docker's delays: 100 ms, doubling each time
 up to a minute, and back to 100 ms once a run has lasted 10 seconds.
 Meanwhile the container is `restarting`, which `list` shows as
@@ -413,7 +419,8 @@ in `state`'s `restartCount`. A container is not started again when:
   `run`. Later boots that fail, the same port taken, are retried like a
   run that ended;
 - the runwhp running it ends, killed or with the logon session, which also
-  ends the container. Nothing starts containers again at logon.
+  ends the container; [runwhp's daemon](#the-daemon), as it starts, starts
+  it again.
 
 While it waits, `start` leaves it be, `wait` waits for its next run to end,
 `stop`, `kill` and `delete -f` end it for good, and `exec`, `attach` and
@@ -425,6 +432,13 @@ container over, with its lock, and starts it again, its output going to
 the log, its `-i` input open to `attach`. A foreground run interrupted
 with Ctrl+C, or ended with its console, is not handed over. Input from a
 file or pipe goes to the first run only.
+
+`runwhp update --restart POLICY CONTAINER...`, or `runwhp container update`,
+changes containers' restart policy, as `docker update --restart` does: a
+running container goes on, and the new policy decides what follows when
+its process ends; one waiting to start again starts, or stops, by it. A
+container run with `--rm` is refused, in Docker's words. runwhp changes
+nothing else of a container once it is made.
 
 **Healthchecks.** The runwhp running a container checks its health as
 Docker's daemon does: the image's `HEALTHCHECK`, or `--health-cmd` and the
@@ -470,6 +484,70 @@ every key given must match.
 and such a container cannot be started again, nor given `--restart`. Other containers stay until
 `delete`; in Git Bash, `runwhp delete $(runwhp list -q)` removes every one
 that is not running.
+
+### The daemon
+
+Each container has a runwhp of its own, and no daemon holds them; but
+Windows can start one runwhp for the store, its daemon, at boot and as you
+log on, which starts containers as Docker's daemon does as it starts, and
+runs containers in the background in a logon of its own, so that they
+outlive yours:
+
+```powershell
+.\out\runwhp.exe daemon enable --docker-api
+.\out\runwhp.exe run -d --restart unless-stopped --name web -p 8080:80 nginx:alpine
+.\out\runwhp.exe daemon status
+.\out\runwhp.exe daemon disable
+```
+
+**Enabling it.** `enable` registers a scheduled task of yours that starts
+the daemon, and runs it at once. A task that runs whether or not you are
+logged on, at boot and as you log on, in an S4U logon of its own, which
+keeps no password and which a logoff does not end, can only be registered
+by an administrator: UAC asks for consent once, and the daemon then runs
+with UAC's filtered token, at medium integrity, as your unelevated
+processes do, so that no container runs elevated. Declined, without an
+administrator's rights, or with `--logon-only`, the task runs the daemon
+as you log on, in your logon, and it ends as you log off, with the
+containers it runs; those whose restart policy says so start again as you
+log on. `--docker-api` has the daemon start the [Engine
+API](#docker-engine-api) too, as `docker-api start` does, and
+`--docker-engine` serve Docker's own pipe with it. `disable` stops the
+daemon and removes its task, with UAC's consent again for the first kind;
+containers, and the Engine API, keep running. `start` and `stop` start
+its task now and stop it, and `status` says how it runs and whether
+containers outlive a logoff. Its log is `daemon\daemon.log` in the store.
+Each store has a daemon, and a task, of its own: `\runwhp\daemon`, and for
+another `RUNWHP_ROOT`, `\runwhp\daemon-` and the store's hash.
+
+**What it starts as it starts.** The containers that are not running and
+whose restart policy says to, as Docker's daemon chooses them:
+
+| Policy | Started when the daemon starts |
+| --- | --- |
+| `always` | always, even after `stop` |
+| `unless-stopped` | unless `stop`, `kill` or `delete -f` ended it |
+| `on-failure[:N]` | if it ended with a code other than 0, not by hand, within its N restarts |
+| `no` | never |
+
+A container that has never run, or was run with `--rm`, is not started. A
+container whose runwhp ended with a logoff, or a shutdown, ended with 255
+and not by hand, so all three policies start it again. The daemon starts
+four at a time; one that fails is logged, and the others go on.
+
+**What it runs.** While the daemon runs, `run -d`, `create`, `start`,
+`restart`, a foreground run's hand-over and `docker-api start` have the
+daemon start the runwhp they want in the background, rather than start it
+themselves: it is then in the daemon's logon, out of the session that
+asked and of any job that keeps its processes in, as ssh servers and CI
+runners make. The runwhp that asks hands the daemon the files its output
+goes to, its input, and the pipe it hears back on, and gives it its
+environment and directory, so that nothing else changes. The daemon
+starts only runwhps that run a container, or the Engine API: it does not
+run containers itself, each keeps its runwhp, and they outlive it.
+`RUNWHP_DAEMON=0` starts them in the caller's session, as before. A
+container binding a folder on a mapped network drive, or one `subst`
+made, which only your logon has, is started there too, with a warning.
 
 ### Networking
 
@@ -1349,7 +1427,9 @@ runwhp of its own, as `run -d`'s does, so the API and runwhp's commands see
 the same containers, images, networks and volumes, and containers outlive
 the server; `stop` ends it, leaving them running, and `start` serves them
 again. Its log is `docker-api\server.log` in the store; `start --debug`
-adds create requests' bodies.
+adds create requests' bodies. [`runwhp daemon enable
+--docker-api`](#the-daemon) has Windows start it at boot and as you log
+on, and it then outlives a logoff, with its containers.
 
 It answers API versions 1.40 to 1.56, those of Docker 29, with Docker's
 types (`github.com/moby/moby/api`), headers, errors and statuses. The
@@ -1834,6 +1914,11 @@ elsewhere, nerdctl's tests then running apart with the TMP the script was
 given, and `RUNWHP_E2E_BASE` compares each run with an earlier one's
 JSON. Arguments go to the test binary, as `-test.run=Volume`.
 
+TestDaemonEnable registers a real scheduled task, for a store of its
+own, and removes it: it runs only with `RUNWHP_E2E_DAEMON_TASK=1`, the
+logon-only task, or `s4u`, the task that outlives a logoff, for which UAC
+asks consent twice, to register it and to remove it.
+
 ## Open questions
 
 - containerd and nerdctl can drive runwhp now, through its shim and
@@ -1841,10 +1926,9 @@ JSON. Arguments go to the test binary, as `-test.run=Volume`.
   bundles, as runc's does, is still open; and whether nerdctl should run
   Linux containers on Windows without the flags it needs today
   (`--runtime`, `--platform`, `--network none`) is nerdctl's to settle.
-- Should the Engine API start at logon? It serves Docker's own
-  `\\.\pipe\docker_engine` when started with `--docker-engine`. And now
-  that Docker Compose works through the API, should it take over from
-  `runwhp compose`?
+- Now that Docker Compose works through the API, should it take over from
+  `runwhp compose`? And should `docker-api start` offer `runwhp daemon
+  enable --docker-api`, which starts the API at boot and logon?
 - How should host files with no owner of their own show, so that Dev
   Containers' `remoteUser` can write to its workspace, as it can on a
   Linux host, where Dev Containers gives that user the files' owner's
