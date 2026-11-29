@@ -86,7 +86,7 @@ func TestAssemble(t *testing.T) {
 	if !reflect.DeepEqual(ops, want) {
 		t.Errorf("got\n%v\nwant\n%v", ops, want)
 	}
-	if dirs != len(got) {
+	if dirs != len(got)+3 { // and the three renames' old directories
 		t.Errorf("dirIno called %d times for %d changes", dirs, len(got))
 	}
 

@@ -198,6 +198,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	if opts.serve == "" {
 		spec.Reclaim = reclaimPolicy(logf)
 		spec.ClockSync = clockPeriod(logf) > 0
+		spec.Watch = len(storage.watched) > 0 && watchEnabled()
 		if hasSockets(cfg.Mounts) {
 			spec.SocketToken = socketToken()
 		}
@@ -264,6 +265,34 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		// The machine drains its devices as it stops; this ends the
 		// listener too if it never ran.
 		defer vsock.Drain(context.Background())
+	}
+	if spec.Watch {
+		// Host changes to the shares reach init once it listens, which it
+		// does before it says it is ready or started.
+		w := newGuestWatch(vsock, logf)
+		ready, started := status.onReady, status.onStarted
+		status.onReady = func() {
+			w.listening()
+			if ready != nil {
+				ready()
+			}
+		}
+		status.onStarted = func(pid int) {
+			w.listening()
+			if started != nil {
+				started(pid)
+			}
+		}
+		wctx, wcancel := context.WithCancel(ctx)
+		wdone := make(chan struct{})
+		go func() {
+			defer close(wdone)
+			w.run(wctx, storage.watched)
+		}()
+		defer func() {
+			wcancel()
+			<-wdone
+		}()
 	}
 	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, directVolumes: storage.direct}
 	// The balloon gives back to Windows the memory the guest reports free.
@@ -362,8 +391,10 @@ type containerStorage struct {
 	// shared lists the volumes served by their servers, whose devices are
 	// virtio-fs rather than disks; direct names those whose disks the
 	// container has.
-	shared  []int
-	direct  []string
+	shared []int
+	direct []string
+	// watched are the shares' file systems, whose host changes reach init.
+	watched []*hostfs.FS
 	closers []func()
 }
 
@@ -459,6 +490,7 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, logf f
 			return nil, err
 		}
 		fsys.Writeback = delegated
+		s.watched = append(s.watched, fsys)
 		server := &fuse.Server{FS: fsys, Logf: logf, Writeback: delegated}
 		s.closers = append(s.closers, func() {
 			logf("%s", server.Stats())

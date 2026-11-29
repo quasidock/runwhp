@@ -39,9 +39,11 @@ type WatchChange struct {
 	// Ino and Dir are the inode numbers of the file and of the directory
 	// it is in, as the guest sees them, or 0 if unknown: init replays only
 	// changes something in the guest watches.
-	Ino  uint64 `json:"ino,omitempty"`
-	Dir  uint64 `json:"dir,omitempty"`
-	Size int64  `json:"size,omitempty"`
+	Ino uint64 `json:"ino,omitempty"`
+	Dir uint64 `json:"dir,omitempty"`
+	// OldDir is the inode number of the directory a rename's Old was in.
+	OldDir uint64 `json:"oldDir,omitempty"`
+	Size   int64  `json:"size,omitempty"`
 }
 
 // WatchBatch is changes in the order they were made.

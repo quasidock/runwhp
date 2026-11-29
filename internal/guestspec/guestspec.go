@@ -125,6 +125,9 @@ type Spec struct {
 	// port: init sets the clock from it before it starts the process, which
 	// would otherwise see the CMOS stub's whole seconds.
 	ClockSync bool `json:"clockSync,omitempty"`
+	// Watch says the host sends the changes it makes to the shares, and to
+	// shared volumes, on WatchPort, for init to replay.
+	Watch bool `json:"watch,omitempty"`
 	// Volumes is how many volumes there are, each a disk with the serial
 	// VolumeSerial(i), unless SharedVolumes lists it.
 	Volumes int `json:"volumes,omitempty"`

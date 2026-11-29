@@ -159,6 +159,9 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	// Before the process starts, so that a created container can be copied
 	// into.
 	startRootServer(&spec, user)
+	// Before the process starts too, so that only init can claim to replay
+	// the host's changes.
+	startWatchServer(&spec)
 	return runProcess(&spec, user, ports, ctl, mem)
 }
 

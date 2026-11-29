@@ -30,7 +30,11 @@ func assemble(evs []hostEvent, delegated bool, dirIno func(*hostEvent) uint64) [
 	}
 	modified := map[at]int{} // a path's pending modify, by index in out
 	used := make([]bool, len(evs))
-	add := func(e *hostEvent, op, old string) {
+	add := func(e *hostEvent, op string, from *hostEvent) {
+		old := ""
+		if from != nil {
+			old = from.path
+		}
 		c := guestspec.WatchChange{Op: op, Share: e.share, Delegated: delegated, Path: e.path, Old: old,
 			Mode: e.mode, Ino: e.ino, Size: e.size, Dir: e.dirIno}
 		key := func(p string) at { return at{e.share, p} }
@@ -49,6 +53,11 @@ func assemble(evs []hostEvent, delegated bool, dirIno func(*hostEvent) uint64) [
 		if c.Dir == 0 && dirIno != nil {
 			c.Dir = dirIno(e)
 		}
+		if from != nil {
+			if c.OldDir = from.dirIno; c.OldDir == 0 && dirIno != nil {
+				c.OldDir = dirIno(from)
+			}
+		}
 		out = append(out, c)
 	}
 	for i := range evs {
@@ -60,24 +69,24 @@ func assemble(evs []hostEvent, delegated bool, dirIno func(*hostEvent) uint64) [
 		case actionRenamedOld:
 			if i+1 < len(evs) && !used[i+1] && evs[i+1].action == actionRenamedNew && evs[i+1].share == e.share {
 				used[i+1] = true
-				add(&evs[i+1], guestspec.WatchRename, e.path)
+				add(&evs[i+1], guestspec.WatchRename, e)
 				continue
 			}
-			add(e, guestspec.WatchRemove, "")
+			add(e, guestspec.WatchRemove, nil)
 		case actionRemoved:
 			if e.id != 0 {
 				// A move to another directory: removed here, added there.
 				if j := pairOf(evs, used, i); j >= 0 {
 					used[j] = true
-					add(&evs[j], guestspec.WatchRename, e.path)
+					add(&evs[j], guestspec.WatchRename, e)
 					continue
 				}
 			}
-			add(e, guestspec.WatchRemove, "")
+			add(e, guestspec.WatchRemove, nil)
 		case actionAdded, actionRenamedNew:
-			add(e, guestspec.WatchCreate, "")
+			add(e, guestspec.WatchCreate, nil)
 		case actionModified:
-			add(e, guestspec.WatchModify, "")
+			add(e, guestspec.WatchModify, nil)
 		}
 	}
 	return out
