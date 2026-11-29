@@ -326,7 +326,11 @@ func (s *Store) Remove(name string) error {
 		if busy, _ := v.InUse(); busy {
 			return fmt.Errorf("%s: %w", v.Name, ErrInUse)
 		}
-		return fmt.Errorf("removing volume %s: %w", v.Name, err)
+		// Not in use, but held a moment longer: by its server's runwhp,
+		// exiting after it let the volume go, or an antivirus scanner.
+		if err := storefile.RenameNew(v.dir, trash); err != nil {
+			return fmt.Errorf("removing volume %s: %w", v.Name, err)
+		}
 	}
 	return os.RemoveAll(trash)
 }
