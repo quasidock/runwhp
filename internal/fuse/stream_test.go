@@ -243,8 +243,12 @@ func TestForwarder(t *testing.T) {
 	if n := <-done; n != 0 {
 		t.Fatalf("forget completed with %d bytes", n)
 	}
-	// The next request's reply comes after the forget was served.
+	// The forget reaches the file system, on a goroutine of its own, as
+	// every request does: soon, though maybe after the next one's reply.
 	call(t, f, request(opStatfs, 1))
+	for deadline := time.Now().Add(5 * time.Second); forgot.Load() != 3 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if forgot.Load() != 3 {
 		t.Fatalf("forgot %d lookups, want 3", forgot.Load())
 	}
