@@ -35,6 +35,7 @@ const usage = `Usage:
   runwhp top CONTAINER [-ef|aux]                list a running container's processes
   runwhp delete [-f] CONTAINER...               remove containers
   runwhp rename CONTAINER NAME                  rename a container
+  runwhp update --restart POLICY CONTAINER...   change containers' restart policy
   runwhp port CONTAINER [PORT]                  list a container's published ports, as bound
   runwhp container prune [-f]                   remove stopped and created containers
   runwhp pull IMAGE                             pull an image, and runwhp's kernel, into the local store
@@ -120,6 +121,8 @@ func realMain(args []string) int {
 		return cmdStats(args[1:], os.Stdout)
 	case "delete":
 		return cmdDelete(args[1:], os.Stdout)
+	case "update":
+		return cmdUpdate(args[1:], os.Stdout)
 	case "rename":
 		return cmdRename(args[1:])
 	case "port":

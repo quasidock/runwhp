@@ -851,12 +851,25 @@ func (s *apiServer) postContainerUpdate(w http.ResponseWriter, r *http.Request) 
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	same := req.RestartPolicy.Name == "" || string(req.RestartPolicy.Name) == c.Config.Restart.Name ||
-		req.RestartPolicy.Name == "no" && !c.Config.Restart.IsSet()
 	zero := req.Resources.Memory == 0 && req.Resources.NanoCPUs == 0 && req.Resources.CPUCount == 0 &&
 		req.Resources.CPUShares == 0 && req.Resources.PidsLimit == nil && req.Resources.MemorySwap == 0
-	if !same || !zero {
-		return badRequest("runwhp cannot change a container's configuration once it is made: make it again with what it should have")
+	if !zero {
+		return badRequest("runwhp cannot change a container's resources once it is made, only its restart policy: make it again with what it should have")
+	}
+	// No policy leaves it as it is.
+	if req.RestartPolicy.Name != "" {
+		p, err := apiRestartPolicy(req.RestartPolicy)
+		if err != nil {
+			return err
+		}
+		if p != c.Config.Restart {
+			if err := updateRestart(r.Context(), s.containers, c, p); err != nil {
+				if errors.Is(err, container.ErrRestartAutoRemove) {
+					return badRequest("%s", container.ErrRestartAutoRemove)
+				}
+				return err
+			}
+		}
 	}
 	writeJSON(w, dcontainer.UpdateResponse{Warnings: []string{}})
 	return nil

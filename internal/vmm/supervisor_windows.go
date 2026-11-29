@@ -686,6 +686,24 @@ func (s *Supervisor) Networks(req container.Request) container.Reply {
 	return s.bootAgain(b)
 }
 
+// Update changes the container's restart policy, as docker update
+// --restart does: the run under way, or the wait to start one, goes on,
+// and how it ends is decided by the new policy. It is recorded.
+func (s *Supervisor) Update(p container.RestartPolicy) container.Reply {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rec.Config.AutoRemove && p.IsSet() {
+		return container.Reply{Error: container.ErrRestartAutoRemove.Error()}
+	}
+	cfg := *s.rec.Config
+	cfg.Restart = p
+	if err := s.lock.WriteConfig(&cfg); err != nil {
+		return container.Reply{Error: err.Error()}
+	}
+	s.rec.Config, s.policy = &cfg, p
+	return container.Reply{OK: true, Status: s.state.Status}
+}
+
 // Reprepare boots a created container's VM again, ready to start, as
 // OpReprepare asks: so that a volume it had to itself it now reaches
 // through the volume's server, since another container needs the volume
@@ -802,6 +820,12 @@ func (s *Supervisor) handle(c net.Conn) {
 			rep = s.Networks(req)
 		case container.OpReprepare:
 			rep = s.Reprepare()
+		case container.OpUpdate:
+			if req.Restart == nil {
+				rep = container.Reply{Error: "bad request: an update carries no restart policy"}
+			} else {
+				rep = s.Update(*req.Restart)
+			}
 		case container.OpControl:
 			switch {
 			case req.Control == nil:

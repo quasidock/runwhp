@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -139,3 +140,7 @@ func (b *Backoff) Reset() { b.cur = 0 }
 
 // Continue goes on from a delay of d, the last another runwhp waited.
 func (b *Backoff) Continue(d time.Duration) { b.cur = d }
+
+// ErrRestartAutoRemove refuses a restart policy to a container run with
+// --rm, in Docker's words.
+var ErrRestartAutoRemove = errors.New("Restart policy cannot be updated because AutoRemove is enabled for the container")

@@ -128,14 +128,8 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.logs, err = parseLogOptions(driver, logOpts); err != nil {
 		return s, nil, badRequest("%v", err)
 	}
-	if name := string(hc.RestartPolicy.Name); name != "" {
-		policy := name
-		if hc.RestartPolicy.MaximumRetryCount > 0 {
-			policy += ":" + strconv.Itoa(hc.RestartPolicy.MaximumRetryCount)
-		}
-		if s.restart, err = container.ParseRestartPolicy(policy); err != nil {
-			return s, nil, badRequest("%v", err)
-		}
+	if s.restart, err = apiRestartPolicy(hc.RestartPolicy); err != nil {
+		return s, nil, err
 	}
 	if s.restart.IsSet() && s.rm {
 		return s, nil, badRequest("conflicting options: cannot specify both --restart and --rm")
@@ -489,4 +483,21 @@ func mountFromAPI(mt mount.Mount) (mountSpec, error) {
 		return mountSpec{}, fmt.Errorf("%s: %q is not a volume name", what, m.source)
 	}
 	return m, nil
+}
+
+// apiRestartPolicy reads the Engine API's restart policy: none given is
+// "no".
+func apiRestartPolicy(rp dcontainer.RestartPolicy) (container.RestartPolicy, error) {
+	name := string(rp.Name)
+	if name == "" {
+		return container.RestartPolicy{}, nil
+	}
+	if rp.MaximumRetryCount > 0 {
+		name += ":" + strconv.Itoa(rp.MaximumRetryCount)
+	}
+	p, err := container.ParseRestartPolicy(name)
+	if err != nil {
+		return p, badRequest("%v", err)
+	}
+	return p, nil
 }

@@ -56,6 +56,9 @@ const (
 	// through the volume's server, now that the volume is shared. Any
 	// other container is refused.
 	OpReprepare = "reprepare"
+	// OpUpdate changes the container's restart policy to Restart, from the
+	// end of the run under way, and records it.
+	OpUpdate = "update"
 )
 
 // After the reply to OpAttach, both ends send frames in the log's framing
@@ -94,6 +97,8 @@ type Request struct {
 	Disconnect string      `json:"disconnect,omitempty"`
 	// Control is OpControl's.
 	Control *guestspec.Control `json:"control,omitempty"`
+	// Restart is OpUpdate's.
+	Restart *RestartPolicy `json:"restart,omitempty"`
 }
 
 // Reply is a container's runwhp's answer to a Request.

@@ -288,3 +288,35 @@ func TestStartClearsByHand(t *testing.T) {
 		t.Error("starting again keeps the stop by hand")
 	}
 }
+
+// TestUpdate checks that a new restart policy decides how the run under
+// way ends, and is recorded.
+func TestUpdate(t *testing.T) {
+	s := testSupervisor(t, "no")
+	b := s.beginBoot(testProxy(t))
+	s.started(b, 1)
+	if r := s.Update(container.RestartPolicy{Name: container.RestartOnFailure}); !r.OK {
+		t.Fatalf("update: %+v", r)
+	}
+	if restart, _ := s.endBoot(b, 1, nil); !restart {
+		t.Error("the new policy did not restart it")
+	}
+	if c, err := s.store.Get(s.rec.ID); err != nil || c.Config.Restart.Name != container.RestartOnFailure {
+		t.Errorf("recorded %+v, %v", c.Config.Restart, err)
+	}
+	// While it waits to start again, no policy ends that.
+	if r := s.Update(container.RestartPolicy{}); !r.OK || r.Status != container.Restarting {
+		t.Fatalf("update while restarting: %+v", r)
+	}
+	b = s.beginBoot(testProxy(t))
+	s.started(b, 1)
+	if restart, _ := s.endBoot(b, 1, nil); restart {
+		t.Error("restarted with no policy")
+	}
+
+	s = testSupervisor(t, "no")
+	s.rec.Config.AutoRemove = true
+	if r := s.Update(container.RestartPolicy{Name: container.RestartAlways}); r.OK {
+		t.Error("gave a --rm container a policy")
+	}
+}
