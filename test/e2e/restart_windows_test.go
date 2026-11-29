@@ -342,3 +342,42 @@ func TestRestartForeground(t *testing.T) {
 		t.Errorf("ran again: %+v", l)
 	}
 }
+
+// TestUpdateRestart gives a running container a restart policy, which
+// then decides how its run ends, and refuses one to a --rm container.
+func TestUpdateRestart(t *testing.T) {
+	parallel(t)
+	setEnv(t, "RUNWHP_RESTART_BACKOFF", "50ms")
+	name := newName(t)
+	detached(t, "--name", name, alpine, "sh", "-c", bootCounter("sleep 2; exit 1"))
+	waitLog(t, name, "boot 1")
+	if r := cli(t, "update", "--restart", "on-failure:1", name); r.code != 0 || strings.TrimSpace(r.stdout) != name {
+		t.Fatalf("update: %+v", r)
+	}
+	if s := stateOf(t, name); s.RestartPolicy != "on-failure:1" {
+		t.Errorf("state after update: %+v", s)
+	}
+	s := waitState(t, name, time.Minute, "restarted once and stopped", func(s stateJSON) bool {
+		return s.Status == "stopped" && s.RestartCount == 1
+	})
+	if exitCodeOf(s) != 1 {
+		t.Errorf("state %+v", s)
+	}
+	if r := cli(t, "logs", name); r.stdout != "boot 1\nboot 2\n" {
+		t.Errorf("logs: %+v", r)
+	}
+	// Stopped, it takes the policy for its next start.
+	if r := cli(t, "container", "update", "--restart", "no", name); r.code != 0 {
+		t.Fatalf("container update: %+v", r)
+	}
+	if s := stateOf(t, name); s.RestartPolicy != "" {
+		t.Errorf("after update to no: %+v", s)
+	}
+
+	rm := newName(t)
+	detached(t, "--rm", "--name", rm, alpine, "sleep", "30")
+	if r := cli(t, "update", "--restart", "always", rm); r.code != 1 || !strings.Contains(r.stderr, "AutoRemove is enabled") {
+		t.Errorf("update of a --rm container: %+v", r)
+	}
+	cli(t, "delete", "-f", rm)
+}

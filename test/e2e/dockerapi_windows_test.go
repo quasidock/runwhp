@@ -258,6 +258,15 @@ func TestDockerLifecycle(t *testing.T) {
 	if st := d.dok("inspect", "-f", "{{.State.Running}}", "tocker"); st != "true\n" {
 		t.Errorf("restart: %q", st)
 	}
+	if out := d.dok("update", "--restart", "on-failure:3", "tocker"); out != "tocker\n" {
+		t.Errorf("update: %q", out)
+	}
+	if st := d.dok("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}", "tocker"); st != "on-failure 3\n" {
+		t.Errorf("restart policy after update: %q", st)
+	}
+	if r := d.docker1("update", "--memory", "1g", "tocker"); r.code == 0 || !strings.Contains(r.stderr, "only its restart policy") {
+		t.Errorf("update --memory: %+v", r)
+	}
 	d.dok("rm", "-f", "tocker")
 
 	d.dok("create", "--name", "later", img, "sh", "-c", "echo started; exit 2")
