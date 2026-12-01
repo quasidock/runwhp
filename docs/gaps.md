@@ -67,16 +67,31 @@
   starts again: a second container needing it is refused, and the volume
   is shared from then on. Docker shares any volume at any time.
 - Each request to a shared volume crosses two processes and two guests,
-  about 0.45 ms on the test machine, against about 0.1 ms to a bind mount:
-  the time goes on handing each request from one thread to the next, in
-  each process and guest, not on serving it. As containers cache none of
-  a shared volume's names and attributes, so that each sees the others'
-  changes at once, a `stat` or an `fstat` is a request too, and a path one
-  or two more for each of its elements: opening and closing a file takes
-  about 3.5 ms, making one about 4 ms, `ls -lR` of 10,000 files 63 s, and
-  `tar -x` of them 72 s, against 0.27 ms, 0.7 ms, 0.18 s and 30 s on a bind
-  mount. Reads and writes move about 200 MB/s, the guest's vsock taking
-  what reaches it in 4 KiB pieces.
+  about 0.2 ms on the test machine, against about 0.1 ms to a bind mount
+  and none to a volume a container has alone. A container caches the
+  names and attributes it is given, and the pages of the files it opens,
+  until another container changes them, so a `stat`, a path's elements
+  and a cached read cost nothing; but making, removing or renaming a file
+  is a request or more, 0.7-1.4 ms, `ls -lR` of 10,000 files takes 2.3 s
+  and `tar -x` of them 27 s, against 0.18 s and 30 s on a bind mount, and
+  listing a directory is four requests each time, as its content is never
+  cached. Reads and writes move 200-300 MB/s, the guest's vsock taking
+  what reaches it in 4 KiB pieces, and large writes took about 10 % longer
+  than in iteration 28.
+- What a container caches of a shared volume is recalled before another
+  container's change to it returns, and the change waits for it: 3.5 ms
+  at p50 and 10 ms at p99 when two containers work in one directory at
+  once, the object then going to nobody for two seconds. A recall that
+  cannot be made in time, its guest starved of the host's CPU, or a lock
+  its kernel needs held longer, waits out the container's lease, a
+  second. A file removed
+  that two containers hold open is reached by no name: what one caches of
+  it lasts until its lease ends, a second after the other's change, as
+  do a directory's times, size and link count, which names coming and
+  going in it do not recall. atime is not kept as Linux would.
+- A shared volume's server keeps its vCPUs busy for 500 µs after each
+  request, at the lowest priority: a container asking every millisecond
+  or so keeps two of the host's cores busy for as long as it does.
 - A container sees other containers' writes to a shared volume through
   shared memory mappings only once they sync them, and no inotify event
   for them. The events for their other changes come in batches, every
@@ -255,8 +270,9 @@
   guests keep the machine busy: TestDockerRun lost it in one of
   iteration 27's two runs with 16 vCPUs, and in one of three beside two
   guests spinning 16 vCPUs each, the other two outrunning their timeout;
-  iteration 26's build lost it in all three such runs. Why is not yet
-  known.
+  iteration 26's build lost it in all three such runs; in iteration 29's
+  six runs of the matrix, it and TestAttachSlow, through `start -a`, each
+  lost 0.25-0.3 MB once with 16 vCPUs. Why is not yet known.
 - Execs, attaches, log follows and event streams the API serves end with
   the server; the containers do not, nor the processes of execs started
   with `-d`, though their inspect no longer learns how they end.

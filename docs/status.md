@@ -1,5 +1,24 @@
 # Status
 
+- **Iteration 29** (2026-12-01): shared volumes got fast. Each request
+  hands itself on fewer times: the server's guest serves what it reads as
+  it reads it, and keeps its vCPUs from halting a while after each
+  request, at the lowest priority, so that the next finds them running;
+  both runwhps read their pipes on the thread that waits, through a pipe
+  package of runwhp's own, rather than go-winio's completion port; and
+  the vCPU that kicked writes the request. A request takes about 0.2 ms
+  rather than 0.45. And containers now cache what they are given of a
+  shared volume, names, attributes and pages, as they would of their own:
+  before another container's change returns, the volume's server recalls
+  what it makes wrong from every container holding it, through threads of
+  each container's init whose stat the server answers so that the kernel
+  drops it, taking no lock a waiting request could hold. So a `stat` or a
+  cached read on a shared volume costs nothing, opening and closing a file
+  0.6 ms rather than 3.4, `ls -lR` of 10,000 files 2.3 s rather than 59,
+  and two SQLite writers in two containers keep every row, faster than
+  before. See [Shared volumes](../README.md#shared-volumes) and
+  [Iteration 29 results](#iteration-29-results).
+
 - **Iteration 28** (2026-11-29): file watchers see changes made
   elsewhere. A file saved on Windows into a bind mount raises inotify
   events in the container, as one saved there would, so nodemon, vite's
@@ -2724,3 +2743,156 @@ and 163 s, 250 s and 251 s, and 228 s and 217 s, and nerdctl's tests
 17-18 s each time. init's TestUntarAsGoArchive fails, as it does built
 from iteration 27: a directory's time in the archive it extracts comes
 out 0.2 ms off.
+
+## Iteration 29 results
+
+Measured on the test machine with runwhp's kernel, from Git Bash, the
+store on NTFS (`C:`). "Iteration 28" is that iteration's build, run in
+turn with this one; "no leases" is this one's with
+`RUNWHP_VOLUME_CACHE_MS=0`, the fewer hand-offs alone.
+
+Where a GETATTR's time went, from the container's queue to its vCPU let
+go, at p50, as both runwhps' traces of `lat`'s requests showed it, before
+and after:
+
+| Hop | Iteration 28 | Iteration 29 |
+| --- | --- | --- |
+| the request taken and written to the pipe | 27.5 µs | 9.6 µs |
+| to the server's process | 19.8 µs | 6.5 µs |
+| into the server's guest | 15.1 µs | 6.9 µs |
+| the server's guest: woken, served, answered | 160.7 µs | 73.9 µs |
+| back from its guest | 19.4 µs | 19.3 µs |
+| onto the pipe | 8.7 µs | 7.3 µs |
+| to the container's process | 19.6 µs | 6.4 µs |
+| the reply into the guest's ring | 17.4 µs | 18.5 µs |
+| the vCPU woken | 15.4 µs | 19.5 µs |
+| from the queue to the vCPU let go | 325 µs | 176 µs |
+
+System calls on a shared volume, timed in the container by `lat`, two
+runs each:
+
+| Measurement | Iteration 28 | No leases | Iteration 29 |
+| --- | --- | --- | --- |
+| `pwrite` of 820 bytes | 515-518 µs | 301-373 µs | 299 µs |
+| `pwrite` of 128 KiB | 886-895 µs | 926-1033 µs | 797-907 µs |
+| `pread` of 4 KiB, cached | 440-441 µs | 204-219 µs | 1.7-1.8 µs |
+| `fstat` | 429-439 µs | 206-207 µs | 0.4-0.6 µs |
+| `open` and `close`, two path elements | 3.24-3.43 ms | 1.67-1.69 ms | 0.61-0.62 ms |
+| `creat` and `close` | 3.91-4.02 ms | 2.07-2.20 ms | 1.42-1.44 ms |
+| `unlink` | 2.66-2.68 ms | 1.35-1.38 ms | 0.76 ms |
+| `mkdir` | 2.63-2.74 ms | 1.40-1.44 ms | 0.69-0.72 ms |
+| `stat` of a name missing | 1.66-1.68 ms | 0.80-0.82 ms | 0.20-0.21 ms |
+| `flock`, taken and given up | 0.82-0.89 ms | 0.46-0.50 ms | 0.47-0.51 ms |
+
+A tree of 10,000 files, from `golang:1.26`, as iteration 24 measured it:
+
+| Measurement | Iteration 28 | No leases | Iteration 29 |
+| --- | --- | --- | --- |
+| `tar -x` | 70.2 s | 36.3 s | 26.9-27.0 s |
+| `find`, cold and warm | 1.21 s, 1.14 s | 0.67 s, 0.49 s | 0.19-0.22 s, 0.14 s |
+| `ls -lR` | 59.5 s | 31.1 s | 2.27-2.38 s |
+| `rm -rf` | 18.5 s | 9.9 s | 5.8-5.9 s |
+
+`ls -lR` asks the server to list each directory, four requests, which no
+lease spares; the entries' names and attributes come with the listing,
+and are cached. A container stat-ing 300 files a second time asked the
+server nothing; the first time, 402 requests.
+
+Throughput with `dd`, three runs each:
+
+| Measurement | Iteration 28 | Iteration 29 |
+| --- | --- | --- |
+| 200 MB in 1 MiB writes, then `fsync` | 0.97-1.00 s | 1.07-1.12 s |
+| 20 MB in 4 KiB writes, then `fsync` | 2.19-2.33 s | 1.30-1.34 s |
+| reading 200 MB, the page cache dropped | 0.96-0.98 s | 0.64-0.67 s |
+
+Containers at once, three runs each:
+
+| Measurement | Iteration 28 | Iteration 29 |
+| --- | --- | --- |
+| four making 1,000 files each in a directory of their own | 12.3-12.6 s | 5.8-6.1 s |
+| two SQLite writers, 500 rows each in transactions of 10 | 3.43-3.57 s | 2.22-2.32 s, every row kept |
+| one listing and reading a directory while another makes, renames and removes files in it, 2,000 times each | 23.7 s, no leases | 14.2-14.4 s |
+
+In the last, the server recalled what the lister cached 131 times; each
+recall was made, none ran out, and the changes waited for them 3.5 ms at
+p50 and 10 ms at p99. Two containers unpacking 10,000 files each into
+directories of their own took 36.6-37.0 s, against 26.1-26.3 s for one
+alone, the server's two vCPUs and one journal busy with both: none of
+their changes recalled anything.
+
+A run costs what it did: `run --rm -m 512m alpine:3.20 true` took
+182-201 ms against 183-197, and with a shared volume whose server is up
+202-220 ms against 203-227, ten runs each. Bind mounts, served on the
+vCPU as before, cost what they did: a small `pwrite` 75-129 µs against
+63-119, `open` and `close` 208-326 µs against 197-348, and 200 MB in 1
+MiB writes 430-489 ms against 449-469, three runs each. A server whose
+container does nothing used 0.1-0.45 s of CPU in 30 s, iteration 28's
+0.03-0.19 s, and this one's not spinning 0.25-0.61: what its guest does
+when idle varies more than the spinning costs.
+
+runwhp.exe is 25.06 MB, 0.09 MB more than in iteration 28, and
+runwhp-init 3.80 MB, 0.11 MB more.
+
+Spikes, before the commits, settled the design. The trace put the time in
+the hand-offs above. A server guest polling with `idle=poll` took its part
+from 120 µs to 56, and a thread at SCHED_IDLE spinning a while after each
+request on each vCPU as much, without a core busy all the time; spinning
+in the thread reading did not help, holding off the kernel's worker with
+the request. A container's kernel took each recall on 6.18 and on WSL's
+6.6, a name's through ESTALE and the lookup again it brings, a file's
+pages through an mtime a nanosecond off, without a lock a waiting
+request held, but for a directory's, shared; an open dropping pages
+waited, on 6.6, behind a write in flight, and raised inotify events, so
+is not used. See [findings](findings.md).
+
+Not done: the server's process still passes bytes between the pipe and
+its guest on goroutines of its own, and the container's vCPU is woken by
+the thread that read its reply, about 20 and 30 µs of each request,
+which a vCPU writing to or reading the pipe itself would spare, at the
+risk of a vCPU waiting on a pipe a slow peer fills.
+
+The new tests cover:
+
+- **Pipes:** winpipe's order both ways at once in 1 MiB pieces, a close
+  waking a read, the end of a pipe, deadlines, go-winio's client on its
+  listener, a pipe nobody serves, and a pipe served twice.
+- **FUSE:** breakers' claims, any number and anew after INIT, and their
+  requests marked; leases in replies, a name's and attributes' each their
+  own; a file system saying which opens keep pages, a breaker's never;
+  recalls reaching a forwarder that takes them, acknowledgements reaching
+  the server unanswered, and a forwarder that takes none failing on one.
+- **Leases,** in volfs, as root in a guest: none before a breaker claims;
+  a name recalled before its removal returns, its old file ESTALE to the
+  breaker until it looks the name up again; a file's content recalled
+  with a nudged mtime, and its pages from a guest that only opened it; a
+  recall never made holding a change up no longer than the lease, and a
+  guest whose recalls run out three times leased nothing; containers in
+  directories of their own recalling nothing; a grant raced by a change
+  not granted; what was forgotten not recalled; a directory's names
+  recalling nothing of it, its chmod recalling it.
+- **End to end:** a container caching a shared volume seeing another's
+  every change at once, 120 rounds of writes read and mapped, files made
+  again, editors' saves, chmods, directories made again and renamed under
+  its working directory; two SQLite writers in two containers keeping
+  every row, three rounds; and a second look at 300 files asking the
+  server nothing.
+
+The end-to-end suite turned up what the spikes had not, now fixed: the
+writer that gathers frames could leave one queued as it let go, which
+then waited for the next send, a request or reply with it, and a
+container waited out a test's 15 s; containers made at once on a volume
+not yet shared, as Docker Compose makes a service's replicas, could leave
+one with the disk the server needed, and the others were refused, about
+one run in three of TestDockerCompose; and TestSharedVolumeCreated read a
+file between its making and its writing.
+
+The whole suite passes with 1, the default and 16 vCPUs on runwhp's
+kernel, and on the WSL kernel with its vsock modules, nerdctl's tests
+included, with the stores on ReFS (`E:`) but for nerdctl's, on NTFS: two
+runs of the matrix after the fixes above, taking 189 s and 179 s, 169 s
+and 168 s, 259 s and 266 s, and 227 s and 232 s, and nerdctl's tests
+14-19 s each time. Among the runs before, TestAttachSlow and TestDockerRun
+each lost some of an attached container's output once with 16 vCPUs, as
+in iteration 27, and TestBindWatchOwnWrites and TestRemovedWhenKilled
+each failed once with one, neither again in six runs alone.

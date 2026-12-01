@@ -886,7 +886,70 @@
   attributes first, which is what keeps a page another guest wrote from
   being read stale. The kernel counts timeouts in jiffies, 4 ms at the
   guest kernel's default 250 Hz, and rounds any timeout up to one, so the
-  smallest cache short of none is a 4 ms window.
+  smallest cache short of none is a 4 ms window. Unless they recall what
+  they cache before each other's changes return, as below.
+- **Where a shared volume's 450 µs went, hop by hop.** Both runwhps marked
+  each request's stages with the host's performance counter, one clock
+  for both processes (RUNWHP_FUSE_TRACE). Of a GETATTR's 325 µs from the
+  container's queue to its vCPU let go, at p50, the server's guest took
+  161: woken from a halt, the vsock worker's hand-off, Go's poller, a
+  goroutine per request and a writer goroutine, then the vsock worker
+  again; serving the request took 10. Each other hop was a hand-off
+  between threads, 15-28 µs each: to the writer goroutine, through
+  go-winio's completion port and its goroutine on each side of the pipe,
+  through the server's copying goroutines, and to the vCPU waiting for
+  the reply, through a goroutine of its own. The 115 µs more that `lat`
+  measures in the container is its own kernel's: the syscall, and the
+  virtio-fs completion's worker.
+- **go-winio waits on a completion port for every pipe, in a goroutine of
+  its own**, and treats any OVERLAPPED that completes on the port as one of
+  its operations, so no other code may do overlapped I/O on its handles.
+  A handle opened for overlapped I/O but tied to no port, with an event
+  per direction, made once, which the calling thread waits on, reads a
+  reply about 13 µs sooner each way: winpipe.
+- **A halted WHP vCPU costs about 50-60 µs to wake for a request**, and a
+  host's interrupt request returns sooner for a running one, 6 µs rather
+  than 15. `idle=poll` in the server's guest took a GETATTR from 120 µs in
+  it to 56, but keeps a core busy for as long as the server runs. Polling
+  for the next request in the reading thread did not help: the kernel did
+  not preempt it for the vsock worker that had the request, which waited
+  until the polling gave up. A thread at SCHED_IDLE, which any other that
+  wakes preempts at once, busy only for a while after each request, did
+  as well as `idle=poll`: 59-62 µs, and nothing when idle. It must spin on
+  every vCPU, as the worker and the reader run where the interrupt or
+  wakeup lands, and spin with PAUSE, which spares the core's other
+  hyperthread. Small writes went 1.7 times as fast, and reads 1.3; four
+  containers making files at once took 10 % less time rather than more.
+  A server guest of one vCPU was 20 % slower with four containers making
+  files at once, and no faster once both spun.
+- **A guest's FUSE cache can be recalled from outside it, on an
+  unmodified kernel, without taking locks a waiting request could hold.**
+  A thread whose requests the server knows does a `statx` with
+  `AT_STATX_FORCE_SYNC`, which always sends GETATTR and takes no inode
+  lock. To drop a name gone wrong, the server answers that GETATTR of the
+  file the guest knew with ESTALE: `vfs_statx` retries with
+  `LOOKUP_REVAL`, `fuse_dentry_revalidate` then looks every element up
+  again, and drops the dentry that now leads elsewhere, or nowhere; a
+  process that has the old file open still reads it, and a directory
+  renamed under a working directory follows it, once its new name is
+  looked up. The lookup again takes the parent's lock, shared, after the
+  dentry is dropped, so it can wait for a request holding the parent
+  exclusively, a create say, at the server: a guest needs several such
+  threads. To drop a file's attributes, the server answers them as they
+  are, uncached; to drop its pages, with an mtime a nanosecond off:
+  `AUTO_INVAL_DATA` then invalidates them, mapped ones included, whatever
+  the change did to the size and mtime, raising no inotify event, on 6.18
+  and on WSL's 6.6. An open without `FOPEN_KEEP_CACHE` drops them too,
+  but raises `IN_OPEN` and, on 6.6, waits on a page a write in flight has
+  locked. While a write that extends the file is in flight
+  (`FUSE_I_SIZE_UNSTABLE`), the kernel ignores the attributes, and drops
+  nothing, until the write's own completion invalidates them.
+- **A read invalidates atime** (`fuse_invalidate_atime`), so a `stat`
+  after a read asks the server however long the attributes may be
+  cached, as it does on bind mounts; so does a directory's after a
+  listing. Listing a directory is OPENDIR, two READDIRs and a RELEASEDIR
+  each time: the kernel caches no directory's content without
+  `FOPEN_CACHE_DIR`, which a change elsewhere would need recalling too.
 - **A container's own namespace can redirect 127.0.0.11 with nftables
   alone.** runwhp's kernel has `NFT_NAT` and conntrack but no `REDIRECT`;
   a nat chain on the output hook, at -100 (nftables's `dstnat`), DNATs

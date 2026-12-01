@@ -1115,30 +1115,58 @@ containers.
   stops, freezing the file system first, as a container's guest freezes
   its volumes. Its guest has 1 GiB, which it takes from Windows only as it
   uses it, mostly for the volume's page cache, and gives back as a
-  container's guest does, and two vCPUs. It logs to `server.log`, beside
-  the volume's disk. `RUNWHP_VOLUME_GRACE`, `RUNWHP_VOLUME_MEMORY` (MiB)
-  and `RUNWHP_VOLUME_CPUS` change its grace, memory and vCPUs.
+  container's guest does, and two vCPUs. After each request, it keeps its
+  vCPUs from halting for 500 µs, busy at the lowest priority there is,
+  which anything else preempts: a request that comes meanwhile, as the
+  next one of a container working on the volume usually does, finds a
+  vCPU running, which takes it about 50 µs sooner than one that halted
+  wakes. An idle volume costs nothing. It logs to `server.log`, beside
+  the volume's disk. `RUNWHP_VOLUME_GRACE`, `RUNWHP_VOLUME_MEMORY` (MiB),
+  `RUNWHP_VOLUME_CPUS` and `RUNWHP_VOLUME_SPIN_US` (0 to halt at once)
+  change its grace, memory, vCPUs and spinning.
 - **What a container sees of another's changes.** Everything, at once, as
   in one kernel: a write is the volume's as soon as it returns, a file
   another container makes, removes or replaces is seen so at the next
-  look, and a file's size and times are always the volume's. Containers
-  cache none of a shared volume's names or attributes, and keep a file's
-  pages only while nothing has changed it. inotify's watchers see the
-  others' changes too, as with host changes to a bind mount: the server
-  tells each container of what the others change, a batch every 20 ms,
-  and the container's init replays it; see [Watching
+  look, and a file's size and times are the volume's. Yet a container
+  caches what it is given, as it would a volume of its own: the server
+  leases it, for a second, the names it looks up and the attributes it is
+  given, and lets it keep a file's pages across opens. Before another
+  container's change returns, the server recalls what it makes wrong from
+  every container holding it, and waits for each to drop it:
+  - a container's init runs four breakers, threads whose `stat` of a name
+    or a file the server answers so that the kernel drops what it cached:
+    the name, which the kernel looks up again, or the file's attributes,
+    and, if its content changed, its pages, mapped ones included;
+  - a recall takes no lock in the container's kernel that a request
+    waiting at the server could hold, but a directory's, shared, as a
+    name is looked up again; one that cannot be made in time, the
+    container paused or busy past it, ends with its lease, so a change
+    waits a second at most, and a container whose recalls keep running
+    out is leased nothing for half a minute;
+  - what was recalled is leased to nobody for two seconds: containers
+    working on the same files at once, as two SQLite writers do, ask the
+    server each time, as before, and cost at most a recall a while;
+  - a directory's own attributes are recalled when they change, but not
+    as names in it come and go: its times, size and link count may be a
+    second old in another container.
+
+  `RUNWHP_VOLUME_CACHE_MS`, read by the runwhp that starts the server,
+  sets how long leases last, and 0 leases nothing. inotify's watchers see
+  the others' changes too, as with host changes to a bind mount: the
+  server tells each container of what the others change, a batch every
+  20 ms, and the container's init replays it; see [Watching
   files](#watching-files).
 - **What it costs.** Each request a container's kernel sends crosses two
-  processes and two guests: on the test machine, about 0.45 ms, against
+  processes and two guests: on the test machine, about 0.2 ms, against
   about 0.1 ms to a bind mount and nothing at all on a volume a container
-  has alone, whose requests its own kernel serves. A small write is one
-  request; a `stat` one, and each element of a path one or two more, so
-  opening and closing a file takes about 3.5 ms, and `ls -l` about 6 ms a
-  file. Work that makes or lists many files, such as unpacking an archive
-  or installing dependencies, is several times slower on a shared volume
-  than on a bind mount, and hundreds of times slower than on a volume a
+  has alone, whose requests its own kernel serves. What a container
+  caches costs nothing: a `stat`, a path's elements, a read of a page it
+  has. Making, removing or renaming a file is a request or more, about
+  0.7-1.4 ms, and listing a directory four, so unpacking an archive or
+  installing dependencies takes about as long as on a bind mount, `ls
+  -lR` over ten times as long, and both far longer than on a volume a
   container has alone: keep such trees on a volume of one container's.
-  See [Iteration 24 results](docs/status.md#iteration-24-results).
+  See [Iteration 29 results](docs/status.md#iteration-29-results).
 
 ### Cleaning up
 
@@ -1902,7 +1930,10 @@ bzImage.
     containers change, and sends the changes to init on vsock port 1030.
     Init, which claimed the replayer's role on each of those file systems
     before the container's process started, replays those something
-    watches; see [Watching files](#watching-files).
+    watches; see [Watching files](#watching-files). What the servers
+    recall of what the container caches of them comes on port 1031, to
+    init's breakers, which claimed their role then too; see [Shared
+    volumes](#shared-volumes).
 
 ### Code layout
 
@@ -1921,13 +1952,14 @@ bzImage.
 | [`internal/network`](internal/network) | User-defined networks in the store: subnets, address leases held by the runwhps running containers, what each knows of the others, and their pipes |
 | [`internal/compose`](internal/compose) | compose.yaml projects, read with compose-go: services turned into what `run` takes, refused or warned of where runwhp cannot do as they ask, and named, labelled and hashed as Docker Compose does. Builds on any OS |
 | [`internal/dockerapi`](internal/dockerapi) | The Engine API's parts that need no Windows: API versions, Docker's filters and JSON message streams, stats as Docker gives them, and the events found by comparing containers' states, with their broker. Builds on any OS; the server itself, its endpoints and jobs are `cmd/runwhp`'s `dockerapi*` files |
-| [`internal/fuse`](internal/fuse) | The FUSE protocol as virtio-fs speaks it, served from a file system interface, and carried over a stream between processes and guests, with runwhp's notes of changes; the replayer's role and intents. Builds on any OS |
+| [`internal/fuse`](internal/fuse) | The FUSE protocol as virtio-fs speaks it, served from a file system interface, and carried over a stream between processes and guests, with runwhp's notes of changes and recalls; the replayer's and breakers' roles, the replayer's intents, leases, and a trace of each forwarded request's hops. Builds on any OS |
 | [`internal/disk`](internal/disk) | The files behind virtual disks: overlapped I/O from many goroutines, sparse files, freeing ranges, exclusive and delete-on-close opens |
 | [`internal/ext4`](internal/ext4) | Makes empty ext4 file systems as mke2fs would, and reads back whether one was left clean. Builds on any OS |
 | [`internal/volume`](internal/volume) | Named volumes in the store: names, making, listing and removing them, sharing them, and the pipe of a shared volume's server |
 | [`internal/container`](internal/container) | Containers in the store: records, names, locks, state, restart policies, logs, written, rotated and read with their times, and the pipe of the runwhp running one, whose attach requests carry frames in the framing of logs before iteration 13 |
 | [`internal/hostfs`](internal/hostfs) | The host end of bind mounts: Windows files served as that file system, with WSL's metadata; the watcher of the host's changes, and the answers to their replay |
-| [`internal/volfs`](internal/volfs) | A shared volume's file system as its server's guest serves it to containers: a passthrough of a Linux directory over FUSE, with its locks and extended attributes, and each session's notes of the others' changes, and their replay |
+| [`internal/volfs`](internal/volfs) | A shared volume's file system as its server's guest serves it to containers: a passthrough of a Linux directory over FUSE, with its locks and extended attributes, each session's notes of the others' changes, and their replay, and the leases of what each may cache, recalled before another's change |
+| [`internal/winpipe`](internal/winpipe) | Named pipes whose reads and writes wait on the calling thread, rather than through a completion port and a goroutine of its own, as go-winio's do: a shared volume's connections |
 | [`internal/image`](internal/image), [`internal/layer`](internal/layer) | Registry pulls, image records and configuration blobs, layer conversion and cache with each layer's tar metadata, image archives read and written, imports, commits and Dockerfile changes, pushes, and listing and removing them |
 | [`internal/build`](internal/build), [`internal/buildcache`](internal/buildcache) | The Dockerfile builder: stages, arguments, history and configuration as BuildKit's, the build context and `.dockerignore`, COPY's rules, RUN's heredocs and mounts, the step cache's keys and entries, and the guests that run steps |
 | [`internal/rootfs`](internal/rootfs) | The host's client of init's root file server, which cp, export, diff, commit and build reach guests' files through |
@@ -1938,8 +1970,8 @@ bzImage.
 | [`internal/guestspec`](internal/guestspec) | The contract between host and guest: the spec, control messages and events, exec's and the file servers' protocols |
 | [`internal/passwd`](internal/passwd) | User and group resolution |
 | [`guest/buildkitd`](guest/buildkitd) | `runwhp-buildkitd`, BuildKit's daemon as the Engine API's builder runs it, a module of its own: the OCI worker, its gRPC and sessions over vsock, the moby exporter that loads images into runwhp's store, and runwhp's store as BuildKit's image store, through the API |
-| [`guest/init`](guest/init) | `runwhp-init`, PID 1 in the guest: the container's root, its init layer, mounts and cgroup, its process and exec's, the sockets that reach the host's pipes, the server of its files, written and read as go-archive does, and of image layers' files a guest booted for save runs, and the replayer of changes made elsewhere |
-| [`test/e2e`](test/e2e) | End-to-end tests against WHP, sockcat, locker and watcher, a Unix socket client, a lock tool and an inotify watcher they build for the guest, `matrix.sh`, which runs them in each configuration, and `internal/e2etime`, which summarises their times |
+| [`guest/init`](guest/init) | `runwhp-init`, PID 1 in the guest: the container's root, its init layer, mounts and cgroup, its process and exec's, the sockets that reach the host's pipes, the server of its files, written and read as go-archive does, and of image layers' files a guest booted for save runs, the replayer of changes made elsewhere, the breakers that recall what the container caches of its shared volumes, and a shared volume's server |
+| [`test/e2e`](test/e2e) | End-to-end tests against WHP, sockcat, locker, watcher and coherence, a Unix socket client, a lock tool, an inotify watcher and a checker of what one container sees of another's changes, which they build for the guest, `matrix.sh`, which runs them in each configuration, and `internal/e2etime`, which summarises their times |
 
 `go test ./...` runs the unit tests anywhere. The end-to-end tests need a
 build, WHP and network access, and run with `RUNWHP_E2E=1`:
@@ -1999,13 +2031,15 @@ asks consent twice, to register it and to remove it.
   runwhp's own builder lacks, `bind,from=` and ssh mounts, cache export
   and import, stages built at once, steps that share one guest, rather
   than keep a builder of their own?
-- A shared volume's requests cost about 0.45 ms each, mostly in handing
-  them from thread to thread across two processes and two guests. Would
-  shared memory between a container's runwhp and the volume's server, or
-  the server's file system in the host process itself, be worth what it
-  takes? And should a volume read far more than it is written, as a web
-  server's files are, be allowed a short cache of names and attributes,
-  at the cost of what one container sees of another's changes?
+- A shared volume's request now costs about 0.2 ms, and containers cache
+  what no other changes, recalled before another's change returns. What
+  is left is mostly hand-offs still: the server's process passing bytes
+  between the pipe and its guest's vsock on goroutines of its own, about
+  20 µs each way, and the container's vCPU woken by the thread that read
+  its reply, about 30 µs. Would the vCPU that kicked reading the pipe
+  itself, and the server's vCPU writing to it, be worth a vCPU that may
+  then wait on a pipe? And should a directory's content be cached too,
+  recalled as its names change, which would make listing it free?
 - A container's watchers see host changes because init replays each one
   through the guest's file system, with the server answering for changes
   made already. A notification queue in the kernel's virtio-fs, as has been
