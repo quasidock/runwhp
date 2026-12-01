@@ -103,8 +103,10 @@ func (s *Session) Readdir(c fuse.Context, id, fh, off uint64, plus bool, add fun
 		de.Entry.Attr.Mode = dtMode(e.typ)
 		counted := false
 		if plus && e.name != "." && e.name != ".." {
+			g := s.begin()
 			got, err := s.entry(h.node, e.name)
 			if err == nil {
+				s.grantEntry(c, g, h.node.ino, e.name, &got)
 				de.Entry = got
 				counted = true
 			}

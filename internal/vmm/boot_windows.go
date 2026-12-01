@@ -199,6 +199,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		spec.Reclaim = reclaimPolicy(logf)
 		spec.ClockSync = clockPeriod(logf) > 0
 		spec.Watch = (len(storage.watched) > 0 || len(storage.forwarders) > 0) && watchEnabled()
+		spec.VolumeCache = len(storage.forwarders) > 0
 		if hasSockets(cfg.Mounts) {
 			spec.SocketToken = socketToken()
 		}
@@ -210,6 +211,8 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		spec.Reclaim = reclaimPolicy(logf)
 		spec.ClockSync = clockPeriod(logf) > 0
 		spec.ServeSpin = int(volumeSpin() / time.Microsecond)
+		spec.ServeCache = int(envMillis("RUNWHP_VOLUME_CACHE_MS", volumeCache) / time.Millisecond)
+		spec.ServeCacheMargin = int(envMillis("RUNWHP_VOLUME_MARGIN_MS", volumeCacheMargin) / time.Millisecond)
 	}
 	if cfg.TTY {
 		if bio.Terminal {
@@ -297,6 +300,34 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		defer func() {
 			wcancel()
 			<-wdone
+		}()
+	}
+	if spec.VolumeCache {
+		// The shared volumes' servers' recalls reach init once it
+		// listens, which it does before it says it is ready or started.
+		r := newBreakRelay(vsock, storage.forwarders, logf)
+		ready, started := status.onReady, status.onStarted
+		status.onReady = func() {
+			r.listening()
+			if ready != nil {
+				ready()
+			}
+		}
+		status.onStarted = func(pid int) {
+			r.listening()
+			if started != nil {
+				started(pid)
+			}
+		}
+		rctx, rcancel := context.WithCancel(ctx)
+		rdone := make(chan struct{})
+		go func() {
+			defer close(rdone)
+			r.run(rctx)
+		}()
+		defer func() {
+			rcancel()
+			<-rdone
 		}()
 	}
 	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, directVolumes: storage.direct}

@@ -37,6 +37,8 @@ type Volume struct {
 	wakes  map[uint64]chan struct{} // inode -> closed when its locks change
 
 	watchers watchers
+
+	volumeLeases
 }
 
 // Open opens the directory at dir to serve. It raises the process's limit
@@ -65,8 +67,10 @@ func Open(dir string) (*Volume, error) {
 		unix.Close(rd)
 		return nil, err
 	}
-	return &Volume{root: root, rootRD: rd, dir: filepath.Clean(dir), ino: st.Ino, wakes: map[uint64]chan struct{}{},
-		watchers: watchers{list: map[*Session]bool{}}}, nil
+	v := &Volume{root: root, rootRD: rd, dir: filepath.Clean(dir), ino: st.Ino, wakes: map[uint64]chan struct{}{},
+		watchers: watchers{list: map[*Session]bool{}}}
+	v.leases.init()
+	return v, nil
 }
 
 func trimNL(b []byte) []byte {
@@ -123,6 +127,8 @@ type Session struct {
 	note   noted
 	intent *fuse.Intent
 	ghosts uint64
+
+	sessionLeases
 }
 
 type node struct {
@@ -147,6 +153,7 @@ func (v *Volume) NewSession() *Session {
 	s := &Session{v: v, nodes: map[uint64]*node{}, handles: map[uint64]*handle{}, closed: make(chan struct{}),
 		notes: make(chan []byte), note: noted{modified: map[uint64]bool{}, wake: make(chan struct{}, 1)}}
 	s.nodes[fuse.RootID] = &node{id: fuse.RootID, fd: v.root, ino: v.ino, mode: fuse.ModeDir, lookup: 1, owners: map[uint64]int{}}
+	s.sessionLeases.init()
 	return s
 }
 
@@ -154,6 +161,7 @@ func (v *Volume) NewSession() *Session {
 // its requests waiting for a lock fail.
 func (s *Session) Close() {
 	s.leave()
+	s.dropLeases()
 	s.mu.Lock()
 	select {
 	case <-s.closed:
@@ -311,7 +319,15 @@ func (s *Session) Lookup(c fuse.Context, parent uint64, name string) (fuse.Entry
 			return e, err
 		}
 	}
-	return s.entry(p, name)
+	g := s.begin()
+	e, err := s.entry(p, name)
+	if c.Break {
+		s.breakerLooked(p.ino, name)
+	}
+	if err == nil {
+		s.grantEntry(c, g, p.ino, name, &e)
+	}
+	return e, err
 }
 
 func (s *Session) Forget(id, n uint64) {
@@ -330,13 +346,23 @@ func (s *Session) Forget(id, n uint64) {
 	}
 	unix.Close(nd.fd)
 	delete(s.nodes, id)
+	s.forgot(nd.ino)
 }
 
 func (s *Session) Getattr(c fuse.Context, id uint64) (fuse.Attr, error) {
 	if c.Replay {
 		return s.replayAttr(id)
 	}
-	return s.getattr(id)
+	g := s.begin()
+	a, err := s.getattr(id)
+	if err != nil {
+		return a, err
+	}
+	if c.Break {
+		return a, s.breakerAttr(a.Ino, &a)
+	}
+	s.grantAttr(c, g, a.Ino, &a)
+	return a, nil
 }
 
 func (s *Session) getattr(id uint64) (fuse.Attr, error) {
@@ -414,6 +440,7 @@ func (s *Session) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.At
 		}
 	}
 	s.modified(n)
+	s.mutated(change{attrs: []attrChanged{{n: n, content: in.Valid&fuse.SetSize != 0}}})
 	return s.Getattr(c, id)
 }
 
@@ -499,10 +526,13 @@ func resetfsids() bool {
 
 // made looks up what a call of the caller's just made in parent, and tells
 // the other guests that replay changes, as nc says.
-func (s *Session) made(parent *node, name string, nc *nameChange) (fuse.Entry, error) {
+func (s *Session) made(c fuse.Context, parent *node, name string, nc *nameChange) (fuse.Entry, error) {
+	s.mutated(change{names: []nameChanged{{parent, name}}})
+	g := s.begin()
 	e, err := s.entry(parent, name)
 	if err == nil {
 		nc.made(e)
+		s.grantEntry(c, g, parent.ino, name, &e)
 	}
 	return e, err
 }
@@ -519,7 +549,7 @@ func (s *Session) Symlink(c fuse.Context, parent uint64, name, target string) (f
 	if err := as(c, func() error { return unix.Symlinkat(target, p.fd, name) }); err != nil {
 		return fuse.Entry{}, errno(err)
 	}
-	return s.made(p, name, nc)
+	return s.made(c, p, name, nc)
 }
 
 func (s *Session) Mknod(c fuse.Context, parent uint64, name string, mode, rdev uint32) (fuse.Entry, error) {
@@ -534,7 +564,7 @@ func (s *Session) Mknod(c fuse.Context, parent uint64, name string, mode, rdev u
 	if err := as(c, func() error { return unix.Mknodat(p.fd, name, mode, int(rdev)) }); err != nil {
 		return fuse.Entry{}, errno(err)
 	}
-	return s.made(p, name, nc)
+	return s.made(c, p, name, nc)
 }
 
 func (s *Session) Mkdir(c fuse.Context, parent uint64, name string, mode uint32) (fuse.Entry, error) {
@@ -549,7 +579,7 @@ func (s *Session) Mkdir(c fuse.Context, parent uint64, name string, mode uint32)
 	if err := as(c, func() error { return unix.Mkdirat(p.fd, name, mode) }); err != nil {
 		return fuse.Entry{}, errno(err)
 	}
-	return s.made(p, name, nc)
+	return s.made(c, p, name, nc)
 }
 
 // parent returns the node of a directory in which name is to be made or
@@ -574,6 +604,7 @@ func (s *Session) Unlink(c fuse.Context, parent uint64, name string) error {
 		return errno(err)
 	}
 	nc.removed()
+	s.mutated(change{names: []nameChanged{{p, name}}})
 	return nil
 }
 
@@ -590,6 +621,7 @@ func (s *Session) Rmdir(c fuse.Context, parent uint64, name string) error {
 		return errno(err)
 	}
 	nc.removed()
+	s.mutated(change{names: []nameChanged{{p, name}}})
 	return nil
 }
 
@@ -612,6 +644,7 @@ func (s *Session) Rename(c fuse.Context, parent uint64, name string, newParent u
 		return errno(err)
 	}
 	from.renamed(to)
+	s.mutated(change{names: []nameChanged{{p, name}, {np, newName}}})
 	return nil
 }
 
@@ -631,7 +664,8 @@ func (s *Session) Link(c fuse.Context, id, newParent uint64, newName string) (fu
 	if err := unix.Linkat(n.fd, "", np.fd, newName, unix.AT_EMPTY_PATH); err != nil {
 		return fuse.Entry{}, errno(err)
 	}
-	return s.made(np, newName, nc)
+	s.mutated(change{attrs: []attrChanged{{n: n}}})
+	return s.made(c, np, newName, nc)
 }
 
 // openFlags are the flags a guest's open passes on: the kernel has made
@@ -664,6 +698,9 @@ func (s *Session) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) 
 	if err != nil {
 		return 0, errno(err)
 	}
+	if flags&unix.O_TRUNC != 0 {
+		s.mutated(change{attrs: []attrChanged{{n: n, content: true}}})
+	}
 	return s.addHandle(fd, n, nil), nil
 }
 
@@ -684,6 +721,7 @@ func (s *Session) Create(c fuse.Context, parent uint64, name string, flags, mode
 		return e, s.addHandle(-1, n, nil), nil
 	}
 	nc := s.beforeName(p, name, false)
+	g := s.begin()
 	fd := -1
 	err = as(c, func() error {
 		var err error
@@ -709,6 +747,11 @@ func (s *Session) Create(c fuse.Context, parent uint64, name string, flags, mode
 		return fuse.Entry{}, 0, err
 	}
 	nc.made(e)
+	s.mutated(change{names: []nameChanged{{p, name}}})
+	if flags&unix.O_TRUNC != 0 {
+		s.mutated(change{attrs: []attrChanged{{n: n, content: true}}})
+	}
+	s.grantEntry(c, g, p.ino, name, &e)
 	return e, s.addHandle(fd, n, nil), nil
 }
 
@@ -746,6 +789,7 @@ func (s *Session) Write(c fuse.Context, id, fh uint64, off int64, data []byte) (
 		return 0, errno(err)
 	}
 	s.modified(h.node)
+	s.mutated(change{attrs: []attrChanged{{n: h.node, content: true}}})
 	return n, nil
 }
 
@@ -818,7 +862,19 @@ func (s *Session) Setxattr(c fuse.Context, id uint64, name string, value []byte,
 	if err != nil {
 		return err
 	}
-	return errno(unix.Setxattr(p, name, value, int(flags)))
+	if err := unix.Setxattr(p, name, value, int(flags)); err != nil {
+		return errno(err)
+	}
+	s.xattrChanged(id)
+	return nil
+}
+
+// xattrChanged recalls a file's attributes, after a change to its extended
+// attributes, which may change its mode.
+func (s *Session) xattrChanged(id uint64) {
+	if n, err := s.node(id); err == nil {
+		s.mutated(change{attrs: []attrChanged{{n: n}}})
+	}
 }
 
 func (s *Session) Getxattr(c fuse.Context, id uint64, name string) ([]byte, error) {
@@ -866,7 +922,11 @@ func (s *Session) Removexattr(c fuse.Context, id uint64, name string) error {
 	if err != nil {
 		return err
 	}
-	return errno(unix.Removexattr(p, name))
+	if err := unix.Removexattr(p, name); err != nil {
+		return errno(err)
+	}
+	s.xattrChanged(id)
+	return nil
 }
 
 func (s *Session) Fallocate(c fuse.Context, id, fh uint64, off, length uint64, mode uint32) error {
@@ -878,6 +938,7 @@ func (s *Session) Fallocate(c fuse.Context, id, fh uint64, off, length uint64, m
 		return errno(err)
 	}
 	s.modified(h.node)
+	s.mutated(change{attrs: []attrChanged{{n: h.node, content: true}}})
 	return nil
 }
 
@@ -908,6 +969,7 @@ func (s *Session) CopyFileRange(c fuse.Context, nodeIn, fhIn, offIn, nodeOut, fh
 		return 0, errno(err)
 	}
 	s.modified(out.node)
+	s.mutated(change{attrs: []attrChanged{{n: out.node, content: true}}})
 	return uint64(n), nil
 }
 
@@ -936,7 +998,11 @@ func (s *Session) KillSuidgid(c fuse.Context, id, fh uint64) error {
 	if mode&kill == 0 {
 		return nil
 	}
-	return errno(unix.Chmod(procPath(n.fd), mode&^kill))
+	if err := unix.Chmod(procPath(n.fd), mode&^kill); err != nil {
+		return errno(err)
+	}
+	s.mutated(change{attrs: []attrChanged{{n: n}}})
+	return nil
 }
 
 func (s *Session) Syncfs(c fuse.Context) error {
@@ -953,4 +1019,8 @@ var (
 	_ fuse.Syncer      = (*Session)(nil)
 )
 
-var _ fuse.SuidgidKiller = (*Session)(nil)
+var (
+	_ fuse.SuidgidKiller  = (*Session)(nil)
+	_ fuse.BreakerClaimer = (*Session)(nil)
+	_ fuse.KeepCacher     = (*Session)(nil)
+)

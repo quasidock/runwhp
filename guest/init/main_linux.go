@@ -162,6 +162,9 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	// Before the process starts too, so that only init can claim to replay
 	// the host's changes.
 	startWatchServer(&spec)
+	// And the breakers, so that the shared volumes' servers let the
+	// container cache what they give it.
+	startBreakers(&spec)
 	return runProcess(&spec, user, ports, ctl, mem)
 }
 

@@ -56,6 +56,7 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 	if err != nil {
 		return err
 	}
+	vol.SetCache(time.Duration(spec.ServeCache)*time.Millisecond, time.Duration(spec.ServeCacheMargin)*time.Millisecond)
 	mem := openMemFiles()
 	ctl.mem.Store(mem)
 	go mem.reclaimLoop(spec.Reclaim, nil)
@@ -203,13 +204,16 @@ func serveSession(vol *volfs.Volume, conn *sessionConn) {
 	// past an open: another container may change any of them at any
 	// time, and one acting on what it remembers, a file another removed
 	// and made again, as SQLite's journal is, say, acts on the wrong file.
-	srv := &fuse.Server{FS: s, TimeGran: 1, NoKeepCache: true, Timeout: -1, Logf: debugf, Notes: s.Notes(), TimeServing: debug}
+	// Unless they hold leases, which the session grants once their
+	// breakers claim their role, and recalls before another's change.
+	srv := &fuse.Server{FS: s, TimeGran: 1, NoKeepCache: true, Timeout: -1, Logf: debugf, Notes: s.Notes(), TimeServing: debug,
+		Breaks: s.Breaks(), OnNote: s.Acked}
 	err := fuse.ServeStream(conn, srv, s.Close)
 	s.Close()
 	if err != nil {
 		debugf("session of %v ended: %v", time.Since(start).Round(time.Millisecond), err)
 	}
 	if debug {
-		debugf("%s", srv.Stats())
+		debugf("%s; %s", srv.Stats(), vol.LeaseStats())
 	}
 }

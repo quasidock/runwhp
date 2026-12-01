@@ -128,6 +128,10 @@ type Spec struct {
 	// Watch says the host sends the changes it makes to the shares, and to
 	// shared volumes, on WatchPort, for init to replay.
 	Watch bool `json:"watch,omitempty"`
+	// VolumeCache says init's breakers recall, as the shared volumes'
+	// servers ask on BreakPort, what the container caches of changes other
+	// containers made to them, so that the servers may let it cache.
+	VolumeCache bool `json:"volumeCache,omitempty"`
 	// Volumes is how many volumes there are, each a disk with the serial
 	// VolumeSerial(i), unless SharedVolumes lists it.
 	Volumes int `json:"volumes,omitempty"`
@@ -180,6 +184,13 @@ type Spec struct {
 	// lowest priority: a halted vCPU costs more to wake than most
 	// requests take to come. 0 lets it halt at once.
 	ServeSpin int `json:"serveSpin,omitempty"`
+	// ServeCache, in milliseconds, is how long a guest serving a volume
+	// lets the containers whose breakers recall what they cache cache
+	// names, attributes and pages; ServeCacheMargin is how much longer it
+	// takes what it lets them cache to last, for the time a reply takes to
+	// reach their kernels. 0 lets them cache nothing.
+	ServeCache       int `json:"serveCache,omitempty"`
+	ServeCacheMargin int `json:"serveCacheMargin,omitempty"`
 }
 
 // ServeLayers is Spec.Serve for a guest that serves image layers' files,
