@@ -379,3 +379,64 @@ func TestKillSuidgid(t *testing.T) {
 		t.Fatalf("%d kills after a flagged open, want 2", fs.kills)
 	}
 }
+
+// slowWriter takes its time over each write, so that senders pile up.
+type slowWriter struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	time.Sleep(50 * time.Microsecond)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+// Every frame many senders send is written, whole, and none is left in the
+// queue when its sender returns.
+func TestCombiningWriter(t *testing.T) {
+	for round := range 200 {
+		w := &slowWriter{}
+		cw := newCombiningWriter(w, func(error) {})
+		var wg sync.WaitGroup
+		const senders = 64
+		for i := range senders {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				msg := make([]byte, 16)
+				le.PutUint64(msg[8:], uint64(i))
+				cw.send(outFrame{msg: msg})
+			}()
+		}
+		wg.Wait()
+		w.mu.Lock()
+		n := w.buf.Len()
+		w.mu.Unlock()
+		if n != senders*(frameHeaderLen+16) {
+			t.Fatalf("round %d: %d bytes written once every sender returned, want %d", round, n, senders*(frameHeaderLen+16))
+		}
+	}
+}
+
+// A frame queued as the writer is about to let go is written all the same,
+// by that writer, though its sender found writing taken and left.
+func TestCombiningWriterLetGo(t *testing.T) {
+	w := &slowWriter{}
+	cw := newCombiningWriter(w, func(error) {})
+	var once sync.Once
+	cw.beforeLetGo = func() {
+		once.Do(func() {
+			if !cw.send(outFrame{msg: make([]byte, 16)}) {
+				t.Error("second send failed")
+			}
+		})
+	}
+	cw.send(outFrame{msg: make([]byte, 16)})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if n := w.buf.Len(); n != 2*(frameHeaderLen+16) {
+		t.Fatalf("%d bytes written, want both frames' %d", n, 2*(frameHeaderLen+16))
+	}
+}

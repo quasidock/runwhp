@@ -109,6 +109,8 @@ type combiningWriter struct {
 	err     error
 	stopped chan struct{}
 	buf     []byte // what one write sends; the writer's alone
+
+	beforeLetGo func() // for tests: called as the writer is about to let go
 }
 
 func newCombiningWriter(w io.Writer, failed func(error)) *combiningWriter {
@@ -151,12 +153,19 @@ func (cw *combiningWriter) send(f outFrame) bool {
 		if first {
 			cw.err = err
 		}
-		more := len(cw.queue) > 0
 		cw.mu.Unlock()
+		if cw.beforeLetGo != nil {
+			cw.beforeLetGo()
+		}
 		cw.writing.Unlock()
 		if first && !errors.Is(err, errStopped) {
 			cw.failed(err)
 		}
+		// Look again only now: a sender that queued a frame while this
+		// one still held writing found it held, and left the frame to it.
+		cw.mu.Lock()
+		more := len(cw.queue) > 0
+		cw.mu.Unlock()
 		if !more {
 			break
 		}
