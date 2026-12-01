@@ -119,7 +119,10 @@ func TestSharedVolume(t *testing.T) {
 	}
 	// POSIX locks, as fcntl takes them, likewise.
 	wg.Add(1)
-	go func() { defer wg.Done(); held = execIn(t, a, "/t/locker", "posix", "/data/plock", "/data/prelease", "/data/pheld") }()
+	go func() {
+		defer wg.Done()
+		held = execIn(t, a, "/t/locker", "posix", "/data/plock", "/data/prelease", "/data/pheld")
+	}()
 	expect(t, run(t, "-v", v+":/data", "-v", locker(t), alpine, "sh", "-c",
 		waitFile+"/t/locker try /data/plock; touch /data/prelease; /t/locker posix /data/plock 0", "/data/pheld"),
 		"busy\nlocked\n", 0)
@@ -167,14 +170,37 @@ func TestSharedVolumeCreated(t *testing.T) {
 	v := newVolume(t)
 	a, b := newName(t), newName(t)
 	created(t, "--name", a, "-v", v+":/data", alpine, "sh", "-c", "echo from-a > /data/a; sleep 300")
-	created(t, "--name", b, "-v", v+":/data", alpine, "sh", "-c", "while [ ! -e /data/a ]; do sleep 0.1; done; cat /data/a; sleep 300")
+	// The other waits for a's content, not its name: echo makes the file
+	// before it writes to it, and a look between finds it empty.
+	created(t, "--name", b, "-v", v+":/data", alpine, "sh", "-c", "until grep -q from-a /data/a 2>/dev/null; do sleep 0.1; done; cat /data/a; sleep 300")
 	if info := inspectVolume(t, v); !info.Shared {
 		t.Fatalf("the volume is not shared once two containers were made on it: %+v", info)
 	}
 	if r := cli(t, "start", a, b); r.code != 0 {
 		t.Fatalf("start: %+v", r)
 	}
-	waitLog(t, b, "from-a\n")
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if strings.Contains(cli(t, "logs", b).stdout, "from-a\n") {
+			return
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	// What each container sees of the volume, and what its server said.
+	t.Errorf("logs of %s never held from-a", b)
+	for _, c := range []string{a, b} {
+		t.Logf("%s: state %+v\nlogs %+v\n/data: %+v", c, cli(t, "state", c), cli(t, "logs", c),
+			execIn(t, c, "sh", "-c", "ls -la /data; cat /data/a"))
+		// Where each process waits, in the kernel.
+		t.Logf("%s's processes: %+v", c, execIn(t, c, "sh", "-c",
+			`for p in /proc/[0-9]*; do echo "$p $(tr '\0' ' ' < $p/cmdline) [$(cat $p/wchan)] $(cut -d' ' -f3 $p/stat)"; cat $p/stack 2>/dev/null; done`))
+	}
+	var info []struct{ Mountpoint string }
+	if json.Unmarshal([]byte(volumeCmd(t, nil, "", "inspect", v).stdout), &info) == nil && len(info) == 1 {
+		log, _ := os.ReadFile(filepath.Join(filepath.Dir(info[0].Mountpoint), "server.log"))
+		t.Logf("server.log:\n%s", log)
+	}
 }
 
 // TestSharedVolumeServer: a shared volume's server stops once no container
