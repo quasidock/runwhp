@@ -282,6 +282,10 @@ func (e Errno) Error() string {
 type Context struct {
 	UID, GID, PID uint32
 	Replay        bool
+	// Break is set when the caller is one of the guest's breakers, which
+	// recall what the guest caches of a change made elsewhere; see
+	// BreakerXattr.
+	Break bool
 }
 
 // Attr is a file's attributes, as stat(2) reports them.
@@ -298,12 +302,18 @@ type Attr struct {
 	// they come with, for a node that stands for no file of its own, as a
 	// replay's ghost.
 	Uncached bool
+	// Lease, if not zero, is how long the guest may cache the attributes,
+	// in place of the server's Timeout.
+	Lease time.Duration
 }
 
 // Entry is a name's node and the node's attributes.
 type Entry struct {
 	Node uint64
 	Attr Attr
+	// Lease, if not zero, is how long the guest may cache the name, in
+	// place of the server's Timeout; Attr.Lease is its attributes'.
+	Lease time.Duration
 }
 
 // SetattrIn is what SETATTR asks to change. Valid says which fields are set.

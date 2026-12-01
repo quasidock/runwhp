@@ -161,8 +161,49 @@ func ParseIntent(b []byte) (Intent, bool) {
 	return in, true
 }
 
+// ReplayClaimBreaker is ReplayXattr's value with which a thread claims a
+// breaker's role: it recalls what its guest caches of a change made
+// elsewhere, as the server asks, and its requests carry Context.Break. A
+// guest may have any number, so that one waiting on a lock in its kernel
+// holds up no other. Being one gives no power over what others see.
+const ReplayClaimBreaker = "claim-breaker"
+
+// BreakerClaimer is implemented by file systems that recall what a guest
+// caches through its breakers: BreakerClaimed is called as one claims its
+// role, after which the file system may grant the guest leases.
+type BreakerClaimer interface {
+	BreakerClaimed()
+}
+
+// KeepCacher is implemented by file systems that say, file by file, whether
+// a guest opening a file may keep its pages cached from before.
+type KeepCacher interface {
+	KeepCache(c Context, node uint64) bool
+}
+
+func (s *Server) isBreaker(pid uint32) bool {
+	s.brMu.Lock()
+	defer s.brMu.Unlock()
+	return s.breakers[pid]
+}
+
 // replayXattr handles a SETXATTR of ReplayXattr on the root.
 func (s *Server) replayXattr(c Context, value []byte) error {
+	if string(value) == ReplayClaimBreaker {
+		bc, ok := s.FS.(BreakerClaimer)
+		if !ok {
+			return EOPNOTSUPP
+		}
+		s.brMu.Lock()
+		if s.breakers == nil {
+			s.breakers = map[uint32]bool{}
+		}
+		s.breakers[c.PID] = true
+		s.brMu.Unlock()
+		s.breaking.Store(true)
+		bc.BreakerClaimed()
+		return nil
+	}
 	r, ok := s.FS.(Replayer)
 	if !ok {
 		return EOPNOTSUPP

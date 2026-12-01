@@ -39,6 +39,17 @@ const MaxFrame = MaxPages*pageSize + pageSize
 // client too old to know them never gets one.
 const NoteRunwhp = 0x72770001
 
+// NoteBreak is a note's kind, as NoteRunwhp is, for breaks: what the
+// stream's guest caches of a change another made, which its breakers are to
+// recall, and acknowledge with a NoteAck. A server sends them only to a
+// session whose breakers have claimed their role; see ReplayClaimBreaker.
+const NoteBreak = 0x72770002
+
+// NoteAck is the opcode of a note the guest's side sends unasked, in a
+// request frame whose unique is 0: an acknowledgement of breaks recalled.
+// It gets no reply; the server hands it to Server.OnNote.
+const NoteAck = 0x72770003
+
 const (
 	frameHeaderLen = 8
 	streamBuffer   = 256 << 10
@@ -252,6 +263,23 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 			}
 		}()
 	}
+	if s.Breaks != nil {
+		go func() {
+			for {
+				select {
+				case <-cw.stopped:
+					return
+				case b, ok := <-s.Breaks:
+					if !ok {
+						return
+					}
+					if !cw.send(outFrame{msg: noteKindMessage(NoteBreak, b)}) {
+						return
+					}
+				}
+			}
+		}()
+	}
 	sem := make(chan struct{}, maxServing)
 	var wg sync.WaitGroup
 	replies := sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}
@@ -277,6 +305,12 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 			break
 		}
 		op := Opcode(msg)
+		if op == NoteAck && le.Uint64(msg[8:]) == 0 {
+			if s.OnNote != nil {
+				s.OnNote(append([]byte(nil), msg[inHeaderLen:]...))
+			}
+			continue
+		}
 		if inline(op, msg) {
 			if s.TimeServing {
 				t0 := time.Now()
@@ -341,6 +375,7 @@ type Forwarder struct {
 	conn   io.ReadWriteCloser
 	cw     *combiningWriter
 	notify atomic.Pointer[func([]byte)]
+	breaks atomic.Pointer[func([]byte)]
 
 	mu      sync.Mutex
 	pending map[uint64]forwarded
@@ -368,6 +403,22 @@ func NewForwarder(conn io.ReadWriteCloser) *Forwarder {
 // NoteRunwhp. It is called on the goroutine that reads replies, so must not
 // wait. Notes that come before are dropped.
 func (f *Forwarder) SetNotify(notify func(note []byte)) { f.notify.Store(&notify) }
+
+// SetBreaks has breaks given each NoteBreak the server sends, from then on:
+// the guest's breakers are to recall them, and SendNote acknowledge them.
+// It is called on the goroutine that reads replies, so must not wait. A
+// break before it fails the stream, as an unknown note does.
+func (f *Forwarder) SetBreaks(breaks func(note []byte)) { f.breaks.Store(&breaks) }
+
+// SendNote sends note to the server as a NoteAck, and reports whether it
+// went.
+func (f *Forwarder) SendNote(note []byte) bool {
+	m := make([]byte, inHeaderLen+len(note))
+	le.PutUint32(m[0:], uint32(len(m)))
+	le.PutUint32(m[4:], NoteAck)
+	copy(m[inHeaderLen:], note)
+	return f.cw.send(outFrame{msg: m})
+}
 
 // ServeAsync forwards one request; done is called with the length of its
 // reply, once it has been written into reply.
@@ -423,12 +474,16 @@ func (f *Forwarder) read() {
 		unique := le.Uint64(msg[8:])
 		if unique == 0 {
 			// A note, which no request asked for.
-			if le.Uint32(msg[4:]) != NoteRunwhp {
-				f.fail(fmt.Errorf("fuse: a note of kind %#x", le.Uint32(msg[4:])))
+			switch kind := le.Uint32(msg[4:]); {
+			case kind == NoteRunwhp:
+				if n := f.notify.Load(); n != nil {
+					(*n)(append([]byte(nil), msg[outHeaderLen:]...))
+				}
+			case kind == NoteBreak && f.breaks.Load() != nil:
+				(*f.breaks.Load())(append([]byte(nil), msg[outHeaderLen:]...))
+			default:
+				f.fail(fmt.Errorf("fuse: a note of kind %#x", kind))
 				return
-			}
-			if n := f.notify.Load(); n != nil {
-				(*n)(append([]byte(nil), msg[outHeaderLen:]...))
 			}
 			continue
 		}
@@ -494,10 +549,13 @@ func (f *Forwarder) Stats() string {
 }
 
 // noteMessage is a NoteRunwhp message carrying note.
-func noteMessage(note []byte) []byte {
+func noteMessage(note []byte) []byte { return noteKindMessage(NoteRunwhp, note) }
+
+// noteKindMessage is a note of kind carrying note.
+func noteKindMessage(kind uint32, note []byte) []byte {
 	m := make([]byte, outHeaderLen+len(note))
 	le.PutUint32(m[0:], uint32(len(m)))
-	le.PutUint32(m[4:], NoteRunwhp)
+	le.PutUint32(m[4:], kind)
 	copy(m[outHeaderLen:], note)
 	return m
 }

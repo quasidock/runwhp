@@ -160,6 +160,15 @@ type Server struct {
 	failed   atomic.Uint64
 	readBuf  sync.Pool
 	replayer atomic.Uint32 // the replayer's process id, or 0; see ReplayXattr
+	breaking atomic.Bool   // a breaker has claimed; see BreakerXattr
+	brMu     sync.Mutex
+	breakers map[uint32]bool // the breakers' process ids
+	// OnNote, when set, is given each note the stream's guest sends: see
+	// NoteAck.
+	OnNote func(note []byte)
+	// Breaks, when set, are breaks ServeStream sends the guest unasked,
+	// each as a NoteBreak frame.
+	Breaks <-chan []byte
 
 	// TimeServing has ServeStream time the requests it serves as it reads
 	// them, how long each took to serve and its reply to write, which
@@ -217,6 +226,18 @@ func (s *Server) killSuidgid(c Context, node, fh uint64, asked bool) error {
 }
 
 // keepCache returns the open flags that keep a file's cached pages.
+// keepCacheFor is the open flag that keeps node's pages: the file
+// system's to say, if it is a KeepCacher.
+func (s *Server) keepCacheFor(c Context, node uint64) uint32 {
+	if k, ok := s.FS.(KeepCacher); ok {
+		if k.KeepCache(c, node) {
+			return fopenKeepCache
+		}
+		return 0
+	}
+	return s.keepCache()
+}
+
 func (s *Server) keepCache() uint32 {
 	if s.NoKeepCache {
 		return 0
@@ -249,6 +270,9 @@ func (s *Server) Serve(req []byte, reply [][]byte) uint32 {
 	c := Context{UID: h.u32(), GID: h.u32(), PID: h.u32()}
 	if r := s.replayer.Load(); r != 0 && c.PID == r {
 		c.Replay = true
+	}
+	if s.breaking.Load() && s.isBreaker(c.PID) {
+		c.Break = true
 	}
 	if int(total) >= inHeaderLen && int(total) < len(req) {
 		req = req[:total]
@@ -310,7 +334,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if err != nil {
 			return nil, err
 		}
-		w.entry(&e, entryTimeout(&e, t), entryTimeout(&e, t))
+		w.entry(&e, entryTimeout(&e, t), attrTimeout(&e.Attr, t))
 		return w.b, nil
 	}
 	switch op {
@@ -448,8 +472,8 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 			// A replayer opens a file another changed: its pages go, as
 			// the SETATTR that follows tells the kernel the new times
 			// without it comparing them.
-			openFlags = s.keepCache()
-			if c.Replay {
+			openFlags = s.keepCacheFor(c, node)
+			if c.Replay || c.Break {
 				openFlags = 0
 			}
 		} else {
@@ -473,12 +497,12 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if err != nil {
 			return nil, err
 		}
-		w.entry(&e, entryTimeout(&e, t), entryTimeout(&e, t))
+		w.entry(&e, entryTimeout(&e, t), attrTimeout(&e.Attr, t))
 		w.u64(fh)
-		if c.Replay {
+		if c.Replay || c.Break {
 			w.u32(0)
 		} else {
-			w.u32(s.keepCache())
+			w.u32(s.keepCacheFor(c, e.Node))
 		}
 		w.u32(0)
 		return w.b, nil
@@ -682,7 +706,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 				return false
 			}
 			if plus {
-				w.entry(&e.Entry, t, t)
+				w.entry(&e.Entry, entryTimeout(&e.Entry, t), attrTimeout(&e.Entry.Attr, t))
 			}
 			w.dirent(&e)
 			return true
@@ -701,6 +725,9 @@ func (s *Server) init(r *reader) ([]byte, error) {
 		return nil, EPROTO
 	}
 	s.replayer.Store(0) // a new mount, whose replayer has yet to claim
+	s.brMu.Lock()
+	s.breakers = nil // and whose breakers too
+	s.brMu.Unlock()
 
 	w := &writer{}
 	w.u32(kernelVersion)
@@ -820,18 +847,24 @@ func (s *Server) Stats() string {
 	return fmt.Sprintf("fuse requests (count/average): %s; %d failed%s", strings.Join(parts, " "), s.failed.Load(), s.timing.String())
 }
 
-// entryTimeout is how long the guest may cache e's name and attributes.
+// entryTimeout is how long the guest may cache e's name.
 func entryTimeout(e *Entry, t time.Duration) time.Duration {
-	if e.Attr.Uncached {
+	switch {
+	case e.Attr.Uncached:
 		return 0
+	case e.Lease > 0:
+		return e.Lease
 	}
 	return t
 }
 
 // attrTimeout is how long the guest may cache a.
 func attrTimeout(a *Attr, t time.Duration) time.Duration {
-	if a.Uncached {
+	switch {
+	case a.Uncached:
 		return 0
+	case a.Lease > 0:
+		return a.Lease
 	}
 	return t
 }
