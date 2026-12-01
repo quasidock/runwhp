@@ -19,12 +19,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/volume"
+	"github.com/quasidock/runwhp/internal/winpipe"
 )
 
 // A shared volume's server: a runwhp of its own, `runwhp __volume NAME`,
@@ -67,7 +68,7 @@ func envSeconds(name string, def time.Duration) time.Duration {
 
 // connectVolume connects container cfg's guest to the server of the shared
 // volume v, starting the server if none runs.
-func connectVolume(ctx context.Context, root string, v *volume.Volume, cfg *container.Config, logf func(string, ...any)) (net.Conn, error) {
+func connectVolume(ctx context.Context, root string, v *volume.Volume, cfg *container.Config, logf func(string, ...any)) (io.ReadWriteCloser, error) {
 	ctx, cancel := context.WithTimeout(ctx, volumeStart)
 	defer cancel()
 	for {
@@ -266,9 +267,9 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 		g.Close()
 		return fail(err)
 	}
-	l, err := winio.ListenPipe(v.PipeName(), &winio.PipeConfig{
-		SecurityDescriptor: sddl, InputBufferSize: 256 << 10, OutputBufferSize: 256 << 10,
-	})
+	// winpipe's connections read and write on the goroutine asking,
+	// where go-winio's hand each result over from a goroutine of its own.
+	l, err := winpipe.Listen(v.PipeName(), sddl, 256<<10)
 	if err != nil {
 		g.Close()
 		s.logf("serving %s: %v", v.PipeName(), err)
@@ -446,15 +447,22 @@ func (s *VolumeServer) connect(c net.Conn, id string, g *Guest) {
 		s.logf("container %s connected", id)
 	}
 	done := make(chan struct{}, 2)
+	var fromPipe, toGuest io.Reader = c, gc
+	var toPipe, intoGuest io.Writer = c, gc
+	if fuse.Tracing {
+		fromPipe, toGuest = tracedReader{c, fuse.TraceSrvPipeRead}, tracedReader{gc, fuse.TraceSrvRxRead}
+		toPipe, intoGuest = tracedWriter{c, fuse.TraceSrvPipeWritten}, tracedWriter{gc, fuse.TraceSrvVsockWritten}
+	}
 	go func() {
-		io.CopyBuffer(gc, c, make([]byte, frameSplice))
+		io.CopyBuffer(intoGuest, fromPipe, make([]byte, frameSplice))
 		done <- struct{}{}
 	}()
 	go func() {
-		io.CopyBuffer(c, gc, make([]byte, frameSplice))
+		io.CopyBuffer(toPipe, toGuest, make([]byte, frameSplice))
 		done <- struct{}{}
 	}()
 	<-done
+	fuse.TraceFlush()
 	if s.Debug {
 		s.logf("container %s disconnected", id)
 	}
@@ -470,4 +478,44 @@ func volumeAsyncWait() time.Duration {
 		}
 	}
 	return time.Millisecond
+}
+
+// traced marks a trace stage after each read or write that moves bytes,
+// for RUNWHP_FUSE_TRACE.
+type tracedReader struct {
+	io.Reader
+	stage fuse.TraceStage
+}
+
+func (r tracedReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		fuse.Mark(r.stage, 0)
+	}
+	return n, err
+}
+
+type tracedWriter struct {
+	io.Writer
+	stage fuse.TraceStage
+}
+
+func (w tracedWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 {
+		fuse.Mark(w.stage, 0)
+	}
+	return n, err
+}
+
+// volumeSpin is how long a server's guest keeps its vCPU from halting
+// after each request: RUNWHP_VOLUME_SPIN_US, in microseconds, overrides
+// it, and 0 turns it off.
+func volumeSpin() time.Duration {
+	if v, ok := os.LookupEnv("RUNWHP_VOLUME_SPIN_US"); ok {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return time.Duration(n) * time.Microsecond
+		}
+	}
+	return 500 * time.Microsecond
 }

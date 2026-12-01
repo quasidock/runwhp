@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -67,6 +70,10 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 	if err := unix.Listen(lfd, 64); err != nil {
 		return fmt.Errorf("vsock: %w", err)
 	}
+	var spin *spinner
+	if spec.ServeSpin > 0 {
+		spin = newSpinner(time.Duration(spec.ServeSpin) * time.Microsecond)
+	}
 	go func() {
 		for {
 			nfd, _, err := unix.Accept4(lfd, unix.SOCK_CLOEXEC)
@@ -82,13 +89,10 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 			// before.
 			unix.SetsockoptUint64(nfd, unix.AF_VSOCK, unix.SO_VM_SOCKETS_BUFFER_MAX_SIZE, vsockBuffer)
 			unix.SetsockoptUint64(nfd, unix.AF_VSOCK, unix.SO_VM_SOCKETS_BUFFER_SIZE, vsockBuffer)
-			// Nonblocking, so that Go's poller waits for it rather than
-			// a thread.
-			if err := unix.SetNonblock(nfd, true); err != nil {
-				unix.Close(nfd)
-				continue
-			}
-			go serveSession(vol, os.NewFile(uintptr(nfd), "vsock"))
+			// Blocking, so that the goroutine reading waits in read(2)
+			// itself and serves what it reads at once, rather than
+			// being woken by Go's poller, another hand-off.
+			go serveSession(vol, &sessionConn{File: os.NewFile(uintptr(nfd), "vsock"), fd: nfd, spin: spin})
 		}
 	}()
 	debugf("serving the volume")
@@ -98,8 +102,100 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 	return nil
 }
 
+// sessionConn is a session's blocking vsock socket. Closing a blocking
+// file does not wake a read waiting on it, so Close shuts the socket down
+// first, which does.
+type sessionConn struct {
+	*os.File
+	fd   int
+	spin *spinner
+	once sync.Once
+}
+
+func (c *sessionConn) Close() error {
+	c.once.Do(func() { unix.Shutdown(c.fd, unix.SHUT_RDWR) })
+	return c.File.Close()
+}
+
+// Read keeps the vCPU busy for a while before it waits: the next request
+// usually comes sooner than a halted vCPU wakes.
+func (c *sessionConn) Read(p []byte) (int, error) {
+	if c.spin != nil {
+		c.spin.kick()
+	}
+	return c.File.Read(p)
+}
+
+// spinner keeps a vCPU from halting for a while after each kick, busy on a
+// thread at SCHED_IDLE, which any other thread that wakes preempts at once:
+// the kernel's vsock workers, and the sessions' readers. A request then
+// reaches a running vCPU, which takes it about 50 µs sooner than a halted
+// one wakes for it; the spinning stops a while after the last request, so an
+// idle volume costs nothing.
+type spinner struct {
+	window int64        // how long to spin after a kick, ns
+	until  atomic.Int64 // UnixNano the spinning stops
+	wakes  []chan struct{}
+}
+
+// newSpinner spins on every vCPU: the kernel's vsock workers, and the
+// sessions' readers, run on whichever vCPU the interrupt or the wakeup
+// finds, and one halted would still cost the wake.
+func newSpinner(window time.Duration) *spinner {
+	n := runtime.NumCPU()
+	s := &spinner{window: int64(window)}
+	// Each spinner holds a P while it spins: give the rest of init as
+	// many again.
+	runtime.GOMAXPROCS(runtime.GOMAXPROCS(0) + n)
+	for cpu := range n {
+		wake := make(chan struct{}, 1)
+		s.wakes = append(s.wakes, wake)
+		go s.run(cpu, wake)
+	}
+	return s
+}
+
+// kick spins for the window from now.
+func (s *spinner) kick() {
+	s.until.Store(time.Now().UnixNano() + s.window)
+	for _, w := range s.wakes {
+		select {
+		case w <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *spinner) run(cpu int, wake chan struct{}) {
+	runtime.LockOSThread()
+	var set unix.CPUSet
+	set.Set(cpu)
+	unix.SchedSetaffinity(0, &set)
+	attr := unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: schedIdle}
+	if err := unix.SchedSetAttr(0, &attr, 0); err != nil {
+		// At normal priority it would hold up what it waits for.
+		logf("serving the volume without spinning: SCHED_IDLE: %v", err)
+		for range wake {
+		}
+	}
+	for range wake {
+		for time.Now().UnixNano() < s.until.Load() {
+			// PAUSE spares the core's other hyperthread.
+			for range 16 {
+				cpuPause()
+			}
+		}
+	}
+}
+
+// cpuPause executes PAUSE.
+func cpuPause()
+
+// schedIdle is Linux's SCHED_IDLE.
+const schedIdle = 5
+
 // serveSession serves one container's requests until its connection ends.
-func serveSession(vol *volfs.Volume, conn *os.File) {
+func serveSession(vol *volfs.Volume, conn *sessionConn) {
 	defer conn.Close()
 	start := time.Now()
 	s := vol.NewSession()
@@ -107,7 +203,7 @@ func serveSession(vol *volfs.Volume, conn *os.File) {
 	// past an open: another container may change any of them at any
 	// time, and one acting on what it remembers, a file another removed
 	// and made again, as SQLite's journal is, say, acts on the wrong file.
-	srv := &fuse.Server{FS: s, TimeGran: 1, NoKeepCache: true, Timeout: -1, Logf: debugf, Notes: s.Notes()}
+	srv := &fuse.Server{FS: s, TimeGran: 1, NoKeepCache: true, Timeout: -1, Logf: debugf, Notes: s.Notes(), TimeServing: debug}
 	err := fuse.ServeStream(conn, srv, s.Close)
 	s.Close()
 	if err != nil {

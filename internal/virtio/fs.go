@@ -2,9 +2,12 @@ package virtio
 
 import (
 	"context"
+	"encoding/binary"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/quasidock/runwhp/internal/fuse"
 )
 
 // Queues of a virtio-fs device (virtio spec 5.11.2).
@@ -141,21 +144,29 @@ func (f *Fs) NotifyDeferred(t *Transport, qi int) func() {
 		}
 		f.inflight.Add(len(chains))
 		return func() {
-			var wg sync.WaitGroup
-			wg.Add(len(chains))
+			if f.AsyncWait <= 0 {
+				for _, ch := range chains {
+					f.Inline.Add(1)
+					f.serveThen(ch, func() {})
+				}
+				return
+			}
+			w := asyncWaiters.Get().(*asyncWaiter)
+			w.left.Store(int32(len(chains)))
 			for _, ch := range chains {
 				f.Inline.Add(1)
-				f.serveThen(ch, wg.Done)
+				f.serveThen(ch, w.done)
 			}
-			if f.AsyncWait > 0 {
-				done := make(chan struct{})
-				go func() { wg.Wait(); close(done) }()
-				t := time.NewTimer(f.AsyncWait)
-				select {
-				case <-done:
-				case <-t.C:
+			if w.wait(f.AsyncWait) {
+				// Every completion has come: none will touch it again.
+				asyncWaiters.Put(w)
+			}
+			if fuse.Tracing {
+				for _, ch := range chains {
+					if len(ch.req) >= 16 {
+						fuse.Mark(fuse.TraceReleased, binary.LittleEndian.Uint64(ch.req[8:]))
+					}
 				}
-				t.Stop()
 			}
 		}
 	}
@@ -308,4 +319,38 @@ func (f *Fs) Drain(ctx context.Context) bool {
 	}
 	f.stopOnce.Do(func() { close(f.stop) })
 	return true
+}
+
+// asyncWaiter is what a vCPU waits on for the replies to the requests it
+// kicked: the last completion wakes it, with no goroutine between.
+type asyncWaiter struct {
+	left  atomic.Int32
+	ready chan struct{}
+	timer *time.Timer
+}
+
+var asyncWaiters = sync.Pool{New: func() any {
+	t := time.NewTimer(time.Hour)
+	t.Stop()
+	return &asyncWaiter{ready: make(chan struct{}, 1), timer: t}
+}}
+
+// done counts one completion.
+func (w *asyncWaiter) done() {
+	if w.left.Add(-1) == 0 {
+		w.ready <- struct{}{}
+	}
+}
+
+// wait waits up to d for every completion, and reports whether they all
+// came, in which case w may be used again.
+func (w *asyncWaiter) wait(d time.Duration) bool {
+	w.timer.Reset(d)
+	select {
+	case <-w.ready:
+		w.timer.Stop()
+		return true
+	case <-w.timer.C:
+		return false
+	}
 }

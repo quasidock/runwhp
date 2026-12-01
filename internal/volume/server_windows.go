@@ -17,6 +17,8 @@ import (
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
+
+	"github.com/quasidock/runwhp/internal/winpipe"
 )
 
 // A shared volume's server.
@@ -157,9 +159,34 @@ func WriteReply(w io.Writer, rep ServerReply) error {
 // Connect opens a connection to the volume's server for container id,
 // which then carries FUSE frames. It returns ErrNoServer if none serves the
 // volume.
-func (v *Volume) Connect(ctx context.Context, id string) (net.Conn, error) {
-	c, rep, err := v.ask(ctx, ServerRequest{Op: OpConnect, Container: id})
+//
+// The connection is a winpipe one: its reads wait for the pipe on the
+// thread that reads, rather than through go-winio's completion port and a
+// goroutine, which made each request wait on two more hand-offs.
+func (v *Volume) Connect(ctx context.Context, id string) (io.ReadWriteCloser, error) {
+	c, err := winpipe.Dial(ctx, v.PipeName())
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return nil, ErrNoServer
+	}
 	if err != nil {
+		return nil, err
+	}
+	// The connection closes if ctx ends while the server is asked.
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	line, _ := json.Marshal(ServerRequest{Op: OpConnect, Container: id})
+	var rep ServerReply
+	_, err = c.Write(append(line, '\n'))
+	if err == nil {
+		if err = readLine(c, &rep); err != nil {
+			err = fmt.Errorf("volume %s's server: %w", v.Name, err)
+		}
+	}
+	if !stop() {
+		c.Close()
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		c.Close()
 		return nil, err
 	}
 	if !rep.OK {

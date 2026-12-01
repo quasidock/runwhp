@@ -160,6 +160,42 @@ type Server struct {
 	failed   atomic.Uint64
 	readBuf  sync.Pool
 	replayer atomic.Uint32 // the replayer's process id, or 0; see ReplayXattr
+
+	// TimeServing has ServeStream time the requests it serves as it reads
+	// them, how long each took to serve and its reply to write, which
+	// Stats reports.
+	TimeServing bool
+	timing      servingTimes
+}
+
+// servingTimes keeps the last samples of how long requests took to serve,
+// and their replies to write.
+type servingTimes struct {
+	mu           sync.Mutex
+	serve, write [4096]time.Duration
+	n            int
+}
+
+func (t *servingTimes) add(serve, write time.Duration) {
+	t.mu.Lock()
+	t.serve[t.n%len(t.serve)], t.write[t.n%len(t.write)] = serve, write
+	t.n++
+	t.mu.Unlock()
+}
+
+func (t *servingTimes) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := min(t.n, len(t.serve))
+	if n == 0 {
+		return ""
+	}
+	pct := func(a []time.Duration) string {
+		s := append([]time.Duration(nil), a[:n]...)
+		sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+		return fmt.Sprintf("p50 %v p90 %v", s[n/2], s[n*9/10])
+	}
+	return fmt.Sprintf("; served inline in %s, replies written in %s", pct(t.serve[:]), pct(t.write[:]))
 }
 
 func (s *Server) logf(format string, a ...any) {
@@ -781,7 +817,7 @@ func (s *Server) Stats() string {
 	for i, c := range counts {
 		parts[i] = fmt.Sprintf("%s=%d/%dus", c.op, c.n, c.total.Microseconds()/int64(c.n))
 	}
-	return fmt.Sprintf("fuse requests (count/average): %s; %d failed", strings.Join(parts, " "), s.failed.Load())
+	return fmt.Sprintf("fuse requests (count/average): %s; %d failed%s", strings.Join(parts, " "), s.failed.Load(), s.timing.String())
 }
 
 // entryTimeout is how long the guest may cache e's name and attributes.

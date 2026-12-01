@@ -209,6 +209,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		// the times of what they write.
 		spec.Reclaim = reclaimPolicy(logf)
 		spec.ClockSync = clockPeriod(logf) > 0
+		spec.ServeSpin = int(volumeSpin() / time.Microsecond)
 	}
 	if cfg.TTY {
 		if bio.Terminal {
@@ -254,7 +255,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	}
 	proxy.console.Store(console)
 	// The vsock device carries runwhp exec's connections to init.
-	vsock := &virtio.Vsock{CID: guestspec.GuestCID, Logf: logf}
+	vsock := &virtio.Vsock{CID: guestspec.GuestCID, Logf: logf, TraceTx: fuse.Tracing && opts.serve == guestspec.ServeVolume}
 	defer func() { logf("%s", vsock.Stats()) }()
 	if spec.SocketToken != "" {
 		// Sockets in the container reach the host's pipes through it too,

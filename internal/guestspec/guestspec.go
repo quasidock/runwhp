@@ -175,6 +175,11 @@ type Spec struct {
 	// its one volume disk and serves it on VolumePort. Either way it runs
 	// no process.
 	Serve string `json:"serve,omitempty"`
+	// ServeSpin, in microseconds, is how long a guest serving a volume
+	// keeps a vCPU from halting after each request it reads, busy at the
+	// lowest priority: a halted vCPU costs more to wake than most
+	// requests take to come. 0 lets it halt at once.
+	ServeSpin int `json:"serveSpin,omitempty"`
 }
 
 // ServeLayers is Spec.Serve for a guest that serves image layers' files,

@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // FUSE over a byte stream.
@@ -73,112 +74,178 @@ func readFrame(r *bufio.Reader, buf *[]byte) ([]byte, uint32, error) {
 	return msg, replyMax, nil
 }
 
-// frameWriter writes frames from many goroutines on one of its own,
-// gathering those that come close together into one write.
-type frameWriter struct {
-	ch   chan outFrame
-	stop chan struct{}
-	err  atomic.Pointer[error]
-}
-
 type outFrame struct {
 	msg      []byte
 	replyMax uint32
 	release  func() // called once msg has been written, or dropped
 }
 
-func newFrameWriter(w io.Writer, failed func(error)) *frameWriter {
-	fw := &frameWriter{ch: make(chan outFrame, 256), stop: make(chan struct{})}
-	go fw.run(w, failed)
-	return fw
+// combiningWriter writes frames from many goroutines without one of its
+// own: a sender that finds nobody writing writes its frame, with whatever
+// others queued meanwhile, in one write; one that finds somebody writing
+// queues its frame, which that writer writes before it lets go. So a reply
+// reaches the stream on the goroutine that made it, with no hand-off, and
+// replies that come close together still share a write.
+type combiningWriter struct {
+	w      io.Writer
+	failed func(error)
+
+	writing sync.Mutex // held by the goroutine writing
+
+	mu      sync.Mutex
+	queue   []outFrame
+	spare   []outFrame
+	err     error
+	stopped chan struct{}
+	buf     []byte // what one write sends; the writer's alone
 }
 
-func (fw *frameWriter) run(w io.Writer, failed func(error)) {
-	bw := bufio.NewWriterSize(w, streamBuffer)
-	var h [frameHeaderLen]byte
-	var err error
-	for {
-		var f outFrame
-		select {
-		case f = <-fw.ch:
-		case <-fw.stop:
-			return
+func newCombiningWriter(w io.Writer, failed func(error)) *combiningWriter {
+	return &combiningWriter{w: w, failed: failed, stopped: make(chan struct{})}
+}
+
+var errStopped = errors.New("fuse: stream stopped")
+
+// send writes f, or has it written, and reports false if the stream has
+// failed or stopped; f.release is called either way, once f is written or
+// dropped.
+func (cw *combiningWriter) send(f outFrame) bool {
+	cw.mu.Lock()
+	if cw.err != nil {
+		cw.mu.Unlock()
+		if f.release != nil {
+			f.release()
 		}
+		return false
+	}
+	cw.queue = append(cw.queue, f)
+	cw.mu.Unlock()
+	for cw.writing.TryLock() {
+		cw.mu.Lock()
+		q, err := cw.queue, cw.err
+		cw.queue = cw.spare[:0]
+		cw.mu.Unlock()
 		if err == nil {
-			le.PutUint32(h[0:], uint32(len(f.msg)))
-			le.PutUint32(h[4:], f.replyMax)
-			if _, err = bw.Write(h[:]); err == nil {
-				_, err = bw.Write(f.msg)
-			}
-			if err == nil && len(fw.ch) == 0 {
-				err = bw.Flush()
-			}
-			if err != nil {
-				fw.err.Store(&err)
-				failed(err)
-			}
+			err = cw.write(q)
 		}
-		if f.release != nil {
-			f.release()
+		for i := range q {
+			if q[i].release != nil {
+				q[i].release()
+			}
+			q[i] = outFrame{}
+		}
+		cw.mu.Lock()
+		cw.spare = q[:0]
+		first := err != nil && cw.err == nil
+		if first {
+			cw.err = err
+		}
+		more := len(cw.queue) > 0
+		cw.mu.Unlock()
+		cw.writing.Unlock()
+		if first && !errors.Is(err, errStopped) {
+			cw.failed(err)
+		}
+		if !more {
+			break
 		}
 	}
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	return cw.err == nil
 }
 
-// send queues a frame, and reports false if the writer has failed or
-// stopped; release is called either way.
-func (fw *frameWriter) send(f outFrame) bool {
-	if fw.err.Load() != nil {
-		if f.release != nil {
-			f.release()
-		}
-		return false
+func (cw *combiningWriter) write(q []outFrame) error {
+	n := 0
+	for _, f := range q {
+		n += frameHeaderLen + len(f.msg)
 	}
-	select {
-	case fw.ch <- f:
-		return true
-	case <-fw.stop:
-		if f.release != nil {
-			f.release()
-		}
-		return false
+	if cap(cw.buf) < n {
+		cw.buf = make([]byte, 0, max(n, 64<<10))
 	}
+	b := cw.buf[:0]
+	for _, f := range q {
+		b = le.AppendUint32(b, uint32(len(f.msg)))
+		b = le.AppendUint32(b, f.replyMax)
+		b = append(b, f.msg...)
+	}
+	_, err := cw.w.Write(b)
+	if Tracing {
+		for _, f := range q {
+			if f.replyMax != 0 && len(f.msg) >= inHeaderLen {
+				Mark(TraceSent, le.Uint64(f.msg[8:]))
+			}
+		}
+	}
+	if cap(cw.buf) > 4*streamBuffer {
+		cw.buf = nil // a burst of large frames: let it go
+	}
+	return err
 }
 
-func (fw *frameWriter) close() {
+// stop fails every later send; frames queued are dropped.
+func (cw *combiningWriter) stop() {
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	if cw.err == nil {
+		cw.err = errStopped
+	}
 	select {
-	case <-fw.stop:
+	case <-cw.stopped:
 	default:
-		close(fw.stop)
+		close(cw.stopped)
 	}
+}
+
+// inline reports whether ServeStream serves the request msg as it reads
+// it, on the goroutine reading, rather than on a goroutine of its own:
+// requests that change nothing, so cannot wait for other sessions, and do
+// not wait for anything else but the volume's disk.
+func inline(op uint32, msg []byte) bool {
+	switch op {
+	case opLookup, opGetattr, opForget, opBatchForget, opReadlink, opStatfs,
+		opFlush, opRelease, opReleasedir, opOpendir, opReaddir, opReaddirplus,
+		opGetxattr, opListxattr, opLseek:
+		return true
+	case opOpen:
+		// An open that truncates changes the file.
+		return len(msg) >= inHeaderLen+4 && le.Uint32(msg[inHeaderLen:])&linuxOTrunc == 0
+	case opRead:
+		return true
+	}
+	return false
 }
 
 // ServeStream serves the FUSE requests framed on conn with s until conn
-// fails or ends. Requests are served at once, each on a goroutine of its
-// own, so a lock request that waits holds up no other. Once conn ends,
-// ServeStream calls abort, which must end any request still waiting, such
-// as a SETLKW, then waits for the requests being served, and returns nil
-// for a clean end of the stream.
+// fails or ends. Requests that change nothing are served as they are read;
+// the rest at once, each on a goroutine of its own, so a lock request that
+// waits holds up no other. Once conn ends, ServeStream calls abort, which
+// must end any request still waiting, such as a SETLKW, then waits for the
+// requests being served, and returns nil for a clean end of the stream.
+//
+// conn's Close, if it has one, must wake a Read waiting on it: ServeStream
+// closes conn when a reply cannot be written.
 func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 	br := bufio.NewReaderSize(conn, streamBuffer)
-	fw := newFrameWriter(conn, func(error) {
+	cw := newCombiningWriter(conn, func(error) {
 		// Replies can no longer be sent: end the stream, which ends the
 		// reading too.
 		if c, ok := conn.(io.Closer); ok {
 			c.Close()
 		}
 	})
-	defer fw.close()
+	defer cw.stop()
 	if s.Notes != nil {
 		go func() {
 			for {
 				select {
-				case <-fw.stop:
+				case <-cw.stopped:
 					return
 				case note, ok := <-s.Notes:
 					if !ok {
 						return
 					}
-					if !fw.send(outFrame{msg: noteMessage(note)}) {
+					if !cw.send(outFrame{msg: noteMessage(note)}) {
 						return
 					}
 				}
@@ -187,10 +254,22 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 	}
 	sem := make(chan struct{}, maxServing)
 	var wg sync.WaitGroup
-	pool := sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}
+	replies := sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}
+	small := sync.Pool{New: func() any { b := make([]byte, pageSize); return &b }}
+	large := sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}
+	serve := func(msg []byte, replyMax uint32) {
+		bp := replies.Get().(*[]byte)
+		reply := (*bp)[:min(int(replyMax), MaxFrame)]
+		n := s.Serve(msg, [][]byte{reply})
+		if n == 0 || replyless(Opcode(msg)) {
+			replies.Put(bp)
+			return
+		}
+		cw.send(outFrame{msg: reply[:n], release: func() { replies.Put(bp) }})
+	}
+	var buf []byte // the frame read; served inline, or copied
 	var err error
 	for {
-		var buf []byte
 		var msg []byte
 		var replyMax uint32
 		msg, replyMax, err = readFrame(br, &buf)
@@ -198,6 +277,31 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 			break
 		}
 		op := Opcode(msg)
+		if inline(op, msg) {
+			if s.TimeServing {
+				t0 := time.Now()
+				bp := replies.Get().(*[]byte)
+				reply := (*bp)[:min(int(replyMax), MaxFrame)]
+				n := s.Serve(msg, [][]byte{reply})
+				t1 := time.Now()
+				if n != 0 && !replyless(op) {
+					cw.send(outFrame{msg: reply[:n], release: func() { replies.Put(bp) }})
+				} else {
+					replies.Put(bp)
+				}
+				s.timing.add(t1.Sub(t0), time.Since(t1))
+				continue
+			}
+			serve(msg, replyMax)
+			continue
+		}
+		pool := &small
+		if len(msg) > pageSize {
+			pool = &large
+		}
+		bp := pool.Get().(*[]byte)
+		own := (*bp)[:len(msg)]
+		copy(own, msg)
 		if op != OpSetlkw {
 			sem <- struct{}{}
 		}
@@ -207,14 +311,8 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 			if op != OpSetlkw {
 				defer func() { <-sem }()
 			}
-			bp := pool.Get().(*[]byte)
-			reply := (*bp)[:min(int(replyMax), MaxFrame)]
-			n := s.Serve(msg, [][]byte{reply})
-			if n == 0 || replyless(op) {
-				pool.Put(bp)
-				return
-			}
-			fw.send(outFrame{msg: reply[:n], release: func() { pool.Put(bp) }})
+			serve(own, replyMax)
+			pool.Put(bp)
 		}()
 	}
 	if abort != nil {
@@ -241,7 +339,7 @@ type Forwarder struct {
 	Logf func(format string, a ...any)
 
 	conn   io.ReadWriteCloser
-	fw     *frameWriter
+	cw     *combiningWriter
 	notify atomic.Pointer[func([]byte)]
 
 	mu      sync.Mutex
@@ -261,7 +359,7 @@ type forwarded struct {
 // NewForwarder forwards requests over conn, which it owns from then on.
 func NewForwarder(conn io.ReadWriteCloser) *Forwarder {
 	f := &Forwarder{conn: conn, pending: make(map[uint64]forwarded)}
-	f.fw = newFrameWriter(conn, func(err error) { f.fail(err) })
+	f.cw = newCombiningWriter(conn, func(err error) { f.fail(err) })
 	go f.read()
 	return f
 }
@@ -281,8 +379,9 @@ func (f *Forwarder) ServeAsync(req []byte, reply [][]byte, done func(uint32)) {
 	f.Requests.Add(1)
 	op := Opcode(req)
 	unique := le.Uint64(req[8:])
+	Mark(TraceTaken, unique)
 	if replyless(op) {
-		f.fw.send(outFrame{msg: req})
+		f.cw.send(outFrame{msg: req})
 		done(0)
 		return
 	}
@@ -295,7 +394,7 @@ func (f *Forwarder) ServeAsync(req []byte, reply [][]byte, done func(uint32)) {
 	}
 	f.pending[unique] = forwarded{reply, done}
 	f.mu.Unlock()
-	if !f.fw.send(outFrame{msg: req, replyMax: uint32(min(capacity(reply), MaxFrame))}) {
+	if !f.cw.send(outFrame{msg: req, replyMax: uint32(min(capacity(reply), MaxFrame))}) {
 		f.fail(errors.New("fuse: forwarding stopped"))
 	}
 }
@@ -333,6 +432,7 @@ func (f *Forwarder) read() {
 			}
 			continue
 		}
+		Mark(TraceReplyRead, unique)
 		f.mu.Lock()
 		p, ok := f.pending[unique]
 		delete(f.pending, unique)
@@ -346,6 +446,7 @@ func (f *Forwarder) read() {
 			continue
 		}
 		p.done(scatter(p.reply, msg))
+		Mark(TraceCompleted, unique)
 	}
 }
 
@@ -363,7 +464,8 @@ func (f *Forwarder) fail(err error) {
 	if f.Logf != nil && !errors.Is(err, errAborted) {
 		f.Logf("fuse: forwarding ended, %d requests waiting: %v", len(pending), err)
 	}
-	f.fw.close()
+	TraceFlush()
+	f.cw.stop()
 	f.conn.Close()
 	for unique, p := range pending {
 		f.Failed.Add(1)
@@ -412,3 +514,6 @@ func errorReply(dst [][]byte, unique uint64, e Errno) uint32 {
 	le.PutUint64(h[8:], unique)
 	return scatter(dst, h[:])
 }
+
+// linuxOTrunc is Linux's O_TRUNC, as an OPEN's flags carry it.
+const linuxOTrunc = 0o1000

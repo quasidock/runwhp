@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/quasidock/runwhp/internal/fuse"
 )
 
 // Vsock is a virtio socket device (virtio spec 5.10): stream connections
@@ -25,6 +27,9 @@ import (
 type Vsock struct {
 	CID  uint64
 	Logf func(format string, a ...any)
+	// TraceTx marks fuse.TraceSrvTx as the guest sends bytes, for
+	// RUNWHP_FUSE_TRACE.
+	TraceTx bool
 
 	// Conns counts connections made; TxPackets and TxBytes count what the
 	// guest sent, RxPackets and RxBytes what it was sent; Resets counts
@@ -305,6 +310,9 @@ func (v *Vsock) receive(pkt []byte) {
 			v.logf("vsock: port %d sent past its credit; resetting", c.peer)
 			v.reset(c, syscall.ECONNRESET)
 			return
+		}
+		if len(payload) > 0 && v.TraceTx {
+			fuse.Mark(fuse.TraceSrvTx, 0)
 		}
 		if len(payload) > 0 {
 			c.rx = append(c.rx, payload)
