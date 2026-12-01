@@ -5,6 +5,7 @@ package volfs
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -548,6 +549,7 @@ func (s *Session) mutated(ch change) {
 			waits = append(waits, waiting{h, done, r.until})
 		}
 	}
+	start := time.Now()
 	for _, w := range waits {
 		t := time.NewTimer(time.Until(w.until))
 		select {
@@ -560,6 +562,36 @@ func (s *Session) mutated(ch change) {
 		}
 		t.Stop()
 	}
+	if len(waits) > 0 {
+		s.v.recallWaits.add(time.Since(start))
+	}
+}
+
+// waits keeps the last samples of how long changes waited for their
+// recalls.
+type waits struct {
+	mu sync.Mutex
+	d  [4096]time.Duration
+	n  int
+}
+
+func (w *waits) add(d time.Duration) {
+	w.mu.Lock()
+	w.d[w.n%len(w.d)] = d
+	w.n++
+	w.mu.Unlock()
+}
+
+func (w *waits) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := min(w.n, len(w.d))
+	if n == 0 {
+		return ""
+	}
+	s := append([]time.Duration(nil), w.d[:n]...)
+	slices.Sort(s)
+	return fmt.Sprintf(", changes waited p50 %v p99 %v", s[n/2], s[n*99/100])
 }
 
 // sendBreaks sends the session's guest breaks, and returns a channel
@@ -643,7 +675,7 @@ func (s *Session) pathOfNode(n *node) string {
 
 // LeaseStats says what the volume's leases have done.
 func (v *Volume) LeaseStats() string {
-	return fmt.Sprintf("leases: %d recalls sent, %d done, %d outlasted", v.breaksSent.Load(), v.breaksDone.Load(), v.breaksExpired.Load())
+	return fmt.Sprintf("leases: %d recalls sent, %d done, %d outlasted%s", v.breaksSent.Load(), v.breaksDone.Load(), v.breaksExpired.Load(), v.recallWaits.String())
 }
 
 // sessionLeases is a session's part in leasing.
@@ -665,4 +697,5 @@ func (sl *sessionLeases) init() {
 type volumeLeases struct {
 	leases                                leases
 	breaksSent, breaksDone, breaksExpired atomic.Uint64
+	recallWaits                           waits
 }
