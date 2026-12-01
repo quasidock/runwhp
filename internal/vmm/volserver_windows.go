@@ -44,6 +44,9 @@ const (
 	// RUNWHP_VOLUME_MEMORY, in MiB, overrides it.
 	volumeMemory = 1 << 30
 	volumeCPUs   = 2
+	// volumeHeldWait is how long a server starting waits for whoever has
+	// the volume's disk to let go of it.
+	volumeHeldWait = 2 * time.Second
 	// volumeStart bounds how long a container waits for a server to start
 	// serving the volume, its kernel fetched first if need be.
 	volumeStart = 60 * time.Second
@@ -88,6 +91,35 @@ func connectVolume(ctx context.Context, root string, v *volume.Volume, cfg *cont
 		}
 		switch {
 		case rep.Held:
+			// A container has the disk to itself. Made as this one was,
+			// before the volume was shared, it may have opened the disk
+			// as the one that had it let go, to be booted again onto
+			// the server: boot it again too, as a container whose open
+			// of the disk fails would, or wait while it is being made.
+			h := findHolder(root, v.Name, cfg.ID)
+			switch decideHeld(h) {
+			case heldReprepare:
+				logf("volume %s: booting created container %s again, which has its disk, to share it", v.Name, h.Name)
+				actx, acancel := context.WithTimeout(ctx, volumeStart)
+				rep, err := container.Ask(actx, root, h.ID, container.Request{Op: container.OpReprepare})
+				acancel()
+				if err == nil {
+					err = container.ReplyError(rep)
+				}
+				if err == nil {
+					continue
+				}
+				logf("volume %s: booting container %s again: %v", v.Name, h.Name, err)
+			case heldWait:
+				select {
+				case <-ctx.Done():
+				case <-time.After(100 * time.Millisecond):
+				}
+				continue
+			}
+			if h.Found {
+				return nil, &volume.InUseError{Name: v.Name, Holder: h.Name, Hint: "it has the volume's disk to itself, and is running"}
+			}
 			return nil, &volume.InUseError{Name: v.Name, Hint: "a container that has its disk to itself is running"}
 		case rep.Busy:
 			// Another server is starting, or stopping: try again.
@@ -251,7 +283,18 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 	}
 	opts := &guestOpts{serve: guestspec.ServeVolume, noNIC: true}
 	ctx, cancel := context.WithTimeout(context.Background(), volumeStart)
-	g, err := bootGuest(ctx, s.Root, cfg, ReadyLayer(nil, false), false, opts, BootIO{Diag: s.Log}, "the guest serving volume "+v.Name)
+	var g *Guest
+	// A container letting go of the disk, as one that had it alone does
+	// as it is booted again onto this server, may hold it a moment more:
+	// wait that out, a while, before saying it is held.
+	heldUntil := time.Now().Add(volumeHeldWait)
+	for {
+		g, err = bootGuest(ctx, s.Root, cfg, ReadyLayer(nil, false), false, opts, BootIO{Diag: s.Log}, "the guest serving volume "+v.Name)
+		if !errors.Is(err, volume.ErrInUse) || time.Now().After(heldUntil) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	cancel()
 	if errors.Is(err, volume.ErrInUse) {
 		s.logf("%v", err)
