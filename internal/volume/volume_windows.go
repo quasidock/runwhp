@@ -59,6 +59,33 @@ func (e *InUseError) Error() string {
 
 func (e *InUseError) Unwrap() error { return ErrInUse }
 
+// AnonymousLabel marks a volume made without a name, as Docker's does: a
+// prune removes those no container uses, and others only if asked to.
+const AnonymousLabel = "com.docker.volume.anonymous"
+
+// Anonymous reports whether labels are an anonymous volume's.
+func Anonymous(labels map[string]string) bool {
+	_, ok := labels[AnonymousLabel]
+	return ok
+}
+
+// AnonymousLabels are labels, with the one that marks an anonymous volume.
+func AnonymousLabels(labels map[string]string) map[string]string {
+	out := map[string]string{AnonymousLabel: ""}
+	for k, v := range labels {
+		out[k] = v
+	}
+	return out
+}
+
+// NewName makes the name of an anonymous volume, as Docker's: 64
+// hexadecimal digits.
+func NewName() string {
+	var b [32]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
 // Volume is one named volume.
 type Volume struct {
 	Name      string    `json:"name"`

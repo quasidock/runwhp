@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -474,6 +475,28 @@ func (s *Store) Remove(c *Container) error {
 		s.release(c.Name, c.ID)
 	}
 	return os.RemoveAll(trash)
+}
+
+// RemoveVolumes removes the anonymous volumes of c, a container that has
+// been removed, or never was recorded, that no other container mounts, and
+// returns their names.
+func (s *Store) RemoveVolumes(c *Config) []string {
+	var removed []string
+	volumes := volume.Open(s.root)
+	for _, v := range c.Volumes {
+		if !v.Anonymous || v.Root != "" {
+			continue
+		}
+		others, err := s.Referencing(v.Name)
+		if err != nil || slices.ContainsFunc(others, func(o *Container) bool { return o.ID != c.ID }) {
+			continue
+		}
+		// One that cannot be removed is left to a prune.
+		if err := volumes.Remove(v.Name); err == nil {
+			removed = append(removed, v.Name)
+		}
+	}
+	return removed
 }
 
 // Rename gives a container a new name, which may differ from its old one

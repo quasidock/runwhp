@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -421,14 +423,32 @@ type volumeUse struct {
 	size   string            // if it has to be created; empty means the default
 	labels map[string]string // if it has to be created
 	shared bool              // make it shared, if it is not
+	// anonymous says the mount names no volume: this one was made up for
+	// it, or is the one the container it replaces had there.
+	anonymous bool
+	// image says the image asks for it, rather than the user.
+	image bool
 }
 
-// mountPlan is what -v, --mount and --tmpfs ask for: the host directories to
-// share, the volumes to attach, and the mounts init makes.
+// mountPlan is what -v, --mount and --tmpfs, and the image, ask for: the host
+// directories to share, the volumes to attach, and the mounts init makes.
 type mountPlan struct {
 	shares  []container.Share
 	volumes []volumeUse
 	mounts  []guestspec.Mount
+
+	// apiPipe is the Engine API's, which Docker's socket reaches.
+	apiPipe string
+	// throwaway makes anonymous volumes directories in the writable layer,
+	// for a container run with --rm: they go with it, even when its runwhp
+	// is killed, and cost nothing.
+	throwaway bool
+	// carried are the anonymous volumes to mount rather than make new ones,
+	// by the target they were mounted at in the container being replaced.
+	carried map[string]string
+
+	seen  map[string]bool
+	disks map[string]int // volume name, lower case -> its disk
 }
 
 // parseMounts turns -v, --mount and --tmpfs into a mountPlan, with parents
@@ -475,17 +495,79 @@ func parseMountFlags(volumes, mounts, tmpfs []string) ([]mountSpec, error) {
 }
 
 // planMounts turns mounts into a mountPlan, with parents mounted before
-// what is mounted inside them, making missing bind sources it may make.
-// Docker's socket reaches apiPipe, the Engine API's.
+// what is mounted inside them. Docker's socket reaches apiPipe, the Engine
+// API's.
 func planMounts(specs []mountSpec, apiPipe string) (mountPlan, error) {
-	var plan mountPlan
-	seen := map[string]bool{}
-	disks := map[string]int{} // volume name, lower case -> its disk
-	for _, m := range specs {
-		if seen[m.target] {
-			return plan, fmt.Errorf("%s is mounted more than once", m.target)
+	plan := mountPlan{apiPipe: apiPipe}
+	if err := plan.add(specs...); err != nil {
+		return plan, err
+	}
+	plan.sort()
+	return plan, nil
+}
+
+// addImageVolumes adds the volumes the image's VOLUMEs, in targets, ask for,
+// where nothing is mounted already: anonymous ones, below a mount of the
+// user's too, as Docker does.
+func (plan *mountPlan) addImageVolumes(targets map[string]struct{}, warn io.Writer) error {
+	for _, t := range slices.Sorted(maps.Keys(targets)) {
+		target, err := containerPath(t)
+		if err != nil {
+			if warn != nil {
+				fmt.Fprintf(warn, "runwhp: warning: the image's VOLUME %s is left out: %v\n", t, err)
+			}
+			continue
 		}
-		seen[m.target] = true
+		if plan.seen[target] {
+			continue
+		}
+		n := len(plan.volumes)
+		if err := plan.add(mountSpec{kind: guestspec.MountVolume, target: target}); err != nil {
+			return err
+		}
+		for i := range plan.volumes[n:] {
+			plan.volumes[n+i].image = true
+		}
+	}
+	return nil
+}
+
+// dropImageVolume makes the last volume the image asked for a directory in
+// the writable layer, as a guest has only so many devices, and returns its
+// target, or "" if there is none to take.
+func (plan *mountPlan) dropImageVolume() string {
+	last := len(plan.volumes) - 1
+	if last < 0 || !plan.volumes[last].image {
+		return ""
+	}
+	plan.volumes = plan.volumes[:last]
+	for i, m := range plan.mounts {
+		if m.Kind == guestspec.MountVolume && m.Volume == last {
+			m.Kind, m.Volume, m.Name = guestspec.MountAnon, 0, ""
+			plan.mounts[i] = m
+			return m.Target
+		}
+	}
+	return ""
+}
+
+// sort puts parents before what is mounted inside them.
+func (plan *mountPlan) sort() {
+	sort.SliceStable(plan.mounts, func(i, j int) bool {
+		return strings.Count(plan.mounts[i].Target, "/") < strings.Count(plan.mounts[j].Target, "/")
+	})
+}
+
+// add adds mounts to the plan, making missing bind sources it may make.
+func (plan *mountPlan) add(specs ...mountSpec) error {
+	if plan.seen == nil {
+		plan.seen, plan.disks = map[string]bool{}, map[string]int{}
+	}
+	for _, m := range specs {
+		if plan.seen[m.target] {
+			return fmt.Errorf("%s is mounted more than once", m.target)
+		}
+		plan.seen[m.target] = true
 		gm := guestspec.Mount{Kind: m.kind, Target: m.target, ReadOnly: m.readOnly, NoCopy: m.noCopy, Options: m.options}
 		switch {
 		case m.kind == guestspec.MountSocket:
@@ -493,7 +575,7 @@ func planMounts(specs []mountSpec, apiPipe string) (mountPlan, error) {
 			// nothing but what inspect says.
 			gm.File, gm.Pipe, gm.Source = true, m.pipe, m.source
 			if gm.Pipe == "" {
-				gm.Pipe = apiPipe
+				gm.Pipe = plan.apiPipe
 			}
 		case m.kind == guestspec.MountBind:
 			st, err := os.Stat(m.source)
@@ -503,10 +585,10 @@ func planMounts(specs []mountSpec, apiPipe string) (mountPlan, error) {
 				}
 			}
 			if os.IsNotExist(err) {
-				return plan, fmt.Errorf("bind source path does not exist: %s", m.source)
+				return fmt.Errorf("bind source path does not exist: %s", m.source)
 			}
 			if err != nil {
-				return plan, fmt.Errorf("bind source %s: %w", m.source, err)
+				return fmt.Errorf("bind source %s: %w", m.source, err)
 			}
 			// A read-only mount writes nothing for the guest to cache.
 			delegated := m.delegated && !m.readOnly
@@ -520,14 +602,21 @@ func planMounts(specs []mountSpec, apiPipe string) (mountPlan, error) {
 			}
 			plan.shares = append(plan.shares, container.Share{Path: m.source, File: gm.File, ReadOnly: m.readOnly, Target: m.target,
 				Create: m.create, Delegated: delegated})
-		case m.kind == guestspec.MountVolume && m.source == "":
+		case m.kind == guestspec.MountVolume && m.source == "" && plan.throwaway:
 			gm.Kind = guestspec.MountAnon
+		case m.kind == guestspec.MountVolume && m.source == "":
+			name := plan.carried[m.target]
+			if name == "" {
+				name = volume.NewName()
+			}
+			gm.Volume, gm.Name = len(plan.volumes), name
+			plan.volumes = append(plan.volumes, volumeUse{name: name, size: m.size, labels: volume.AnonymousLabels(m.labels), shared: m.shared, anonymous: true})
 		case m.kind == guestspec.MountVolume:
 			key := strings.ToLower(m.source)
-			i, ok := disks[key]
+			i, ok := plan.disks[key]
 			if !ok {
 				i = len(plan.volumes)
-				disks[key] = i
+				plan.disks[key] = i
 				plan.volumes = append(plan.volumes, volumeUse{name: m.source})
 			}
 			if plan.volumes[i].size == "" {
@@ -541,8 +630,5 @@ func planMounts(specs []mountSpec, apiPipe string) (mountPlan, error) {
 		}
 		plan.mounts = append(plan.mounts, gm)
 	}
-	sort.SliceStable(plan.mounts, func(i, j int) bool {
-		return strings.Count(plan.mounts[i].Target, "/") < strings.Count(plan.mounts[j].Target, "/")
-	})
-	return plan, nil
+	return nil
 }

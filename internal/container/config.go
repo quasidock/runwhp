@@ -274,4 +274,8 @@ type Volume struct {
 	// BuildKit builder's, whose overlayfs cannot have its upper layer on
 	// FUSE.
 	Exclusive bool `json:"exclusive,omitempty"`
+	// Anonymous says the container mounts it without having named it: it
+	// was made for the container, or carried over from the one it replaces,
+	// and goes with it when its volumes are to.
+	Anonymous bool `json:"anonymous,omitempty"`
 }

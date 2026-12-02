@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/quasidock/runwhp/internal/volume"
 )
 
 func testRoot(t *testing.T) string {
@@ -400,6 +403,32 @@ func TestListSweeps(t *testing.T) {
 		}
 	}
 	_ = fresh
+}
+
+// TestRemoveVolumes checks what goes with a container: the volumes it mounts
+// without having named them, and no other container does.
+func TestRemoveVolumes(t *testing.T) {
+	s := Open(testRoot(t))
+	cfg, other := newConfig(""), newConfig("")
+	cfg.Volumes = []Volume{{Name: "named"}, {Name: "gone", Anonymous: true}, {Name: "kept", Anonymous: true}, {Name: "missing", Anonymous: true}}
+	other.Volumes = []Volume{{Name: "KEPT"}}
+	vs := volume.Open(s.Root())
+	for _, v := range cfg.Volumes[:3] {
+		if _, err := vs.Create(v.Name, 64<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]*Config{"one": cfg, "two": other} {
+		if _, err := s.Create(c, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := s.RemoveVolumes(cfg); !slices.Equal(got, []string{"gone"}) {
+		t.Errorf("removed %q", got)
+	}
+	if left, _ := vs.List(); len(left) != 2 {
+		t.Errorf("left: %+v", left)
+	}
 }
 
 func TestReferencing(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/vm"
 	"github.com/quasidock/runwhp/internal/vmm"
+	"github.com/quasidock/runwhp/internal/volume"
 )
 
 const (
@@ -186,8 +188,11 @@ func TestParseMounts(t *testing.T) {
 	if len(plan.shares) != 3 || !plan.shares[2].File || plan.shares[0].File || !plan.shares[1].ReadOnly || plan.shares[0].Target != "/a/b/c" {
 		t.Errorf("shares %+v", plan.shares)
 	}
-	// One disk per volume, however many targets and whatever case.
-	if !reflect.DeepEqual(plan.volumes, []volumeUse{{name: "cache"}, {name: "db", size: "2g"}}) {
+	// One disk per volume, however many targets and whatever case, and one
+	// for a mount without a source.
+	anon := plan.volumes[1].name
+	if len(anon) != 64 || !reflect.DeepEqual(plan.volumes, []volumeUse{{name: "cache"},
+		{name: anon, labels: map[string]string{volume.AnonymousLabel: ""}, anonymous: true}, {name: "db", size: "2g"}}) {
 		t.Errorf("volumes %+v", plan.volumes)
 	}
 	if st, err := os.Stat(missing); err != nil || !st.IsDir() {
@@ -209,7 +214,7 @@ func TestParseMounts(t *testing.T) {
 			}
 		}
 	}
-	if got := strings.Join(order, " "); got != ":/a tmpfs:/run volume:/root/.cache volume:/x/again :/etc/app.toml volume:/var/db :/a/b/c anon:/a/b/c/node_modules" {
+	if got := strings.Join(order, " "); got != ":/a tmpfs:/run volume:/root/.cache volume:/x/again :/etc/app.toml volume:/var/db :/a/b/c volume:/a/b/c/node_modules" {
 		t.Errorf("mount order %s", got)
 	}
 
@@ -223,6 +228,69 @@ func TestParseMounts(t *testing.T) {
 	}
 	if _, err := parseMounts(nil, nil, []string{"/t", "/t"}, ""); err == nil || !strings.Contains(err.Error(), "more than once") {
 		t.Errorf("a tmpfs mounted twice: %v", err)
+	}
+}
+
+// TestImageVolumes checks where an image's VOLUMEs go: not over what the
+// user mounted there, but below it; in the writable layer with --rm; to the
+// volumes carried over; and back to the writable layer when a guest can have
+// no more devices.
+func TestImageVolumes(t *testing.T) {
+	image := map[string]struct{}{"/var/lib/data": {}, "/cache/": {}, "/proc/x": {}, "/own": {}}
+	describe := func(plan mountPlan) string {
+		var out []string
+		for _, m := range plan.mounts {
+			s := m.Kind + ":" + m.Target
+			if m.Kind == guestspec.MountVolume {
+				if v := plan.volumes[m.Volume]; v.name != m.Name {
+					t.Errorf("mount %+v does not match its volume %+v", m, v)
+				} else if !v.anonymous {
+					s += "=" + v.name
+				} else if !volume.Anonymous(v.labels) {
+					t.Errorf("volume %+v is not labelled anonymous", v)
+				}
+			}
+			out = append(out, s)
+		}
+		return strings.Join(out, " ")
+	}
+	user := []mountSpec{{kind: guestspec.MountVolume, source: "lib", target: "/var/lib"}, {kind: guestspec.MountTmpfs, target: "/own"}}
+	var warned strings.Builder
+	plan := mountPlan{}
+	if err := plan.add(user...); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.addImageVolumes(image, &warned); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warned.String(), "VOLUME /proc/x is left out") {
+		t.Errorf("warned %q", warned.String())
+	}
+	dropped := plan
+	dropped.mounts, dropped.volumes = slices.Clone(plan.mounts), slices.Clone(plan.volumes)
+	plan.sort()
+	if got := describe(plan); got != "tmpfs:/own volume:/cache volume:/var/lib=lib volume:/var/lib/data" {
+		t.Errorf("planned %s", got)
+	}
+
+	if a, b, c := dropped.dropImageVolume(), dropped.dropImageVolume(), dropped.dropImageVolume(); a != "/var/lib/data" || b != "/cache" || c != "" {
+		t.Errorf("dropped %q, %q, %q", a, b, c)
+	}
+	if got := describe(dropped); got != "volume:/var/lib=lib tmpfs:/own anon:/cache anon:/var/lib/data" || len(dropped.volumes) != 1 {
+		t.Errorf("with the image's volumes dropped: %s, %+v", got, dropped.volumes)
+	}
+
+	rm := mountPlan{throwaway: true}
+	rm.add(mountSpec{kind: guestspec.MountVolume, target: "/x"})
+	rm.addImageVolumes(image, nil)
+	if got := describe(rm); got != "anon:/x anon:/cache anon:/own anon:/var/lib/data" || len(rm.volumes) != 0 {
+		t.Errorf("with --rm: %s", got)
+	}
+
+	carried := mountPlan{carried: map[string]string{"/cache": strings.Repeat("ab", 32), "/gone": "x"}}
+	carried.addImageVolumes(image, nil)
+	if v := carried.volumes[0]; v.name != strings.Repeat("ab", 32) || !v.anonymous || carried.volumes[1].name == v.name || len(carried.volumes) != 3 {
+		t.Errorf("carried over: %+v", carried.volumes)
 	}
 }
 

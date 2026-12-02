@@ -501,7 +501,9 @@ func (s *Supervisor) finish() {
 			s.persist()
 			s.lock.Close()
 		}
+		return
 	}
+	s.store.RemoveVolumes(s.rec.Config)
 }
 
 // reply describes the container as it is now.

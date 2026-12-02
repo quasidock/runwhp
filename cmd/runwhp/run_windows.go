@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -208,7 +210,7 @@ Flags:
   -v, --volume HOSTPATH:PATH[:ro]  bind a host directory or file into the container (repeatable);
                          HOSTPATH is absolute or starts with a dot, and is created if missing
   -v, --volume NAME:PATH[:ro]  mount a named volume, created if missing; PATH alone makes an
-                         anonymous volume, removed with the container
+                         anonymous volume, removed with --rm, delete -v or volume prune
       --mount type=bind|volume|tmpfs,source=...,target=PATH[,readonly]  the same, Docker's long form
       --tmpfs PATH[:OPTIONS]  mount a tmpfs, by default noexec,nosuid,nodev (repeatable)
       --storage-opt size=SIZE  how large the container's writable layer may grow (default 64g)
@@ -312,6 +314,9 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	}
 	store := container.Open(root)
 	rec, err := store.CreateWith(cfg, name, container.State{Pid: os.Getpid(), Output: container.OutputTerminal})
+	if err != nil {
+		dropNewVolumes(store, cfg, spec)
+	}
 	release()
 	if err != nil {
 		return fail, err
@@ -324,6 +329,7 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	if err != nil {
 		layer.Close()
 		store.Remove(rec)
+		dropNewVolumes(store, cfg, spec)
 		return fail, err
 	}
 	logf("%4d ms  container %s recorded: %d layers", time.Since(start).Milliseconds(), rec.Short(), max(len(cfg.Layers), len(cfg.LayerFiles)))
@@ -393,6 +399,9 @@ type runSpec struct {
 	// shares them: the BuildKit builder's overlayfs cannot have its upper
 	// layer on a shared volume's FUSE.
 	exclusiveVolumes bool
+	// carriedVolumes are the anonymous volumes, by target, of the container
+	// this one replaces, which it mounts where it would make new ones.
+	carriedVolumes map[string]string
 
 	// Development flags: the kernel, init and kernel modules to use, and
 	// ext4 layers instead of an image.
@@ -474,7 +483,7 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 // progress to out, makes missing volumes and bind sources, fetches
 // runwhp's kernel if it is missing, and resolves everything that depends on
 // this process, such as its working directory and environment.
-func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Policy, out io.Writer, logf func(string, ...any)) (*container.Config, error) {
+func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Policy, out io.Writer, logf func(string, ...any)) (_ *container.Config, err error) {
 	network, err := planNetwork(root, s.network)
 	if err != nil {
 		return nil, err
@@ -483,8 +492,8 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	if pipe == "" {
 		pipe = apiPipe(root)
 	}
-	plan, err := planMounts(s.mounts, pipe)
-	if err != nil {
+	plan := mountPlan{apiPipe: pipe, throwaway: s.rm, carried: s.carriedVolumes}
+	if err := plan.add(s.mounts...); err != nil {
 		return nil, err
 	}
 	if s.apiPipe == "" {
@@ -495,7 +504,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		Stdin: s.interactive, TTY: s.tty,
 		Hosts: network.hosts, Network: network.enabled, NetworkMode: network.mode, Networks: network.networks, Publish: network.publish, HostGateway: network.hostGateway,
 		DNS: network.dns.servers, DNSSearch: network.dns.search, DNSOptions: network.dns.options,
-		Shares: plan.shares, Mounts: plan.mounts,
+		Shares: plan.shares,
 		Memory: s.memory, CPUs: s.cpus, StorageSize: s.storageSize, Debug: s.debug,
 		LogDriver: s.logs.driver, LogMaxSize: s.logs.maxSize, LogMaxFiles: s.logs.maxFiles,
 		Restart: s.restart, AutoRemove: s.rm,
@@ -542,6 +551,9 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		cfg.Labels = withLabels(cf.Config.Labels, s.labels)
 		cfg.Healthcheck = resolveHealth(imageHealth(img.Config), s.health)
 		imageExposed = cf.Config.ExposedPorts
+		if err := plan.addImageVolumes(cf.Config.Volumes, out); err != nil {
+			return nil, err
+		}
 	}
 	cfg.Expose = exposedPorts(imageExposed, s.network.expose, cfg.Publish)
 	if s.network.publishAll && cfg.Network {
@@ -563,12 +575,29 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
 	cfg.Entrypoint, cfg.Cmd = process.Entrypoint, process.Cmd
 
-	if err := vmm.CheckDevices(cfg, len(plan.volumes)); err != nil {
-		return nil, err
+	for {
+		err := vmm.CheckDevices(cfg, len(plan.volumes))
+		if err == nil {
+			break
+		}
+		target := plan.dropImageVolume()
+		if target == "" {
+			return nil, err
+		}
+		if out != nil {
+			fmt.Fprintf(out, "runwhp: warning: the image's VOLUME %s goes in the container's writable layer: a guest takes no more devices\n", target)
+		}
 	}
+	plan.sort()
+	cfg.Mounts = plan.mounts
 
-	// Named volumes are made now, as docker create makes them.
+	// Volumes are made now, as docker create makes them.
 	volumes := volume.Open(root)
+	defer func() {
+		if err != nil {
+			dropNewVolumes(container.Open(root), cfg, s)
+		}
+	}()
 	for _, u := range plan.volumes {
 		size := int64(defaultDiskSize)
 		if u.size != "" {
@@ -583,7 +612,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		if created {
 			logf("created volume %s", v.Name)
 		}
-		cfg.Volumes = append(cfg.Volumes, container.Volume{Name: v.Name, Size: size, Exclusive: s.exclusiveVolumes})
+		cfg.Volumes = append(cfg.Volumes, container.Volume{Name: v.Name, Size: size, Exclusive: s.exclusiveVolumes, Anonymous: u.anonymous})
 	}
 
 	// The kernel is fetched now, if it has to be, so that booting later
@@ -610,6 +639,19 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		cfg.Hostname = cfg.ID[:12] // as Docker names it
 	}
 	return cfg, nil
+}
+
+// dropNewVolumes removes the anonymous volumes made for cfg, a container
+// that was not made after all, but not those it was to take over from s's.
+func dropNewVolumes(store *container.Store, cfg *container.Config, s *runSpec) {
+	made := *cfg
+	made.Volumes = nil
+	for _, v := range cfg.Volumes {
+		if !slices.Contains(slices.Collect(maps.Values(s.carriedVolumes)), v.Name) {
+			made.Volumes = append(made.Volumes, v)
+		}
+	}
+	store.RemoveVolumes(&made)
 }
 
 func appendAbs(list []string, p string) ([]string, error) {

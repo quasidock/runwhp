@@ -145,6 +145,9 @@ func createContainer(ctx context.Context, root string, spec *runSpec, co createO
 	cfg.StdinOnce = co.stdinOnce && cfg.Stdin
 	store := container.Open(root)
 	rec, err := store.Create(cfg, co.name)
+	if err != nil {
+		dropNewVolumes(store, cfg, spec)
+	}
 	release()
 	if err != nil {
 		return nil, fail, err
@@ -153,6 +156,7 @@ func createContainer(ctx context.Context, root string, spec *runSpec, co createO
 	if err != nil {
 		if ctx.Err() != nil {
 			store.Remove(rec)
+			dropNewVolumes(store, cfg, spec)
 			return nil, 130, errors.New("interrupted")
 		}
 		return nil, fail, err

@@ -300,14 +300,37 @@ func commitOf(is *image.Store, c *container.Container, changes []string, author,
 		}
 		k.ExposedPorts[p] = struct{}{}
 	}
-	for _, m := range cfg.Mounts {
-		if m.Kind == guestspec.MountAnon {
-			if k.Volumes == nil {
-				k.Volumes = map[string]struct{}{}
-			}
-			k.Volumes[m.Target] = struct{}{}
-		}
+	if anon := anonymousTargets(cfg); anon != nil {
+		maps.Copy(anon, k.Volumes) // the image's, where the container mounts something else
+		k.Volumes = anon
 	}
 	commit.CreatedBy = strings.Join(cmd, " ")
 	return commit, nil
+}
+
+// anonymousVolumes are the names of the anonymous volumes cfg's container
+// mounts, by target: not those of one that has them in its writable layer.
+func anonymousVolumes(cfg *container.Config) map[string]string {
+	out := map[string]string{}
+	for _, m := range cfg.Mounts {
+		if m.Kind == guestspec.MountVolume && m.Volume < len(cfg.Volumes) && cfg.Volumes[m.Volume].Anonymous {
+			out[m.Target] = m.Name
+		}
+	}
+	return out
+}
+
+// anonymousTargets are where cfg's container mounts anonymous volumes, or
+// nil if nowhere, as an image's configuration holds them.
+func anonymousTargets(cfg *container.Config) map[string]struct{} {
+	var out map[string]struct{}
+	for _, m := range cfg.Mounts {
+		if m.Kind == guestspec.MountAnon || m.Kind == guestspec.MountVolume && m.Volume < len(cfg.Volumes) && cfg.Volumes[m.Volume].Anonymous {
+			if out == nil {
+				out = map[string]struct{}{}
+			}
+			out[m.Target] = struct{}{}
+		}
+	}
+	return out
 }
