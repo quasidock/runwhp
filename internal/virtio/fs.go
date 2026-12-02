@@ -50,7 +50,7 @@ type InlineHandler interface {
 	Inline(req []byte) bool
 }
 
-// Fs is a virtio-fs device with one request queue. It serves requests on
+// Fs is a virtio-fs device. It serves requests on
 // goroutines of its own, so the vCPU never waits for the host's file system,
 // and requests complete in whatever order they finish.
 type Fs struct {
@@ -58,6 +58,9 @@ type Fs struct {
 	Handler FsHandler
 	// Workers caps the requests served at once. Zero means 16.
 	Workers int
+	// RequestQueues is how many request queues the driver may use, one for
+	// each of several vCPUs. Zero means one.
+	RequestQueues int
 	// AsyncWait is how long the vCPU that started an FsAsyncHandler's
 	// requests waits for them to complete before it goes back to its
 	// guest. Zero goes back at once.
@@ -87,14 +90,18 @@ type fsChain struct {
 }
 
 func (f *Fs) DeviceID() uint32 { return 26 }
-func (f *Fs) NumQueues() int   { return 2 }
+func (f *Fs) NumQueues() int   { return fsRequestQueue + max(f.RequestQueues, 1) }
 func (f *Fs) ParallelQueues()  {}
+
+// QueueVectors is Blk's, for the request queues.
+func (f *Fs) QueueVectors() bool { return f.RequestQueues > 1 }
+
 func (f *Fs) Features() uint64 { return FeatVersion1 }
 
 func (f *Fs) Config() []byte {
 	cfg := make([]byte, fsTagLen+4) // tag, num_request_queues
 	copy(cfg[:fsTagLen], f.Tag)
-	le.PutUint32(cfg[fsTagLen:], 1)
+	le.PutUint32(cfg[fsTagLen:], uint32(f.NumQueues()-fsRequestQueue))
 	return cfg
 }
 
@@ -106,10 +113,10 @@ func (f *Fs) init() {
 		if n <= 0 {
 			n = defaultFsWorkers
 		}
-		// Each of the two queues holds at most MaxQueueSize chains; the
-		// spare room covers chains from before a reset still waiting to be
-		// served. So the channel never fills and Notify never blocks the vCPU.
-		f.work = make(chan fsChain, 4*MaxQueueSize)
+		// A queue holds at most MaxQueueSize chains; the spare room covers
+		// chains from before a reset still waiting to be served. So the
+		// channel never fills and Notify never blocks the vCPU.
+		f.work = make(chan fsChain, 2*MaxQueueSize*f.NumQueues())
 		f.stop = make(chan struct{})
 		for range n {
 			go f.worker()

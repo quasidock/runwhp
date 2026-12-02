@@ -352,6 +352,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		storage.setScratch(lr.file, layerSize, keep)
 	}
 	devices = append(devices, storage.devices()...)
+	spreadQueues(devices, cmp.Or(opts.cpus, cfg.CPUs))
 	for _, d := range devices {
 		if b, ok := d.(*virtio.Blk); ok {
 			handles.blks = append(handles.blks, b)
@@ -419,6 +420,25 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		return st.Exit, errors.New(st.Error)
 	}
 	return st.Exit, nil
+}
+
+// maxQueues is the most queues a device gets: with more vCPUs, some share one.
+const maxQueues = 16
+
+// spreadQueues gives the file systems, and the disks a guest writes to, a
+// queue for each vCPU. A layer keeps one: it is mostly read once, through the
+// guest's page cache, and setting up more for every layer slows the boot.
+func spreadQueues(devices []virtio.Device, cpus int) {
+	for _, d := range devices {
+		switch d := d.(type) {
+		case *virtio.Blk:
+			if !d.ReadOnly {
+				d.Queues = min(cpus, maxQueues)
+			}
+		case *virtio.Fs:
+			d.RequestQueues = min(cpus, maxQueues)
+		}
+	}
 }
 
 // containerStorage is what a container's guest stores its files on, as

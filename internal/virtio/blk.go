@@ -12,6 +12,7 @@ const (
 	blkFeatSegMax      = 1 << 2
 	blkFeatRO          = 1 << 5
 	blkFeatFlush       = 1 << 9
+	blkFeatMQ          = 1 << 12
 	blkFeatDiscard     = 1 << 13
 	blkFeatWriteZeroes = 1 << 14
 
@@ -74,6 +75,9 @@ type Blk struct {
 	Serial  string // returned by VIRTIO_BLK_T_GET_ID; at most 20 bytes
 	// Workers caps the requests served at once. Zero means 16.
 	Workers int
+	// Queues is how many queues the driver may use, one for each of several
+	// vCPUs. Zero means one.
+	Queues int
 
 	Requests, BytesRead, BytesWritten, Flushes, Discards atomic.Uint64
 	// Inline counts requests served by the vCPU that asked.
@@ -113,9 +117,14 @@ type blkSeg struct {
 }
 
 func (d *Blk) DeviceID() uint32 { return 2 }
-func (d *Blk) NumQueues() int   { return 1 }
+func (d *Blk) NumQueues() int   { return max(d.Queues, 1) }
 func (d *Blk) ParallelQueues()  {}
-func (d *Blk) Reset()           { d.gen++ }
+
+// QueueVectors is true if the disk has several queues: each is for a vCPU of
+// its own, which its interrupts then come to.
+func (d *Blk) QueueVectors() bool { return d.Queues > 1 }
+
+func (d *Blk) Reset() { d.gen++ }
 
 func (d *Blk) discards() bool {
 	_, ok := d.File.(Zeroer)
@@ -124,6 +133,9 @@ func (d *Blk) discards() bool {
 
 func (d *Blk) Features() uint64 {
 	f := uint64(FeatVersion1 | blkFeatSegMax)
+	if d.NumQueues() > 1 {
+		f |= blkFeatMQ
+	}
 	if d.ReadOnly {
 		f |= blkFeatRO
 	}
@@ -140,6 +152,7 @@ func (d *Blk) Config() []byte {
 	cfg := make([]byte, 64)
 	le.PutUint64(cfg[0:], d.Sectors)
 	le.PutUint32(cfg[12:], MaxQueueSize-2) // seg_max
+	le.PutUint16(cfg[34:], uint16(d.NumQueues()))
 	if d.discards() {
 		le.PutUint32(cfg[36:], blkMaxZeroes)         // max_discard_sectors
 		le.PutUint32(cfg[40:], blkMaxSegs)           // max_discard_seg
@@ -157,10 +170,10 @@ func (d *Blk) init() {
 		if n <= 0 {
 			n = defaultBlkWorkers
 		}
-		// The queue holds at most MaxQueueSize chains; the spare room covers
+		// A queue holds at most MaxQueueSize chains; the spare room covers
 		// requests from before a reset still waiting to be served. So the
 		// channel never fills and Notify never blocks the vCPU.
-		d.work = make(chan blkReq, 4*MaxQueueSize)
+		d.work = make(chan blkReq, 4*MaxQueueSize*d.NumQueues())
 		d.stop = make(chan struct{})
 		for range n {
 			go d.worker()
