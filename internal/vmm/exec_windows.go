@@ -216,6 +216,9 @@ func (s *Supervisor) DialGuest(ctx context.Context, port uint32) (GuestConn, err
 		h = s.running()
 	case guestspec.RootPort:
 		// The container's files, from the moment its root is ready.
+		if _, rep := s.unpark(false); rep.Error != "" {
+			return nil, fmt.Errorf("its files cannot be reached now: %s", rep.Error)
+		}
 		h = s.withRoot()
 	case guestspec.BuildKitPort:
 		// BuildKit's daemon, in runwhp's builder alone: no other

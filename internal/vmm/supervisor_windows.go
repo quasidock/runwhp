@@ -14,8 +14,12 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/network"
+	"github.com/quasidock/runwhp/internal/volume"
 	"github.com/quasidock/runwhp/internal/whp"
 )
 
@@ -97,6 +101,14 @@ type vmBoot struct {
 	// changes it: its process never ran, and the next boot waits to start
 	// in its place. Once it is set, b.exited means that, not an end.
 	reprepare bool
+	// parked, once set, is what a created container is without, which
+	// another has: a volume's disk, a published port, or an address. It has
+	// no VM then, and stays created, until its start, or a cp, has it boot
+	// again. toStart says it is booting for its start; parkSignal is the
+	// signal that ended it as it was parked.
+	parked     error
+	toStart    bool
+	parkSignal int
 }
 
 // streams has the container's output pass through the hub to attached
@@ -401,12 +413,12 @@ func (s *Supervisor) waitRestart(delay time.Duration) bool {
 	}
 }
 
-// stoppedRestarting records that a container waiting to start again was
-// stopped instead, with how its last run ended: by hand, unless a hand-off
-// failed.
+// stoppedRestarting records that a container waiting to start again, or
+// about to be booted again as a created one, was stopped instead, with how
+// its last run ended: by hand, unless a hand-off failed.
 func (s *Supervisor) stoppedRestarting() {
 	s.update(func(st *container.State) {
-		if st.Status == container.Restarting {
+		if st.Status == container.Restarting || st.Status == container.Creating {
 			st.Status, st.Pid, st.ManuallyStopped = container.Stopped, 0, s.stopping
 		}
 	})
@@ -537,6 +549,13 @@ func (s *Supervisor) Kill(sig int, all bool) error {
 		return ErrNotRunning
 	}
 	b.killed = true
+	if b.parked != nil && !b.reprepare {
+		// No VM: the container ends as its init would have ended it.
+		b.parkSignal = sig
+		s.mu.Unlock()
+		b.proxy.stop()
+		return nil
+	}
 	s.mu.Unlock()
 	if !b.proxy.listening() {
 		why := fmt.Sprintf("killed by %s", guestspec.SignalName(sig))
@@ -600,7 +619,10 @@ func (s *Supervisor) Start() container.Reply {
 			return container.Reply{Error: "the container is still being created"}
 		}
 	}
-	b := s.current()
+	b, rep := s.unpark(true)
+	if rep.Error != "" {
+		return rep
+	}
 	switch s.status() {
 	case container.Creating:
 		return container.Reply{Error: "the container is still being created"}
@@ -628,6 +650,69 @@ func (s *Supervisor) Start() container.Reply {
 	}
 }
 
+// unpark has a container that is parked boot again, if it is, for its start
+// with toStart, and returns the boot under way. If what it waits for is
+// still another's, the reply says so, and the container stays parked.
+func (s *Supervisor) unpark(toStart bool) (*vmBoot, container.Reply) {
+	s.mu.Lock()
+	b := s.cur
+	if b == nil || b.parked == nil || s.state.Status != container.Created {
+		s.mu.Unlock()
+		return b, container.Reply{OK: true}
+	}
+	b.toStart = b.toStart || toStart
+	s.bootAgain(b)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b = s.cur; b.parked != nil && s.state.Status == container.Created {
+		return b, container.Reply{Error: b.parked.Error(), ExitCode: guestspec.ExitRuntime}
+	}
+	return b, container.Reply{OK: true}
+}
+
+// heldElsewhere reports whether err says that a container could not boot for
+// something another has now, and may give up: a volume's disk, a port of the
+// host's, or an address on a network.
+func heldElsewhere(err error) bool {
+	return errors.Is(err, volume.ErrInUse) || errors.Is(err, windows.WSAEADDRINUSE) || errors.Is(err, network.ErrInUse)
+}
+
+// park records that the container, being created, has no VM for now, since
+// its boot b failed with err, and reports whether it does: not one that ran
+// before, or was stopped meanwhile.
+func (s *Supervisor) park(b *vmBoot, err error) bool {
+	s.mu.Lock()
+	if !heldElsewhere(err) || b.killed || s.stopping || !s.state.FinishedAt.IsZero() {
+		s.mu.Unlock()
+		return false
+	}
+	b.parked = err
+	s.mu.Unlock()
+	s.update(func(st *container.State) {
+		st.Status, st.Ports, st.DirectVolumes = container.Created, nil, nil
+		b.vm = nil
+	})
+	return true
+}
+
+// nextBoot returns the boot that took the place of b, a created container's
+// whose VM has ended, once there is one, or b if none did.
+func (s *Supervisor) nextBoot(b *vmBoot) *vmBoot {
+	for {
+		s.mu.Lock()
+		cur, again := s.cur, b.reprepare
+		s.mu.Unlock()
+		if !again || cur != b {
+			return cur
+		}
+		select {
+		case <-s.done:
+			return b
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
 // Wait waits for the container's process to end, and says how it did. A
 // container waiting to start again is waited for through its next run, as
 // docker Wait does.
@@ -648,11 +733,10 @@ func (s *Supervisor) Wait() container.Reply {
 			return s.reply()
 		}
 		<-b.exited
-		s.mu.Lock()
-		if b.reprepare {
-			s.mu.Unlock()
+		if s.nextBoot(b) != b {
 			continue // the next boot takes its place
 		}
+		s.mu.Lock()
 		defer s.mu.Unlock()
 		return b.exit
 	}
@@ -688,7 +772,7 @@ func (s *Supervisor) Networks(req container.Request) container.Reply {
 		return container.Reply{Error: err.Error()}
 	}
 	s.rec.Config = cfg
-	if status != container.Created {
+	if status != container.Created || b.parked != nil {
 		s.mu.Unlock()
 		return s.reply()
 	}
@@ -758,7 +842,8 @@ func (s *Supervisor) bootAgain(b *vmBoot) container.Reply {
 // and if so records that: the container is being created again.
 func (s *Supervisor) reprepared(b *vmBoot) bool {
 	s.mu.Lock()
-	again := b.reprepare && !s.stopping
+	again := b.reprepare && !s.stopping && !b.killed
+	b.reprepare = again // if not, its end is the container's
 	s.mu.Unlock()
 	if !again {
 		return false

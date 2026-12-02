@@ -208,6 +208,58 @@ func TestCreateStart(t *testing.T) {
 	}
 }
 
+// TestCreateHeld creates a container that needs a volume and a port a running
+// one has: it is created, without a VM, starts once the other has stopped,
+// and the volume is not shared for that.
+func TestCreateHeld(t *testing.T) {
+	parallel(t)
+	vol, port := newVolume(t), freePort(t)
+	first, second := newName(t), newName(t)
+	flags := []string{"-v", vol + ":/data", "-p", "127.0.0.1:" + port + ":80"}
+	script := `echo $0 >> /data/log; trap exit TERM; nc -lk -p 80 -e cat /data/log & wait`
+	detached(t, append(append([]string{"--name", first}, flags...), alpine, "sh", "-c", script, "one")...)
+	if got := tcpBody(t, "127.0.0.1:"+port); got != "one\n" {
+		t.Errorf("the first: %q", got)
+	}
+	created(t, append(append([]string{"--name", second}, flags...), alpine, "sh", "-c", script, "two")...)
+	if s := stateOf(t, second); s.Status != "created" || s.Pid == 0 {
+		t.Errorf("created: %+v", s)
+	}
+	if r := cli(t, "cp", second+":/etc/hostname", filepath.Join(t.TempDir(), "f")); r.code == 0 || !strings.Contains(r.stderr, "in use by container "+first) {
+		t.Errorf("cp while the volume is held: %+v", r)
+	}
+	if r := cli(t, "volume", "inspect", vol); strings.Contains(r.stdout, `"Shared": true`) {
+		t.Errorf("creating a container made the volume shared: %s", r.stdout)
+	}
+	if r := cli(t, "stop", first); r.code != 0 {
+		t.Fatalf("stop: %+v", r)
+	}
+	if r := cli(t, "start", second); r.code != 0 {
+		t.Fatalf("start once the first has stopped: %+v", r)
+	}
+	if got := tcpBody(t, "127.0.0.1:"+port); got != "one\ntwo\n" {
+		t.Errorf("the second: %q", got)
+	}
+
+	// The port alone: start says it is taken, and the container stays.
+	third := newName(t)
+	created(t, "--name", third, "-p", "127.0.0.1:"+port+":80", alpine, "true")
+	if r := cli(t, "start", third); r.code == 0 || !strings.Contains(r.stderr, "publishing port") {
+		t.Errorf("start with the port taken: %+v", r)
+	}
+	if s := stateOf(t, third); s.Status != "created" {
+		t.Errorf("after a start that failed: %+v", s)
+	}
+	if r := cli(t, "delete", third); r.code != 0 {
+		t.Errorf("delete: %+v", r)
+	}
+	// A run in the background is told at once, as before.
+	fourth := newName(t)
+	if r := cli(t, "run", "-d", "--name", fourth, "-p", "127.0.0.1:"+port+":80", alpine, "true"); r.code == 0 || !strings.Contains(r.stderr, "publishing port") {
+		t.Errorf("run -d with the port taken: %+v", r)
+	}
+}
+
 // TestKillCreated ends a created container without starting it.
 func TestKillCreated(t *testing.T) {
 	parallel(t)

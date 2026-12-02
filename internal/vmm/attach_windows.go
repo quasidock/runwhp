@@ -418,6 +418,21 @@ func (s *Supervisor) attach(c net.Conn, r *bufio.Reader, req container.Request, 
 		}
 	}()
 
+	exited := b.exited
+	for again := true; again; {
+		select {
+		case <-exited:
+			// A created container's VM may have ended for the next to take
+			// its place.
+			if next := s.nextBoot(b); next != b {
+				b, exited = next, next.exited
+				continue
+			}
+		case <-detached:
+		case <-cl.done:
+		}
+		again = false
+	}
 	select {
 	case <-b.exited:
 		s.mu.Lock()

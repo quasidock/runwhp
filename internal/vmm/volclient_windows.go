@@ -23,8 +23,11 @@ const (
 // resolveHeld is called when the disk of v, which is not shared, is
 // another's, and container cfg needs v too. It makes v shared, if its
 // holder lets it, and returns it, shared, once cfg can reach it through
-// its server; or it returns why cfg cannot have it now.
-func resolveHeld(ctx context.Context, root string, v *volume.Volume, cfg *container.Config, logf func(string, ...any)) (*volume.Volume, error) {
+// its server; or it returns why cfg cannot have it now. While the container
+// is only being created, a running holder makes nothing shared: it may well
+// have stopped by the time the container is started, as when Docker Compose
+// replaces a service's container, and the volume then stays the fast kind.
+func resolveHeld(ctx context.Context, root string, v *volume.Volume, cfg *container.Config, creating bool, logf func(string, ...any)) (*volume.Volume, error) {
 	store := volume.Open(root)
 	start := time.Now()
 	for {
@@ -37,8 +40,11 @@ func resolveHeld(ctx context.Context, root string, v *volume.Volume, cfg *contai
 			return cur, nil
 		}
 		h := findHolder(root, v.Name, cfg.ID)
-		switch decideHeld(h) {
+		switch decideHeld(h, creating) {
 		case heldRefuse:
+			if creating && !h.Exclusive {
+				return nil, &volume.InUseError{Name: v.Name, Holder: h.Name}
+			}
 			return nil, &volume.InUseError{Name: v.Name, Holder: h.Name, Hint: "it needs the volume to itself"}
 		case heldRefuseShared:
 			if _, err := store.SetShared(v.Name); err != nil {

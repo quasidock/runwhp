@@ -32,11 +32,14 @@ const (
 	// heldRefuseShared: the holder runs: share the volume, from the
 	// holder's next start, and refuse the container for now.
 	heldRefuseShared
-	// heldRefuse: the holder keeps the volume to itself.
+	// heldRefuse: the holder keeps the volume to itself, or runs, and the
+	// container needing it does not yet.
 	heldRefuse
 )
 
-func decideHeld(h holder) heldAction {
+// decideHeld decides what a container needing a volume held by h does;
+// creating says it is being created, and not yet started.
+func decideHeld(h holder, creating bool) heldAction {
 	switch {
 	case !h.Found:
 		return heldWait
@@ -46,6 +49,8 @@ func decideHeld(h holder) heldAction {
 		return heldReprepare
 	case h.Status == container.Creating:
 		return heldWait
+	case creating:
+		return heldRefuse
 	}
 	return heldRefuseShared
 }

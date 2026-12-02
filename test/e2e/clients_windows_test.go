@@ -241,6 +241,79 @@ networks:
 	d.run(one, nil, d.docker, "compose", "-p", "rwc2", "down", "-t", "0")
 }
 
+// TestDockerComposeRecreate changes services and brings them up again with
+// Docker Compose, which makes each new container while the old one runs,
+// and so holds a fixed port, a named volume's disk, or both.
+func TestDockerComposeRecreate(t *testing.T) {
+	parallel(t)
+	plugin := os.Getenv("RUNWHP_E2E_COMPOSE_PLUGIN")
+	if plugin == "" {
+		runwhp(t)
+		t.Skip("set RUNWHP_E2E_COMPOSE_PLUGIN to Docker Compose's docker-compose.exe")
+	}
+	d := clientsAPI(t)
+	installComposePlugin(t, d, plugin)
+	port, both := freePort(t), freePort(t)
+	file := func(v string) string {
+		return `services:
+  port:
+    image: alpine:3.20
+    command: ["sh", "-c", "echo port $$V > /i && exec nc -lk -p 80 -e cat /i"]
+    environment: {V: "` + v + `"}
+    ports: ["127.0.0.1:` + port + `:80"]
+  vol:
+    image: alpine:3.20
+    command: ["sh", "-c", "echo vol $$V >> /data/log; cat /data/log; exec sleep 1000"]
+    environment: {V: "` + v + `"}
+    volumes: [voldata:/data]
+  both:
+    image: alpine:3.20
+    command: ["sh", "-c", "echo both $$V >> /data/log; exec nc -lk -p 80 -e cat /data/log"]
+    environment: {V: "` + v + `"}
+    ports: ["127.0.0.1:` + both + `:80"]
+    volumes: [bothdata:/data]
+volumes:
+  voldata: {}
+  bothdata: {}
+`
+	}
+	dir := buildDir(t, map[string]string{"compose.yaml": file("1")})
+	compose := func(args ...string) result {
+		t.Helper()
+		return d.run(dir, nil, d.docker, append([]string{"compose", "-p", "rwr"}, args...)...)
+	}
+	up := func() {
+		t.Helper()
+		if r := compose("up", "-d", "-t", "1"); r.code != 0 {
+			t.Fatalf("docker compose up: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+		}
+	}
+	t.Cleanup(func() { compose("down", "-v", "-t", "0") })
+	up()
+	if got := tcpBody(t, "127.0.0.1:"+both); got != "both 1\n" {
+		t.Errorf("both, at first: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(file("2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	up()
+	if got := tcpBody(t, "127.0.0.1:"+port); got != "port 2\n" {
+		t.Errorf("port, recreated: %q", got)
+	}
+	if got := tcpBody(t, "127.0.0.1:"+both); got != "both 1\nboth 2\n" {
+		t.Errorf("both, recreated: %q", got)
+	}
+	if r := compose("logs", "--no-log-prefix", "vol"); r.stdout != "vol 1\nvol 2\n" {
+		t.Errorf("vol, recreated: %+v", r)
+	}
+	// No volume became shared for it, and slower.
+	for _, v := range []string{"rwr_voldata", "rwr_bothdata"} {
+		if r := d.cli("", "volume", "inspect", v); r.code != 0 || strings.Contains(r.stdout, `"Shared": true`) {
+			t.Errorf("volume inspect %s: %+v", v, r)
+		}
+	}
+}
+
 // installComposePlugin puts docker-compose.exe where the test's docker CLI
 // finds its plugins.
 func installComposePlugin(t *testing.T, d *dockerAPI, plugin string) {

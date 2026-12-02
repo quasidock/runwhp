@@ -299,6 +299,7 @@ func cmdSupervise(args []string) int {
 		StdinOnce:    cfg.StdinOnce,
 		Files:        files,
 		WaitStart:    waitStart,
+		Park:         true,
 		HandedOver:   handedLock != 0,
 		RestartAfter: restartAfter,
 		Backoff:      restartBackoff(errorf),

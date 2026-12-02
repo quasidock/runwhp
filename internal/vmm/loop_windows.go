@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/layer"
 	"golang.org/x/sys/windows"
@@ -60,6 +61,10 @@ type Background struct {
 	// WaitStart boots the container without starting its process, until
 	// it is started.
 	WaitStart bool
+	// Park has a container that waits to be started stay created, with no
+	// VM, when it cannot boot for what another container has: a volume, a
+	// published port or an address. Its start then boots it.
+	Park bool
 	// HandedOver says another runwhp handed the container over, to start
 	// it again after RestartAfter.
 	HandedOver   bool
@@ -91,7 +96,8 @@ func (s *Supervisor) RunBackground(o Background) {
 		}
 	}
 
-	again := false // booting a created container again, to wait for its start
+	again := false   // booting a created container again, to wait for its start
+	toStart := false // which it is about to get
 	for n := 0; ; n++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		proxy := NewSignalProxy(cancel, o.Logf)
@@ -109,6 +115,7 @@ func (s *Supervisor) RunBackground(o Background) {
 			bb.Stdin = nil // a file or pipe of input goes to the first run only
 		}
 		hooks := s.hooks(b, o.WaitStart && n == 0 || again)
+		hooks.creating = o.Park && hooks.waitStart && !toStart
 		if n == 0 {
 			// The runwhp that started this one waits to hear how the first
 			// boot went.
@@ -129,7 +136,16 @@ func (s *Supervisor) RunBackground(o Background) {
 		layer := StartLayer(s.rec.RW(), bootCfg.StorageSize, bootCfg.AutoRemove)
 		code, err := bootContainer(ctx, s.root, bootCfg, layer, guestOpts{}, image.PullNever, proxy, bb, hooks, o.Logf, time.Now())
 		layer.Close()
+		if o.Park && hooks.waitStart && s.park(b, err) {
+			fmt.Fprintf(Diag, "%s the container waits for its start without a VM: %v\n", time.Now().Format(time.RFC3339), err)
+			if !o.Report.Done() {
+				o.Report.OK(container.Created)
+			}
+			<-ctx.Done()
+			code, err = guestspec.ExitSignalBase+b.parkSignal, nil
+		}
 		cancel()
+		toStart = b.toStart
 		if again = s.reprepared(b); again {
 			continue
 		}

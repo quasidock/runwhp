@@ -97,7 +97,7 @@ func connectVolume(ctx context.Context, root string, v *volume.Volume, cfg *cont
 			// the server: boot it again too, as a container whose open
 			// of the disk fails would, or wait while it is being made.
 			h := findHolder(root, v.Name, cfg.ID)
-			switch decideHeld(h) {
+			switch decideHeld(h, false) {
 			case heldReprepare:
 				logf("volume %s: booting created container %s again, which has its disk, to share it", v.Name, h.Name)
 				actx, acancel := context.WithTimeout(ctx, volumeStart)

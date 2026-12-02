@@ -60,6 +60,9 @@ type bootHooks struct {
 	// caller sends a Control with Start.
 	waitStart bool
 	ready     func()
+	// creating says nobody has asked for the container's start yet: it can
+	// wait for a volume a running container holds.
+	creating bool
 	// started, if set, is called when the container process has started,
 	// with its pid in the guest.
 	started func(pid int)
@@ -160,7 +163,7 @@ type guestOpts struct {
 func bootContainer(ctx context.Context, root string, cfg *container.Config, layer *PendingLayer, opts guestOpts, policy image.Policy, proxy *SignalProxy, bio BootIO, hooks bootHooks, logf func(string, ...any), start time.Time) (int, error) {
 	const fail = guestspec.ExitRuntime
 
-	storage, err := openStorage(ctx, root, cfg, logf)
+	storage, err := openStorage(ctx, root, cfg, hooks.creating, logf)
 	if err != nil {
 		return fail, err
 	}
@@ -444,8 +447,8 @@ type containerStorage struct {
 // layers, read-only, its volumes, and its shares' file systems. A volume
 // that is not shared has its disk opened exclusively, as one container
 // has it; a shared one is reached through its server, started if none
-// runs.
-func openStorage(ctx context.Context, root string, cfg *container.Config, logf func(string, ...any)) (_ *containerStorage, err error) {
+// runs. creating is bootHooks's.
+func openStorage(ctx context.Context, root string, cfg *container.Config, creating bool, logf func(string, ...any)) (_ *containerStorage, err error) {
 	s := &containerStorage{}
 	defer func() {
 		if err != nil {
@@ -476,7 +479,7 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, logf f
 			}
 			// Another container has it: the volume becomes shared, if
 			// it can be.
-			if v, err = resolveHeld(ctx, root, v, cfg, logf); err != nil {
+			if v, err = resolveHeld(ctx, root, v, cfg, creating, logf); err != nil {
 				return nil, err
 			}
 		}
