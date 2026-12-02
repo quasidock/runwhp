@@ -59,6 +59,10 @@ const (
 	// OpUpdate changes the container's restart policy to Restart, from the
 	// end of the run under way, and records it.
 	OpUpdate = "update"
+	// OpShutdown stops the container as OpStop does, but not as by hand, as
+	// Windows ends its session: with its own stop signal and timeout, at most
+	// Timeout seconds, and only if it runs in session Session, when given.
+	OpShutdown = "shutdown"
 )
 
 // After the reply to OpAttach, both ends send frames in the log's framing
@@ -99,6 +103,8 @@ type Request struct {
 	Control *guestspec.Control `json:"control,omitempty"`
 	// Restart is OpUpdate's.
 	Restart *RestartPolicy `json:"restart,omitempty"`
+	// Session is OpShutdown's, a Windows session's number.
+	Session *uint32 `json:"session,omitempty"`
 }
 
 // Reply is a container's runwhp's answer to a Request.

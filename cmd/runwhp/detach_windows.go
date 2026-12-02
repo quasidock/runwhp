@@ -300,6 +300,7 @@ func cmdSupervise(args []string) int {
 		Files:        files,
 		WaitStart:    waitStart,
 		Park:         true,
+		EndSession:   vmm.StopsAtShutdown(),
 		HandedOver:   handedLock != 0,
 		RestartAfter: restartAfter,
 		Backoff:      restartBackoff(errorf),

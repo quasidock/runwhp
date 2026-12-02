@@ -65,6 +65,9 @@ type Background struct {
 	// VM, when it cannot boot for what another container has: a volume, a
 	// published port or an address. Its start then boots it.
 	Park bool
+	// EndSession has the container stopped as Windows ends this process's
+	// session, if it is a user's.
+	EndSession bool
 	// HandedOver says another runwhp handed the container over, to start
 	// it again after RestartAfter.
 	HandedOver   bool
@@ -78,8 +81,11 @@ type Background struct {
 // its restart policy says, each time in a VM of its own on its writable
 // layer, until it stops for good.
 func (s *Supervisor) RunBackground(o Background) {
+	// Once the container has stopped, this process may still be stopping the
+	// store's others, for the end of its session.
+	defer s.endMu.Lock()
 	cfg := s.rec.Config
-	s.files = o.Files
+	s.files, s.endSession = o.Files, o.EndSession
 	s.streams(&o.IO, o.OpenStdin, o.StdinOnce)
 	s.policy = cfg.Restart
 	s.backoff = o.Backoff
@@ -90,6 +96,7 @@ func (s *Supervisor) RunBackground(o Background) {
 			time.Now().Format(time.RFC3339), o.RestartAfter, cfg.Restart, s.restarts)
 		s.backoff.Continue(o.RestartAfter)
 		o.Report.OK(container.Restarting)
+		s.watchSession()
 		if !s.waitRestart(o.RestartAfter) {
 			s.finish()
 			return
@@ -141,6 +148,7 @@ func (s *Supervisor) RunBackground(o Background) {
 			if !o.Report.Done() {
 				o.Report.OK(container.Created)
 			}
+			s.watchSession()
 			<-ctx.Done()
 			code, err = guestspec.ExitSignalBase+b.parkSignal, nil
 		}

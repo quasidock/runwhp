@@ -56,6 +56,16 @@ type Supervisor struct {
 	armed    bool
 	stopping bool
 	stopCh   chan struct{}
+	// shutdown says it is stopping for the end of its Windows session, and
+	// not by hand.
+	shutdown bool
+	// endSession has the process told of that end, once the container is
+	// there to stop; endMu is held while it stops the store's containers, and
+	// over is closed once its own has stopped and been let go.
+	endSession bool
+	watchOnce  sync.Once
+	endMu      sync.Mutex
+	over       chan struct{}
 	// wmu orders the writes of state: each writes it as it is then, so the
 	// last write is always of the latest. pending counts writes in flight.
 	wmu     sync.Mutex
@@ -155,7 +165,7 @@ func Adopt(root string, store *container.Store, rec *container.Container, lock *
 func superviseLocked(root string, store *container.Store, rec *container.Container, output string, lock *container.Lock) (*Supervisor, error) {
 	var err error
 	s := &Supervisor{root: root, store: store, rec: rec, lock: lock, state: rec.State,
-		done: make(chan struct{}), hub: newOutputHub(), changed: make(chan struct{}), stopCh: make(chan struct{})}
+		done: make(chan struct{}), hub: newOutputHub(), changed: make(chan struct{}), stopCh: make(chan struct{}), over: make(chan struct{})}
 	if s.ln, err = container.Listen(root, rec.ID); err != nil {
 		lock.Close()
 		return nil, fmt.Errorf("serving container %s's pipe: %w", rec.Short(), err)
@@ -333,6 +343,7 @@ func (s *Supervisor) hooks(b *vmBoot, waitStart bool) bootHooks {
 func (s *Supervisor) isReady(b *vmBoot) {
 	s.update(func(st *container.State) { st.Status = container.Created })
 	close(b.ready)
+	s.watchSession()
 }
 
 // started records that the container process runs, as pid in the guest:
@@ -345,6 +356,7 @@ func (s *Supervisor) started(b *vmBoot, pid int) {
 		b.startedAt, s.armed = now, true
 	})
 	close(b.running)
+	s.watchSession()
 	if hc := s.rec.Config.Healthcheck; hc.Enabled() {
 		go s.healthLoop(b, hc, s.execProbe)
 	}
@@ -372,9 +384,9 @@ func (s *Supervisor) endBoot(b *vmBoot, code int, err error) (restart bool, dela
 			st.Error = "runwhp failed"
 		}
 		b.vm = nil
-		byHand := s.stopping || b.killed || b.proxy.signaled.Load()
+		byHand := s.stopping && !s.shutdown || b.killed || b.proxy.signaled.Load()
 		st.ManuallyStopped = byHand
-		restart = s.armed && !byHand && s.policy.ShouldRestart(st.ExitCode, s.restarts)
+		restart = s.armed && !byHand && !s.stopping && s.policy.ShouldRestart(st.ExitCode, s.restarts)
 		if !restart {
 			st.Status, st.Pid = container.Stopped, 0
 			return
@@ -419,7 +431,7 @@ func (s *Supervisor) waitRestart(delay time.Duration) bool {
 func (s *Supervisor) stoppedRestarting() {
 	s.update(func(st *container.State) {
 		if st.Status == container.Restarting || st.Status == container.Creating {
-			st.Status, st.Pid, st.ManuallyStopped = container.Stopped, 0, s.stopping
+			st.Status, st.Pid, st.ManuallyStopped = container.Stopped, 0, s.stopping && !s.shutdown
 		}
 	})
 }
@@ -473,6 +485,7 @@ func (s *Supervisor) stopRestarts() {
 // all of its output.
 func (s *Supervisor) finish() {
 	defer s.draining.Wait()
+	defer close(s.over)
 	autoRemove := s.rec.Config.AutoRemove
 	close(s.done)
 	if s.stdin != nil {
@@ -537,7 +550,10 @@ var ErrNotRunning = errors.New("container is not running")
 // in it. Before init listens there is nothing to send it to, so the VM is
 // stopped instead. After SIGKILL the guest has killGrace to end the
 // container before the VM is stopped.
-func (s *Supervisor) Kill(sig int, all bool) error {
+func (s *Supervisor) Kill(sig int, all bool) error { return s.kill(sig, all, true) }
+
+// kill is Kill, which ends the container by hand unless byHand is false.
+func (s *Supervisor) kill(sig int, all, byHand bool) error {
 	s.mu.Lock()
 	b, status := s.cur, s.state.Status
 	switch {
@@ -550,7 +566,7 @@ func (s *Supervisor) Kill(sig int, all bool) error {
 		s.mu.Unlock()
 		return ErrNotRunning
 	}
-	b.killed = true
+	b.killed = b.killed || byHand
 	if b.parked != nil && !b.reprepare {
 		// No VM: the container ends as its init would have ended it.
 		b.parkSignal = sig
@@ -583,7 +599,10 @@ func (s *Supervisor) Kill(sig int, all bool) error {
 
 // stop sends signal sig, or the container's stop signal if sig is 0, then
 // SIGKILL after timeout, and waits for it to stop.
-func (s *Supervisor) stop(sig int, timeout time.Duration) {
+func (s *Supervisor) stop(sig int, timeout time.Duration) { s.stopBy(sig, timeout, true) }
+
+// stopBy is stop, or with byHand false the same for the end of the session.
+func (s *Supervisor) stopBy(sig int, timeout time.Duration, byHand bool) {
 	if sig <= 0 || sig > 64 {
 		sig = guestspec.SIGTERM
 		if n, err := guestspec.ParseSignal(s.rec.Config.StopSignal); err == nil && s.rec.Config.StopSignal != "" {
@@ -593,10 +612,10 @@ func (s *Supervisor) stop(sig int, timeout time.Duration) {
 	s.mu.Lock()
 	s.stopRestarts()
 	s.mu.Unlock()
-	if s.Kill(sig, false) != nil {
+	if s.kill(sig, false, byHand) != nil {
 		return
 	}
-	t := time.AfterFunc(timeout, func() { s.Kill(guestspec.SIGKILL, false) })
+	t := time.AfterFunc(timeout, func() { s.kill(guestspec.SIGKILL, false, byHand) })
 	<-s.done
 	t.Stop()
 }
@@ -899,6 +918,8 @@ func (s *Supervisor) handle(c net.Conn, answered func()) {
 		case container.OpStop:
 			s.stop(req.Signal, time.Duration(req.Timeout*float64(time.Second)))
 			rep = s.reply()
+		case container.OpShutdown:
+			rep = s.Shutdown(req.Session, time.Duration(req.Timeout*float64(time.Second)))
 		case container.OpWait:
 			rep = s.Wait()
 		case container.OpConnect:

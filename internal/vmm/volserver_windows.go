@@ -260,6 +260,9 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	// Told of the session's end after the containers, whichever process
+	// started it.
+	setShutdownLevel(defaultShutdownLevel)
 	lock, err := s.lock(v)
 	if errors.Is(err, volume.ErrServerBusy) {
 		answer(volume.ServerReply{Busy: true})
