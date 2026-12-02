@@ -57,15 +57,15 @@ func (r *ringDev) takeLocked(n int) int {
 }
 
 func setUsedEvent(d *driver, qi int, v uint16) {
-	d.tr.mu.Lock()
-	defer d.tr.mu.Unlock()
+	d.tr.lock()
+	defer d.tr.unlock()
 	q := d.queues[qi]
 	le.PutUint16(d.mem[q.avail+4+2*uint64(q.size):], v)
 }
 
 func availEvent(d *driver, qi int) uint16 {
-	d.tr.mu.Lock()
-	defer d.tr.mu.Unlock()
+	d.tr.lock()
+	defer d.tr.unlock()
 	q := d.queues[qi]
 	return le.Uint16(d.mem[q.used+4+8*uint64(q.size):])
 }
@@ -244,9 +244,9 @@ func TestEventIdxWrap(t *testing.T) {
 func TestNoInterruptFlag(t *testing.T) {
 	r := &ringDev{}
 	d := newDriverOpts(t, r, nil, false)
-	d.tr.mu.Lock()
+	d.tr.lock()
 	le.PutUint16(d.mem[d.queues[0].avail:], 1)
-	d.tr.mu.Unlock()
+	d.tr.unlock()
 	d.add(0, buf{d.alloc(8), 8, false})
 	d.kick(0)
 	if n := d.interrupts(); n != 0 {

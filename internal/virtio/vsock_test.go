@@ -195,9 +195,9 @@ func TestVsockReadWrite(t *testing.T) {
 	// The guest closes too: it sends a reset, and the connection is gone.
 	g.send(vsockHeader{op: vsockOpShutdown, flags: vsockShutRecv | vsockShutSend, srcPort: 1024, dstPort: local}, nil)
 	g.expect(vsockOpRst)
-	g.d.tr.mu.Lock()
+	g.d.tr.lock()
 	n := len(g.dev.conns)
-	g.d.tr.mu.Unlock()
+	g.d.tr.unlock()
 	if n != 0 {
 		t.Errorf("%d connections left", n)
 	}
@@ -356,12 +356,12 @@ func TestVsockFairness(t *testing.T) {
 	a, la := g.dialAccept(1024, 1<<20)
 	b, lb := g.dialAccept(1025, 1<<20)
 	// Both queue more than a buffer's worth before the guest has room.
-	g.d.tr.mu.Lock()
+	g.d.tr.lock()
 	big := bytes.Repeat([]byte("a"), 3*4096)
 	a.sendq, b.sendq = append([]byte(nil), big...), bytes.Repeat([]byte("b"), 3*4096)
 	g.dev.schedule(a)
 	g.dev.schedule(b)
-	g.d.tr.mu.Unlock()
+	g.d.tr.unlock()
 	g.d.kick(vsockRxQueue)
 	var order []uint32
 	waitFor(t, "data from both", func() bool {

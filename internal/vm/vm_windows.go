@@ -220,7 +220,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	devices := []boot.Device{{Name: "COM1", HID: "PNP0501", IOBase: uartBase, IOLen: 8, GSI: uartIRQ}}
 	for i, dev := range cfg.Devices {
 		irq := virtioIRQ0 + i
-		m.virtio = append(m.virtio, virtio.NewTransport(dev, m, func() { m.ioapic.pulse(irq) }))
+		m.virtio = append(m.virtio, virtio.NewTransport(dev, m, func(int) { m.ioapic.pulse(irq) }))
 		devices = append(devices, boot.Device{Name: fmt.Sprintf("VR%02X", i), HID: "LNRO0005", UID: i,
 			MMIOBase: virtioBase + uint32(i)*virtio.WindowSize, MMIOLen: virtio.WindowSize, GSI: irq})
 	}

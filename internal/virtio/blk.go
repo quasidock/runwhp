@@ -88,7 +88,7 @@ type Blk struct {
 	inflight sync.WaitGroup // requests not yet returned to the driver
 	active   atomic.Int64
 
-	gen int // guarded by the transport's lock; bumped by Reset
+	gen int // guarded by the queues' locks; bumped by Reset
 }
 
 // blkReq is one request. Its header and segments are copies, taken once,
@@ -97,6 +97,7 @@ type Blk struct {
 type blkReq struct {
 	t      *Transport
 	gen    int
+	q      int
 	head   uint16
 	kind   uint32
 	offset int64
@@ -113,6 +114,7 @@ type blkSeg struct {
 
 func (d *Blk) DeviceID() uint32 { return 2 }
 func (d *Blk) NumQueues() int   { return 1 }
+func (d *Blk) ParallelQueues()  {}
 func (d *Blk) Reset()           { d.gen++ }
 
 func (d *Blk) discards() bool {
@@ -229,7 +231,7 @@ func (d *Blk) take(t *Transport, qi int) []blkReq {
 			done = true
 			continue
 		}
-		r.t, r.gen = t, d.gen
+		r.t, r.gen, r.q = t, d.gen, qi
 		pending = append(pending, r)
 	}
 	if done {
@@ -410,13 +412,13 @@ func (d *Blk) serve(r *blkReq) (byte, uint32) {
 }
 
 func (d *Blk) complete(r blkReq, written uint32) {
-	r.t.Do(func() {
+	r.t.DoQueue(r.q, func() {
 		if r.gen != d.gen {
 			return
 		}
-		if q := r.t.Queue(0); q != nil {
+		if q := r.t.Queue(r.q); q != nil {
 			q.Push(r.t.Memory(), r.head, written)
-			r.t.Interrupt(0)
+			r.t.Interrupt(r.q)
 		}
 	})
 	d.active.Add(-1)

@@ -74,7 +74,7 @@ type Fs struct {
 	stopOnce sync.Once
 	inflight sync.WaitGroup // chains not yet returned to the driver
 
-	gen int // guarded by the transport's lock; bumped by Reset
+	gen int // guarded by the queues' locks; bumped by Reset
 }
 
 type fsChain struct {
@@ -88,6 +88,7 @@ type fsChain struct {
 
 func (f *Fs) DeviceID() uint32 { return 26 }
 func (f *Fs) NumQueues() int   { return 2 }
+func (f *Fs) ParallelQueues()  {}
 func (f *Fs) Features() uint64 { return FeatVersion1 }
 
 func (f *Fs) Config() []byte {
@@ -283,7 +284,7 @@ func (f *Fs) serveThen(ch fsChain, then func()) {
 }
 
 func (f *Fs) complete(ch fsChain, written uint32) {
-	ch.t.Do(func() {
+	ch.t.DoQueue(ch.q, func() {
 		if ch.gen != f.gen {
 			return
 		}

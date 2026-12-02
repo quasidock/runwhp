@@ -6,7 +6,8 @@
 // Each Transport has a lock. The VMM's register accesses take it, and so does
 // Do, through which a device works on its queues from other goroutines while
 // the guest runs: the console, for instance, writes output and delivers input
-// without holding up the vCPU.
+// without holding up the vCPU. A ParallelDevice has a lock for each queue
+// besides, which kicks and DoQueue take alone.
 //
 // Every device offers VIRTIO_RING_F_EVENT_IDX. A driver that takes it, as
 // Linux does, asks through the rings for interrupts only once it has taken
@@ -17,6 +18,7 @@ package virtio
 import (
 	"encoding/binary"
 	"sync"
+	"sync/atomic"
 )
 
 var le = binary.LittleEndian
@@ -64,20 +66,25 @@ const (
 // WindowSize is the size of one device's MMIO register window.
 const WindowSize = 0x1000
 
-// Transport is one virtio-mmio register window.
+// Transport is the device's half of a virtio transport, and, for now, a
+// virtio-mmio register window.
 type Transport struct {
 	mu     sync.Mutex
 	closed bool
+	// queueMu has a lock for each queue of a ParallelDevice, and is empty
+	// for any other. Work on one queue takes its lock alone; whatever changes
+	// the device or a queue's setup takes mu and then all of them.
+	queueMu []sync.Mutex
 
 	dev   Device
 	mem   Memory
-	raise func()
+	raise func(q int)
 
 	status        uint32
 	devFeatureSel uint32
 	drvFeatureSel uint32
 	drvFeatures   uint64
-	intStatus     uint32
+	intStatus     atomic.Uint32
 	queueSel      uint32
 	queues        []Queue
 }
@@ -91,6 +98,14 @@ type Deferrer interface {
 	NotifyDeferred(t *Transport, q int) func()
 }
 
+// ParallelDevice is implemented by devices whose queues can be worked on at
+// once: Notify and NotifyDeferred are called for one queue while another is
+// served, each with its own queue's lock held. Reset is called with all of
+// them held, and Config with none.
+type ParallelDevice interface {
+	ParallelQueues()
+}
+
 // Attacher is implemented by devices that work on their queues from outside
 // Notify, at the host's initiative, and so need their transport before the
 // driver first kicks them.
@@ -98,14 +113,53 @@ type Attacher interface {
 	Attach(t *Transport)
 }
 
-// NewTransport attaches dev to an MMIO window. raise signals one edge on the
-// device's interrupt line.
-func NewTransport(dev Device, mem Memory, raise func()) *Transport {
+// NewTransport attaches dev to an MMIO window. raise interrupts the guest for
+// queue q, with the lock held.
+func NewTransport(dev Device, mem Memory, raise func(q int)) *Transport {
 	t := &Transport{dev: dev, mem: mem, raise: raise, queues: make([]Queue, dev.NumQueues())}
+	if _, ok := dev.(ParallelDevice); ok {
+		t.queueMu = make([]sync.Mutex, len(t.queues))
+	}
 	if a, ok := dev.(Attacher); ok {
 		a.Attach(t)
 	}
 	return t
+}
+
+// lock takes the whole transport.
+func (t *Transport) lock() {
+	t.mu.Lock()
+	for i := range t.queueMu {
+		t.queueMu[i].Lock()
+	}
+}
+
+func (t *Transport) unlock() {
+	for i := range t.queueMu {
+		t.queueMu[i].Unlock()
+	}
+	t.mu.Unlock()
+}
+
+// queueLock is the lock that work on queue q takes.
+func (t *Transport) queueLock(q int) *sync.Mutex {
+	if q >= 0 && q < len(t.queueMu) {
+		return &t.queueMu[q]
+	}
+	return &t.mu
+}
+
+// DoQueue is Do for work on queue q alone, which for a ParallelDevice holds
+// up no other queue.
+func (t *Transport) DoQueue(q int, f func()) bool {
+	mu := t.queueLock(q)
+	mu.Lock()
+	defer mu.Unlock()
+	if t.closed {
+		return false
+	}
+	f()
+	return true
 }
 
 // DriverFeatures returns the feature bits the driver accepted. The lock must
@@ -119,8 +173,8 @@ func (t *Transport) Memory() Memory { return t.mem }
 // Interrupt. It does nothing once the transport is closed, and reports whether
 // f ran.
 func (t *Transport) Do(f func()) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.lock()
+	defer t.unlock()
 	if t.closed {
 		return false
 	}
@@ -131,9 +185,9 @@ func (t *Transport) Do(f func()) bool {
 // Close stops all further work through Do. It waits for work in progress, so
 // once it returns nothing reaches guest memory through this transport.
 func (t *Transport) Close() {
-	t.mu.Lock()
+	t.lock()
 	t.closed = true
-	t.mu.Unlock()
+	t.unlock()
 }
 
 // Queue returns queue i, or nil if the driver has not made it ready. The
@@ -152,8 +206,58 @@ func (t *Transport) Interrupt(q int) {
 	if qu := t.Queue(q); qu != nil && !qu.needInterrupt(t.mem) {
 		return
 	}
-	t.intStatus |= 1
-	t.raise()
+	t.intStatus.Or(1)
+	t.raise(q)
+}
+
+// offered is the half of the offered features the driver selected. The lock
+// must be held, as for the rest of what registers do.
+func (t *Transport) offered() uint64 {
+	if t.devFeatureSel > 1 {
+		return 0
+	}
+	return (t.dev.Features() | FeatRingEventIdx) >> (32 * t.devFeatureSel) & 0xffffffff
+}
+
+// accept sets the half of the driver's features it selected.
+func (t *Transport) accept(v uint32) {
+	switch t.drvFeatureSel {
+	case 0:
+		t.drvFeatures = t.drvFeatures&^0xffffffff | uint64(v)
+	case 1:
+		t.drvFeatures = t.drvFeatures&0xffffffff | uint64(v)<<32
+	}
+}
+
+func (t *Transport) enable(q *Queue, ready bool) {
+	q.Ready = ready
+	q.eventIdx = t.drvFeatures&FeatRingEventIdx != 0
+}
+
+// notify serves the driver's kick of queue q, with its lock, and returns what
+// a Deferrer left to do now that it is released.
+func (t *Transport) notify(q int) (after func()) {
+	if q < 0 || q >= len(t.queues) {
+		return nil
+	}
+	mu := t.queueLock(q)
+	mu.Lock()
+	defer mu.Unlock()
+	if !t.queues[q].ready() {
+		return nil
+	}
+	if d, ok := t.dev.(Deferrer); ok {
+		return d.NotifyDeferred(t, q)
+	}
+	t.dev.Notify(t, q)
+	return nil
+}
+
+func (t *Transport) setStatus(v uint32) {
+	t.status = v
+	if v == 0 {
+		t.reset()
+	}
 }
 
 // MMIO register offsets (virtio-mmio version 2).
@@ -188,6 +292,14 @@ const (
 	regConfig        = 0x100
 )
 
+// configBytes is size bytes of cfg at off, as a little-endian number.
+func configBytes(cfg []byte, off uint64, size int) (val uint64) {
+	for i := 0; i < size && off+uint64(i) < uint64(len(cfg)); i++ {
+		val |= uint64(cfg[off+uint64(i)]) << (8 * i)
+	}
+	return val
+}
+
 func (t *Transport) selected() *Queue {
 	if int(t.queueSel) < len(t.queues) {
 		return &t.queues[t.queueSel]
@@ -200,12 +312,7 @@ func (t *Transport) Read(off uint64, size int) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if off >= regConfig {
-		cfg := t.dev.Config()
-		var val uint64
-		for i := 0; i < size && int(off-regConfig)+i < len(cfg); i++ {
-			val |= uint64(cfg[int(off-regConfig)+i]) << (8 * i)
-		}
-		return val
+		return configBytes(t.dev.Config(), off-regConfig, size)
 	}
 	switch off {
 	case regMagic:
@@ -217,10 +324,7 @@ func (t *Transport) Read(off uint64, size int) uint64 {
 	case regVendorID:
 		return 0x57485052 // "RPHW"
 	case regDevFeatures:
-		if t.devFeatureSel > 1 {
-			return 0
-		}
-		return (t.dev.Features() | FeatRingEventIdx) >> (32 * t.devFeatureSel) & 0xffffffff
+		return t.offered()
 	case regQueueNumMax:
 		if t.selected() != nil {
 			return MaxQueueSize
@@ -230,7 +334,7 @@ func (t *Transport) Read(off uint64, size int) uint64 {
 			return 1
 		}
 	case regIntStatus:
-		return uint64(t.intStatus)
+		return uint64(t.intStatus.Load())
 	case regStatus:
 		return uint64(t.status)
 	case regSHMLenLo, regSHMLenHi, regSHMBaseLo, regSHMBaseHi:
@@ -246,16 +350,14 @@ func (t *Transport) Read(off uint64, size int) uint64 {
 
 // Write serves a guest write of size bytes at offset off in the window.
 func (t *Transport) Write(off uint64, size int, val uint64) {
-	if after := t.write(off, val); after != nil {
-		after()
+	if off == regQueueNotify {
+		if after := t.notify(int(uint32(val))); after != nil {
+			after()
+		}
+		return
 	}
-}
-
-// write serves a register write with the lock held, and returns what a
-// Deferrer left to do once it is released.
-func (t *Transport) write(off uint64, val uint64) (after func()) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.lock()
+	defer t.unlock()
 	v32 := uint32(val)
 	setLow := func(p *uint64) { *p = *p&^0xffffffff | uint64(v32) }
 	setHigh := func(p *uint64) { *p = *p&0xffffffff | uint64(v32)<<32 }
@@ -264,12 +366,7 @@ func (t *Transport) write(off uint64, val uint64) (after func()) {
 	case regDevFeatSel:
 		t.devFeatureSel = v32
 	case regDrvFeatures:
-		switch t.drvFeatureSel {
-		case 0:
-			setLow(&t.drvFeatures)
-		case 1:
-			setHigh(&t.drvFeatures)
-		}
+		t.accept(v32)
 	case regDrvFeatSel:
 		t.drvFeatureSel = v32
 	case regQueueSel:
@@ -280,23 +377,12 @@ func (t *Transport) write(off uint64, val uint64) (after func()) {
 		}
 	case regQueueReady:
 		if q != nil {
-			q.Ready = v32&1 != 0
-			q.eventIdx = t.drvFeatures&FeatRingEventIdx != 0
-		}
-	case regQueueNotify:
-		if int(v32) < len(t.queues) && t.queues[v32].ready() {
-			if d, ok := t.dev.(Deferrer); ok {
-				return d.NotifyDeferred(t, int(v32))
-			}
-			t.dev.Notify(t, int(v32))
+			t.enable(q, v32&1 != 0)
 		}
 	case regIntAck:
-		t.intStatus &^= v32
+		t.intStatus.And(^v32)
 	case regStatus:
-		t.status = v32
-		if v32 == 0 {
-			t.reset()
-		}
+		t.setStatus(v32)
 	case regQueueDescLo, regQueueDescHi, regQueueDriverLo, regQueueDriverHi, regQueueDeviceLo, regQueueDeviceHi:
 		if q == nil {
 			return
@@ -314,12 +400,12 @@ func (t *Transport) write(off uint64, val uint64) (after func()) {
 			setHigh(p)
 		}
 	}
-	return nil
 }
 
 func (t *Transport) reset() {
 	t.devFeatureSel, t.drvFeatureSel, t.drvFeatures = 0, 0, 0
-	t.intStatus, t.queueSel = 0, 0
+	t.intStatus.Store(0)
+	t.queueSel = 0
 	clear(t.queues)
 	t.dev.Reset()
 }

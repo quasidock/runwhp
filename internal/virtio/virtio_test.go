@@ -64,7 +64,7 @@ func newDriverOpts(t *testing.T, dev Device, wrap func(testMem) Memory, eventIdx
 	if wrap != nil {
 		mem = wrap(d.mem)
 	}
-	d.tr = NewTransport(dev, mem, func() { d.irqs++ })
+	d.tr = NewTransport(dev, mem, func(int) { d.irqs++ })
 	if d.tr.Read(regMagic, 4) != 0x74726976 || d.tr.Read(regVersion, 4) != 2 || d.tr.Read(regDeviceID, 4) != uint64(dev.DeviceID()) {
 		t.Fatal("bad virtio-mmio identification registers")
 	}
@@ -125,8 +125,8 @@ type buf struct {
 // add makes a chain available on queue qi without kicking. Like collect, it
 // holds the transport's lock, because device goroutines use the rings too.
 func (d *driver) add(qi int, bufs ...buf) uint16 {
-	d.tr.mu.Lock()
-	defer d.tr.mu.Unlock()
+	d.tr.lock()
+	defer d.tr.unlock()
 	q := d.queues[qi]
 	head := q.nextDesc
 	for i, b := range bufs {
@@ -155,8 +155,8 @@ func (d *driver) kick(qi int) { d.tr.Write(regQueueNotify, 4, uint64(qi)) }
 
 // collect returns used elements the device has added since the last call.
 func (d *driver) collect(qi int) []usedElem {
-	d.tr.mu.Lock()
-	defer d.tr.mu.Unlock()
+	d.tr.lock()
+	defer d.tr.unlock()
 	q := d.queues[qi]
 	var out []usedElem
 	for q.usedIdx != le.Uint16(d.mem[q.used+2:]) {
@@ -176,12 +176,12 @@ func (d *driver) collect(qi int) []usedElem {
 // with EVENT_IDX does: only if one of them is the chain avail_event names.
 // It reports whether it notified.
 func (d *driver) kickIfNeeded(qi int) bool {
-	d.tr.mu.Lock()
+	d.tr.lock()
 	q := d.queues[qi]
 	event := le.Uint16(d.mem[q.used+4+8*uint64(q.size):])
 	old, idx := q.kicked, q.availIdx
 	q.kicked = idx
-	d.tr.mu.Unlock()
+	d.tr.unlock()
 	if idx-event-1 >= idx-old {
 		return false
 	}
@@ -191,8 +191,8 @@ func (d *driver) kickIfNeeded(qi int) bool {
 
 // interrupts returns how many interrupts the device has raised.
 func (d *driver) interrupts() int {
-	d.tr.mu.Lock()
-	defer d.tr.mu.Unlock()
+	d.tr.lock()
+	defer d.tr.unlock()
 	return d.irqs
 }
 
