@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -239,6 +240,60 @@ services:
 
 // TestComposeScale scales a service up and down, and finds its replicas by
 // its name.
+// TestComposeAnonymousVolumes checks what becomes of a service's anonymous
+// volumes, one from the compose file and one from its image: carried over as
+// the container is made again, unless -V says not to, kept by down, and
+// removed by down -v.
+func TestComposeAnonymousVolumes(t *testing.T) {
+	parallel(t)
+	s := newOwnStore(t)
+	file := func(v string) string {
+		return `name: e2eanon
+services:
+  db:
+    build: .
+    environment: {V: "` + v + `"}
+    command: ["sh", "-c", "echo image $$V >> /img/log; echo file $$V >> /file/log; cat /img/log /file/log; exec sleep 1000"]
+    volumes: [/file]
+`
+	}
+	p := newComposeProject(t, s, map[string]string{"compose.yaml": file("1"),
+		"Dockerfile": "FROM " + mirrored(t, alpine) + "\nVOLUME /img\n"})
+	list := func() []string { return strings.Fields(s.ok("volume", "ls", "-q").stdout) }
+	up := func(v, want string, args ...string) {
+		t.Helper()
+		os.WriteFile(filepath.Join(p.dir, "compose.yaml"), []byte(file(v)), 0o644)
+		p.ok(append([]string{"up", "-d", "-t", "0"}, args...)...)
+		var got string
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline) && got != want; time.Sleep(100 * time.Millisecond) {
+			got = s.ok("logs", "e2eanon-db-1").stdout
+		}
+		if got != want {
+			t.Errorf("up with V=%s %v: %q, want %q", v, args, got, want)
+		}
+		if vs := list(); len(vs) != 2 {
+			t.Errorf("up with V=%s %v: volumes %q", v, args, vs)
+		}
+	}
+	up("1", "image 1\nfile 1\n")
+	before := list()
+	up("2", "image 1\nimage 2\nfile 1\nfile 2\n")
+	if after := list(); !slices.Equal(after, before) {
+		t.Errorf("made again: volumes %q, before %q", after, before)
+	}
+	up("3", "image 3\nfile 3\n", "-V")
+	p.ok("down", "-t", "0")
+	if vs := list(); len(vs) != 2 {
+		t.Errorf("after down: volumes %q", vs)
+	}
+	s.ok("volume", "prune", "-f")
+	up("4", "image 4\nfile 4\n")
+	p.ok("down", "-v", "-t", "0")
+	if vs := list(); len(vs) != 0 {
+		t.Errorf("after down -v: volumes %q", vs)
+	}
+}
+
 func TestComposeScale(t *testing.T) {
 	parallel(t)
 	s := newOwnStore(t)

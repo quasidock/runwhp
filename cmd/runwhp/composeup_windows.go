@@ -40,6 +40,8 @@ image has is made again.
       --pull POLICY         always, missing or never pull images
       --quiet-pull          pull without progress
       --force-recreate      make every container again
+  -V, --renew-anon-volumes  give containers made again new anonymous volumes, and
+                            remove the old ones, rather than carry them over
       --no-recreate         leave containers that exist as they are
       --no-deps             start the services named, not what they depend on
       --no-start            create the containers, without starting them
@@ -61,6 +63,7 @@ image has is made again.
 type upOptions struct {
 	detach, build, noBuild, forceRecreate, noRecreate, noDeps, noStart bool
 	removeOrphans, wait, abort, noLogPrefix, timestamps, quietPull     bool
+	renewAnon                                                          bool
 	pull, exitCodeFrom                                                 string
 	scale                                                              map[string]int
 	timeout                                                            int
@@ -84,6 +87,10 @@ func (c *composeCtx) cmdUp(args []string, create bool) int {
 	fs.StringVar(&o.pull, "pull", "", "")
 	fs.BoolVar(&o.quietPull, "quiet-pull", false, "")
 	fs.BoolVar(&o.forceRecreate, "force-recreate", false, "")
+	if !create {
+		fs.BoolVar(&o.renewAnon, "V", false, "")
+		fs.BoolVar(&o.renewAnon, "renew-anon-volumes", false, "")
+	}
 	fs.BoolVar(&o.noRecreate, "no-recreate", false, "")
 	fs.BoolVar(&o.noDeps, "no-deps", false, "")
 	fs.BoolVar(&o.noStart, "no-start", false, "")
@@ -511,12 +518,12 @@ func (c *composeCtx) converge(ctx context.Context, plan *upPlan, o upOptions) er
 			g.Go(func() error {
 				switch {
 				case ct == nil:
-					return c.createReplica(gctx, plan, name, i, true)
+					return c.createReplica(gctx, plan, name, i, nil, true)
 				case o.noRecreate:
 					return nil
 				case o.forceRecreate || ct.Config.Labels[compose.LabelConfigHash] != hash ||
 					plan.imageIDs[name] != "" && ct.Config.Labels[compose.LabelImage] != plan.imageIDs[name]:
-					return c.recreate(gctx, plan, name, i, ct, o.timeout)
+					return c.recreate(gctx, plan, name, i, ct, o)
 				}
 				return nil
 			})
@@ -541,8 +548,11 @@ func (c *composeCtx) labelsFor(plan *upPlan, name string, number int) map[string
 }
 
 // createReplica creates a service's container number i, ready to start.
-func (c *composeCtx) createReplica(ctx context.Context, plan *upPlan, name string, i int, events bool) error {
+// carried are the anonymous volumes it takes over, by target, from the
+// container it replaces.
+func (c *composeCtx) createReplica(ctx context.Context, plan *upPlan, name string, i int, carried map[string]string, events bool) error {
 	spec := plan.specs[name]
+	spec.carriedVolumes = carried
 	spec.labels = withLabels(spec.labels, c.labelsFor(plan, name, i))
 	cname := compose.ContainerName(c.name, plan.project.Services[name], i)
 	if events {
@@ -575,23 +585,28 @@ func (c *composeCtx) createReplica(ctx context.Context, plan *upPlan, name strin
 
 // recreate makes a service's container again: stopped first, as an
 // address is one VM's at a time, and so is the disk of a volume that is
-// not shared, then renamed aside, made anew, and removed.
-func (c *composeCtx) recreate(ctx context.Context, plan *upPlan, name string, i int, old *container.Container, timeout int) error {
+// not shared, then renamed aside, made anew, and removed. The new one takes
+// over its anonymous volumes, unless they are to be new too.
+func (c *composeCtx) recreate(ctx context.Context, plan *upPlan, name string, i int, old *container.Container, o upOptions) error {
 	c.event("Container", old.Name, "Recreate")
-	if err := stopContainer(c.store, old.ID, stopTimeout(timeout)); err != nil {
+	if err := stopContainer(c.store, old.ID, stopTimeout(o.timeout)); err != nil {
 		return err
 	}
 	cname := old.Name
 	if err := c.store.Rename(old, old.ID[:12]+"_"+cname); err != nil {
 		return err
 	}
-	if err := c.createReplica(ctx, plan, name, i, false); err != nil {
+	var carried map[string]string
+	if !o.renewAnon {
+		carried = anonymousVolumes(old.Config)
+	}
+	if err := c.createReplica(ctx, plan, name, i, carried, false); err != nil {
 		if fresh, gerr := c.store.Get(old.ID); gerr == nil {
 			c.store.Rename(fresh, cname)
 		}
 		return err
 	}
-	if _, err := deleteContainer(c.store, old.ID, true, false); err != nil {
+	if _, err := deleteContainer(c.store, old.ID, true, o.renewAnon); err != nil {
 		return err
 	}
 	c.event("Container", cname, "Recreated")
@@ -845,7 +860,8 @@ const composeDownUsage = `Usage: runwhp compose down [-v] [--rmi local|all] [--r
 
 Stop and remove the project's containers, and the networks it made.
 
-  -v, --volumes          remove the project's volumes too
+  -v, --volumes          remove the project's volumes too, and its containers'
+                         anonymous ones
       --rmi local|all    remove the images built for services (local), or every
                          service's image (all)
       --remove-orphans   remove containers of services the project no longer has
@@ -898,7 +914,7 @@ func (c *composeCtx) cmdDown(args []string) int {
 	found := len(cs) > 0
 	err = c.stopServices(ctx, cs, *timeout, func(ct *container.Container) error {
 		c.event("Container", ct.Name, "Removing")
-		if _, err := deleteContainer(c.store, ct.ID, true, false); err != nil && !errors.Is(err, container.ErrNotFound) {
+		if _, err := deleteContainer(c.store, ct.ID, true, *vols); err != nil && !errors.Is(err, container.ErrNotFound) {
 			return err
 		}
 		c.event("Container", ct.Name, "Removed")
@@ -1175,14 +1191,14 @@ Remove the services' stopped containers.
 
   -f, --force    do not ask
   -s, --stop     stop running containers first
-  -v, --volumes  remove anonymous volumes too, which go with their containers anyway
+  -v, --volumes  remove their anonymous volumes too
 `)
 	force := fs.Bool("f", false, "")
 	fs.BoolVar(force, "force", false, "")
 	stopFirst := fs.Bool("s", false, "")
 	fs.BoolVar(stopFirst, "stop", false, "")
-	fs.Bool("v", false, "")
-	fs.Bool("volumes", false, "")
+	vols := fs.Bool("v", false, "")
+	fs.BoolVar(vols, "volumes", false, "")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -1234,7 +1250,7 @@ Remove the services' stopped containers.
 	for _, ct := range stopped {
 		g.Go(func() error {
 			c.event("Container", ct.Name, "Removing")
-			if _, err := deleteContainer(c.store, ct.ID, true, false); err != nil {
+			if _, err := deleteContainer(c.store, ct.ID, true, *vols); err != nil {
 				return err
 			}
 			c.event("Container", ct.Name, "Removed")
