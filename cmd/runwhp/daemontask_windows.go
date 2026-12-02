@@ -291,7 +291,9 @@ func relaunchFiltered(root string, args []string) error {
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = root
-	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(tok), CreationFlags: detachedProcess | windows.CREATE_NEW_PROCESS_GROUP}
+	// With a console of its own, which is not shown: Windows tells it through
+	// that of shutting down.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(tok), CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP}
 	if err := cmd.Start(); err != nil {
 		return err
 	}

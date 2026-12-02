@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/vmm"
 )
 
 // runwhp's daemon is a process of its own for a store, which containers'
@@ -267,6 +268,11 @@ func daemonServe(args []string) int {
 		cancel()
 	}()
 	go d.start(ctx)
+	if session == 0 && vmm.StopsAtShutdown() {
+		// Containers' runwhps there are told nothing of Windows shutting
+		// down, but this process is, having a console.
+		d.atShutdown()
+	}
 	fmt.Printf("runwhp's daemon serves %s until stopped. Its log is %s.\n", daemonPipe(root), logPath)
 	err = d.http.Serve(d.ln)
 	if !errors.Is(err, http.ErrServerClosed) {
@@ -340,6 +346,27 @@ func (d *daemon) stop() {
 			}
 		}()
 	})
+}
+
+var procSetConsoleCtrlHandler = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetConsoleCtrlHandler")
+
+// atShutdown has the store's containers in this session stopped as Windows
+// shuts down or restarts. A user's sign-out says nothing here.
+func (d *daemon) atShutdown() {
+	const ctrlShutdownEvent = 6
+	h := windows.NewCallback(func(event uintptr) uintptr {
+		if event != ctrlShutdownEvent {
+			return 0
+		}
+		start := time.Now()
+		d.logf("Windows shuts down: stopping the containers in session %d", d.session)
+		vmm.EndSession(d.root, d.session, vmm.SystemStop, d.logf)
+		d.logf("stopped them in %v", time.Since(start).Round(time.Millisecond))
+		return 0
+	})
+	if r, _, err := procSetConsoleCtrlHandler.Call(h, 1); r == 0 {
+		d.logf("containers will not be stopped as Windows shuts down: SetConsoleCtrlHandler: %v", err)
+	}
 }
 
 // daemonStartsAtOnce bounds the containers the daemon starts at once.
