@@ -63,6 +63,10 @@ const (
 	FeatVersion1     = 1 << 32
 )
 
+// statusDriverOK is the DRIVER_OK bit of the device status: the driver has set
+// the device up.
+const statusDriverOK = 4
+
 // WindowSize is the size of one device's MMIO register window.
 const WindowSize = 0x1000
 
@@ -81,6 +85,7 @@ type Transport struct {
 	raise func(q int)
 
 	status        uint32
+	driven        bool
 	devFeatureSel uint32
 	drvFeatureSel uint32
 	drvFeatures   uint64
@@ -253,8 +258,18 @@ func (t *Transport) notify(q int) (after func()) {
 	return nil
 }
 
+// Driven reports whether a driver has ever finished setting the device up.
+func (t *Transport) Driven() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.driven
+}
+
 func (t *Transport) setStatus(v uint32) {
 	t.status = v
+	if v&statusDriverOK != 0 {
+		t.driven = true
+	}
 	if v == 0 {
 		t.reset()
 	}

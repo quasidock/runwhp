@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	// pci=off: ACPI needs PCI support built in, but there is no PCI bus to
-	// probe. no5lvl: on CPUs with 5-level paging, the bzImage decompressor
+	// no5lvl: on CPUs with 5-level paging, the bzImage decompressor
 	// would otherwise switch paging modes through a trampoline in low
 	// memory, which runwhp's boot layout has not been tried with.
 	// swiotlb=noforce: with RAM above 4 GiB, the kernel would otherwise
@@ -31,7 +30,7 @@ const (
 	// reach it, and no runwhp device needs them.
 	// page_reporting_order=9: report free RAM to the balloon in blocks of
 	// 2 MiB, the unit runwhp gives back, rather than the default 4 MiB.
-	baseCmdline = "console=ttyS0 nokaslr no5lvl pci=off swiotlb=noforce page_reporting.page_reporting_order=9 panic=-1 reboot=acpi"
+	baseCmdline = "console=ttyS0 nokaslr no5lvl swiotlb=noforce page_reporting.page_reporting_order=9 panic=-1 reboot=acpi"
 	consoleTail = 200 // kernel console lines kept for error reports
 )
 

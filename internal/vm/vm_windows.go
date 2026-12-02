@@ -3,7 +3,7 @@
 // Package vm runs one Linux guest on the Windows Hypervisor Platform: one or
 // more vCPUs, guest RAM from address 0 up to the device windows and on from
 // 4 GiB, a serial port for the kernel console, an emulated I/O APIC, and
-// virtio-mmio devices.
+// virtio devices on a PCI bus.
 //
 // Each vCPU runs on an OS thread of its own and serves the register accesses
 // it makes on that thread. Plain movs to and from device registers, which is
@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,11 +35,8 @@ import (
 )
 
 const (
-	virtioBase = LowMemoryEnd // one window per virtio device
-	virtioIRQ0 = 5
-
-	// MaxDevices is how many virtio devices fit on the I/O APIC.
-	MaxDevices = IOAPICPins - virtioIRQ0
+	// MaxDevices is how many virtio devices a guest can have.
+	MaxDevices = 59
 	// MaxCPUs is the most vCPUs a guest can have: runwhp's kernel is built
 	// for at most 64.
 	MaxCPUs = 64
@@ -63,8 +61,7 @@ type Config struct {
 	// CPUs is the number of vCPUs, at most MaxCPUs. Zero means one.
 	CPUs int
 
-	// Devices are attached in order, each with its own MMIO window and
-	// interrupt line, and declared to the guest in that order.
+	// Devices are the functions of the guest's PCI bus, in order.
 	Devices []virtio.Device
 
 	// Probe, if set, reports on the guest while it runs.
@@ -103,7 +100,8 @@ type machine struct {
 	part   *whp.Partition
 	mem    *guestMemory
 	ioapic *ioapic
-	virtio []*virtio.Transport
+	pci    *pciBus
+	virtio []*virtio.Transport // the bus's functions' transports
 	cpus   []*vcpu
 	stop   *stopper
 
@@ -127,6 +125,7 @@ type vcpu struct {
 	mmioCount    int
 	mmioOps      map[uint16]int // opcodes of the instructions the emulator ran
 	unknownPages map[uint64]bool
+	codePages    map[uint64]uint64 // see instruction
 
 	// Scratch space for fastMmio, so that an exit allocates nothing.
 	regNames  [2]uint32
@@ -218,12 +217,25 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	m.ioapic = newIOAPIC(part.RequestInterrupt, m.logf)
 	m.uart = newUART(func() { m.ioapic.pulse(uartIRQ) }, cfg.ConsoleLine)
 	devices := []boot.Device{{Name: "COM1", HID: "PNP0501", IOBase: uartBase, IOLen: 8, GSI: uartIRQ}}
-	for i, dev := range cfg.Devices {
-		irq := virtioIRQ0 + i
-		m.virtio = append(m.virtio, virtio.NewTransport(dev, m, func(int) { m.ioapic.pulse(irq) }))
-		devices = append(devices, boot.Device{Name: fmt.Sprintf("VR%02X", i), HID: "LNRO0005", UID: i,
-			MMIOBase: virtioBase + uint32(i)*virtio.WindowSize, MMIOLen: virtio.WindowSize, GSI: irq})
+	// The guest reads configuration space by itself: only its writes exit.
+	// They set up the bus, and are few.
+	size := uint64(pciConfigBytes(len(cfg.Devices)))
+	configAt, config, err := whp.ReserveMemory(size)
+	if err != nil {
+		return result, err
 	}
+	defer whp.FreeMemory(configAt)
+	if err := whp.CommitMemory(configAt, size); err != nil {
+		return result, err
+	}
+	m.pci = newPCIBus(cfg.Devices, m, config, part.RequestInterrupt, m.logf)
+	if err := part.MapGpa(configAt, pciECAM, size, whp.MapRead); err != nil {
+		return result, err
+	}
+	for _, f := range m.pci.functions {
+		m.virtio = append(m.virtio, f.Transport())
+	}
+	devices = append(devices, boot.Device{Name: "PCI0", HID: boot.PCIRoot, MMIOBase: pciBARs, MMIOLen: pciECAM - pciBARs})
 
 	for i := range cfg.CPUs {
 		if err := part.CreateVP(uint32(i)); err != nil {
@@ -298,6 +310,9 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		m.logf("%s  devices drained", since())
 	}
 	result.Stats = m.stats()
+	if err == nil && ctx.Err() == nil && len(m.virtio) > 0 && !slices.ContainsFunc(m.virtio, (*virtio.Transport).Driven) {
+		err = fmt.Errorf("the guest stopped (%s) with no driver for its devices: its kernel needs CONFIG_VIRTIO_PCI, CONFIG_PCI_MSI and CONFIG_PCI_MMCONFIG built in", result.Reason)
+	}
 	return result, err
 }
 
@@ -663,7 +678,7 @@ func (v *vcpu) fastMmio(exit *whp.ExitContext) bool {
 		state&(whp.StateInterruptionPending|whp.StateInterruptShadow) != 0 || exit.Rflags()&rflagsTF != 0 {
 		return false
 	}
-	op, ok := decodeMov(exit.InstructionBytes())
+	op, ok := decodeMov(v.instruction(exit))
 	if !ok {
 		return false
 	}
@@ -713,22 +728,52 @@ func (v *vcpu) fastMmio(exit *whp.ExitContext) bool {
 	return true
 }
 
+// instruction returns the instruction that made a memory access, up to the
+// end of its page. The hypervisor fetches none for a write to a page mapped
+// read-only, which PCI's configuration space is, so for those it comes from
+// the guest's memory. Where a page of the kernel's code lies is remembered,
+// since the kernel makes these writes from the same few places.
+func (v *vcpu) instruction(exit *whp.ExitContext) []byte {
+	code := exit.InstructionBytes()
+	if len(code) > 0 || !inECAM(exit.MemGpa(), 1) {
+		return code
+	}
+	rip := exit.Rip()
+	page, ok := v.codePages[rip>>12]
+	if !ok {
+		gpa, ok := v.m.part.TranslateGva(v.index, rip)
+		if !ok {
+			return nil
+		}
+		page = gpa &^ 0xfff
+		if rip>>63 != 0 {
+			if v.codePages == nil {
+				v.codePages = map[uint64]uint64{}
+			}
+			v.codePages[rip>>12] = page
+		}
+	}
+	code, _ = v.m.mem.Slice(page+rip&0xfff, min(16, 0x1000-rip&0xfff))
+	return code
+}
+
 // device reports whether [gpa, gpa+n) lies within one device's registers:
-// the I/O APIC's, or a single virtio window.
+// the I/O APIC's, a single PCI function's, or PCI's configuration space.
 func (m *machine) device(gpa uint64, n int) bool {
 	last := gpa + uint64(n) - 1
 	switch {
 	case gpa >= boot.IOAPICBase && last < boot.IOAPICBase+0x1000:
 		return true
-	case gpa >= virtioBase && (gpa-virtioBase)/virtio.WindowSize < uint64(len(m.virtio)):
-		return (gpa-virtioBase)/virtio.WindowSize == (last-virtioBase)/virtio.WindowSize
+	case inECAM(gpa, n):
+		return true
 	}
-	return false
+	f, _ := m.pci.window(gpa)
+	g, _ := m.pci.window(last)
+	return f != nil && f == g
 }
 
 // mmio serves one memory-mapped access, decoded by fastMmio or the
-// instruction emulator. The I/O APIC and each transport take their own
-// locks.
+// instruction emulator. The I/O APIC and each function take their own locks.
 func (v *vcpu) mmio(gpa uint64, data []byte, write bool) {
 	m := v.m
 	v.mmioCount++
@@ -738,6 +783,7 @@ func (v *vcpu) mmio(gpa uint64, data []byte, write bool) {
 			val |= uint64(b) << (8 * i)
 		}
 	}
+	f, off := m.pci.window(gpa)
 	switch {
 	case gpa >= boot.IOAPICBase && gpa < boot.IOAPICBase+0x1000:
 		if write {
@@ -745,13 +791,17 @@ func (v *vcpu) mmio(gpa uint64, data []byte, write bool) {
 		} else {
 			val = uint64(m.ioapic.read(gpa - boot.IOAPICBase))
 		}
-	case gpa >= virtioBase && (gpa-virtioBase)/virtio.WindowSize < uint64(len(m.virtio)):
-		t := m.virtio[(gpa-virtioBase)/virtio.WindowSize]
-		off := (gpa - virtioBase) % virtio.WindowSize
+	case f != nil:
 		if write {
-			t.Write(off, len(data), val)
+			f.Write(off, len(data), val)
 		} else {
-			val = t.Read(off, len(data))
+			val = f.Read(off, len(data))
+		}
+	case inECAM(gpa, len(data)):
+		if write {
+			m.pci.configWrite(gpa-pciECAM, len(data), val)
+		} else {
+			val = m.pci.configRead(gpa-pciECAM, len(data))
 		}
 	case m.mem.Contains(gpa, uint64(len(data))):
 		// RAM the emulator reaches through us, such as the memory operand
@@ -855,7 +905,7 @@ func (m *machine) stats() []string {
 		out = append(out, fmt.Sprintf("console: %d lines, %d bytes", m.uart.lines, m.uart.bytes))
 	}
 	if m.ioapic != nil {
-		out = append(out, fmt.Sprintf("mmio accesses: %d, interrupts delivered through the I/O APIC: %d", mmioCount, m.ioapic.deliveredCount()))
+		out = append(out, fmt.Sprintf("mmio accesses: %d, interrupts delivered through the I/O APIC: %d, by MSI: %d", mmioCount, m.ioapic.deliveredCount(), m.pci.interrupts()))
 	}
 	if m.mem != nil {
 		out = append(out, m.mem.stats())

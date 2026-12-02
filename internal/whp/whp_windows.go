@@ -343,6 +343,17 @@ func (p *Partition) GetRegs(index uint32, names []uint32, values []RegValue) err
 	return check("WHvGetVirtualProcessorRegisters", r)
 }
 
+// TranslateGva returns the guest physical address that an instruction at
+// guest virtual address gva is fetched from.
+func (p *Partition) TranslateGva(index uint32, gva uint64) (uint64, bool) {
+	var result [2]uint32 // WHV_TRANSLATE_GVA_RESULT {ResultCode, Reserved}
+	var gpa uint64
+	const validateExecute = 4
+	r, _, _ := procTranslateGva.Call(p.h, uintptr(index), uintptr(gva), validateExecute,
+		uintptr(unsafe.Pointer(&result)), uintptr(unsafe.Pointer(&gpa)))
+	return gpa, r == 0 && result[0] == 0
+}
+
 // RequestInterrupt asks the hypervisor's local APIC emulation to deliver an
 // edge-triggered interrupt. It is safe to call from any thread.
 func (p *Partition) RequestInterrupt(deliveryMode, destMode, destination, vector uint32) error {
