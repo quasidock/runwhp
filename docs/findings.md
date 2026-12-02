@@ -1069,6 +1069,35 @@
   10,000 files made at once, three records a file on NTFS, with no
   overflow, into a 64 KiB buffer; the first record of a write came 0.5 ms
   after it on NTFS, less on ReFS.
+- **What a process learns of Windows ending its session,** by a probe on
+  Windows 11 26300, through a sign-out, a restart and a shutdown:
+  - In a user's session, a detached process with a top-level window, never
+    shown, got `WM_QUERYENDSESSION` and `WM_ENDSESSION` 3 ms apart, 0.1-0.2
+    s after the shutdown was asked for, and was let sleep 25 s in the second,
+    having called `ShutdownBlockReasonCreate`. Processes are told in turn: a
+    console process at the same shutdown level heard only as the first
+    returned, and had 5 s.
+  - In session 0, from an S4U task, windows got nothing. A process with a
+    console got `CTRL_SHUTDOWN_EVENT`, 0.35 s after the user's logoff, and
+    ran 7.0 s and 6.7 s more, until the kernel went; it got nothing as the
+    user signed out. Started with `CREATE_NO_WINDOW`, it has a console;
+    detached, it has none.
+  - `EvtSubscribe` on the System log, as an unelevated user, delivered none
+    of the events 1074 and 1075 that were written, and fails at boot, before
+    the event log serves.
+  - `shutdown /s /t 60` sends nothing until the minute is up, so
+    `shutdown /a` has nothing to undo.
+- **An attached client's output was lost by a deadline, not by load.** A
+  background runwhp waited 2 s for its connections once the container had
+  ended, and init as long for its relays, whatever was still moving. Any
+  reader slower than about 1 MiB/s lost what was queued past that, with no
+  load at all: at 60 KiB/s, `start -a` gave 209,100 bytes of 2 MiB. A busy
+  machine would make an ordinary reader that slow.
+- **A named pipe's name is taken while a connection to it is open**, even
+  once its listener is closed: creating it again with
+  `FILE_FLAG_FIRST_PIPE_INSTANCE` fails with "Access is denied". Without the
+  flag, a process of the same user joins the pipe with a new instance; it
+  has to check that the pipe is its user's own.
 - **ReFS never reports the removal of a directory a handle was open on as
   it went**, even once the handle is closed; NTFS does. And a large ReFS
   volume's 128-bit file ids give no stat by name, so a stat there opens the

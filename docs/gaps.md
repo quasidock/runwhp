@@ -3,8 +3,8 @@
 - `attach` to a container run in the foreground shows its output, but
   cannot type into it: its input belongs to the runwhp that runs it. An
   attached runwhp that stops reading holds the container's output up, as
-  with Docker, `runwhp attach` included; once the container's process has
-  ended, it is let go after 5 s.
+  with Docker, `runwhp attach` included, until the container's process has
+  ended.
 - Without runwhp's daemon, restart policies end with the runwhp running
   the container: a logoff, or killing that runwhp, ends the container for
   good, and nothing starts it again. With the daemon as you log on, which
@@ -12,9 +12,15 @@
   starts again as you log on. Only the daemon that runs whether or not you
   are logged on, which an administrator registers, through UAC, has
   containers outlive a logoff; a standard user cannot have it.
-- A shutdown ends containers as killing their runwhps would, with 255,
-  rather than stopping them with their stop signal as Docker's daemon
-  does; their writable layers replay their journals as they start again.
+- A shutdown gives containers less time than Docker's daemon does: at most
+  20 s in a user's session, and 4 s in session 0, where Windows gave a probe
+  6.7 s and 7.0 s. A container that needs longer is killed. In session 0
+  only the daemon is told, so a container there is not stopped if the daemon
+  has been. A foreground run's container has about 5 s, and counts as
+  stopped by hand. nerdctl's containers are not stopped, but end with their
+  shims. Neither Windows's Fast Startup, which hibernates session
+  0, nor an Engine API server's own end has been tested: the test machine
+  has no hibernation.
 - The daemon starts containers four at a time, in no order: not as their
   links or compose's `depends_on` would have them, as Docker's does with
   links.
@@ -110,8 +116,14 @@
   mode bits are enforced.
 - The first container to use a shared volume waits for its server to
   boot, about 0.1 s more than its own start.
-- Image `VOLUME` declarations are ignored: those paths stay in the writable
-  layer, as they would with `docker run --rm`.
+- The anonymous volumes of a `--rm` container are directories in its
+  writable layer, with no name: `volume ls` and `inspect` show none, and no
+  other container can mount them. So is an image's `VOLUME` once a guest has
+  no device left for it.
+- Each anonymous volume takes one of the guest's devices and about 20 ms of
+  the container's making, where Docker's are directories. A container made
+  before iteration 30 keeps its anonymous volumes in its writable layer, and
+  they are not carried over as compose makes it again.
 - A full host disk shows in the container as I/O errors on the writable layer
   or a volume.
 - Every `write()` to a bind mount is a request to the host, about
@@ -208,9 +220,7 @@
   elsewhere, a scaled service's say, may be answered without it.
 - `compose up` stops a container it makes again before making the new one,
   as an address is one VM's at a time, so a service is down while it is
-  replaced; Docker Compose makes the new one first. Anonymous volumes live
-  in the container's writable layer, and go with it, where Docker Compose
-  carries them over to the new container.
+  replaced; Docker Compose makes the new one first.
 - `compose` takes no volume driver option but `shared`.
 - `compose` publishes ports on 127.0.0.1, or `RUNWHP_PUBLISH_ADDRESS`,
   unless an address is given, where Docker publishes them on every
@@ -265,14 +275,11 @@
   until `docker-api stop`, a logoff, or the end of a session whose job
   object keeps its processes in; `daemon enable --docker-api` has Windows
   start it.
-- An attached `docker run` of a container that writes as fast as it can,
-  64 MiB to a slow reader, can lose 0.1-3 MB of its output when other
-  guests keep the machine busy: TestDockerRun lost it in one of
-  iteration 27's two runs with 16 vCPUs, and in one of three beside two
-  guests spinning 16 vCPUs each, the other two outrunning their timeout;
-  iteration 26's build lost it in all three such runs; in iteration 29's
-  six runs of the matrix, it and TestAttachSlow, through `start -a`, each
-  lost 0.25-0.3 MB once with 16 vCPUs. Why is not yet known.
+- A container's runwhp stays until each client attached to it has read its
+  output, or gone, even after the container has stopped or been removed: a
+  client that never reads keeps it. A foreground run lets go of an attached
+  runwhp that takes nothing for 5 s after the container has ended, without
+  the rest of its output, which the log has.
 - Execs, attaches, log follows and event streams the API serves end with
   the server; the containers do not, nor the processes of execs started
   with `-d`, though their inspect no longer learns how they end.
@@ -424,9 +431,9 @@
   so it differs from Docker's for the same image.
 - `system prune` removes every kernel but the one this runwhp boots, so
   a runwhp of another version sharing the store fetches its kernel again.
-- `system prune --volumes` removes named volumes no container uses, where
-  Docker's removes only anonymous ones; runwhp's anonymous volumes live in
-  their containers' writable layers and go with them.
+- `cp`, `export` and `diff` of a created container that waits for a volume,
+  port or address a running one has fail, saying what holds it, where
+  Docker's work.
 - `container prune` stops the VMs of created containers to remove them,
   since a created container's VM is already booted.
 - Nothing is pruned on its own: the store grows until a prune or `rmi`.

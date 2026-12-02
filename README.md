@@ -22,7 +22,8 @@ stopped, signalled, attached to and run more commands in, and started
 again by Docker's restart policies, which `update` changes; runwhp's
 daemon, which Windows starts at boot and logon, starts them as Docker's
 daemon does, and runs them in a logon of its own that outlives the
-user's. Their logs carry the time of each
+user's. As Windows signs out or shuts down, they are stopped, not killed.
+Their logs carry the time of each
 line and are rotated. A container has half the
 machine's memory by default, but takes only what it uses, and gives back
 what it frees. Images, containers and volumes can be listed, measured and
@@ -280,11 +281,18 @@ its ID, its name, or any unique prefix of its ID.
 | `stats [--no-stream] [--format table\|json] [CONTAINER...]` | Show what running containers use, every second until Ctrl+C, or once with `--no-stream`; see [Memory](#memory) |
 | `top CONTAINER [-ef\|aux]` | List a running or paused container's processes, as `ps -ef` or `ps aux` shows them, with the guest's PIDs: every process in the guest but runwhp's init, from the `/proc` init holds, so an image needs no `ps` |
 | `port CONTAINER [PORT]` | List a running container's published ports as they were bound, or where one is |
-| `delete [-f] CONTAINER...` | Remove containers, with their writable layers, logs and anonymous volumes. A running one needs `-f`, which kills it first |
+| `delete [-f] [-v] CONTAINER...` | Remove containers, with their writable layers and logs, and with `-v` their anonymous volumes, which otherwise stay until `volume prune`. A running one needs `-f`, which kills it first |
 | `rename CONTAINER NAME` | Rename a container |
 
 A container made without `--name` gets one, an adjective and a noun, as
 Docker's do: `brisk_heron`.
+
+A created container's VM is booted as it is made, which takes its volumes'
+disks, its published ports and its addresses. If a running container has one
+of them, the new one stays `created` without a VM, and boots as it is
+started, as when Docker Compose makes a service's new container before it
+stops the old. If it still cannot have what it needs, `start` says what holds
+it, and the container stays created.
 
 States are runc's: `creating`, `created`, `running` and `stopped`, and
 runwhp's own `restarting`, for a container waiting to be started again by
@@ -323,8 +331,8 @@ from the console, in a process group of its own and, where the caller's
 job object allows, out of that job, so closing the terminal or the IDE
 leaves it running. A session whose job does not let its processes leave
 it, as some ssh servers and CI runners make, gets a warning, and its
-containers end with it. Logging off ends them as killing their runwhp
-would, unless [runwhp's daemon](#the-daemon) runs: it then starts those
+containers end with it. Logging off [stops them](#the-daemon), unless
+runwhp's daemon runs in a logon of its own: it then starts those
 runwhps itself, in a logon of its own that outlives the session that asked
 and its job. A container whose runwhp died
 is recorded as stopped, with exit code 255, by whoever looks next; its
@@ -383,7 +391,9 @@ attached to a container run in the foreground gets its output only. The
 container's output waits for the slowest attached runwhp once 1 MiB is
 queued for it, as Docker's waits for its attached clients, but goes to the
 container's log, or the console of the runwhp running it, first; a VM
-that stops leaves what it wrote last queued, rather than waiting. `start -a` boots a stopped container, attaches,
+that stops leaves what it wrote last queued, rather than waiting, and the
+attached get it however slowly they read, while the container can be started
+again or removed. `start -a` boots a stopped container, attaches,
 and only then starts its process, so its first output is not missed; it
 takes one container, and its output also goes to the container's log. `wait` prints how containers ended, once they have.
 
@@ -532,10 +542,30 @@ whose restart policy says to, as Docker's daemon chooses them:
 | `on-failure[:N]` | if it ended with a code other than 0, not by hand, within its N restarts |
 | `no` | never |
 
-A container that has never run, or was run with `--rm`, is not started. A
-container whose runwhp ended with a logoff, or a shutdown, ended with 255
-and not by hand, so all three policies start it again. The daemon starts
-four at a time; one that fails is logged, and the others go on.
+A container that has never run, or was run with `--rm`, is not started. One
+that a sign-out or a shutdown ended did not end by hand, so `always` and
+`unless-stopped` start it again, and `on-failure` does unless it exited
+with 0. The daemon starts four at a time; one that fails is logged, and the
+others go on.
+
+**Signing out and shutting down.** As Windows signs you out, restarts or
+shuts down, containers are stopped, as Docker's daemon stops its own as it
+ends: each gets its stop signal, and SIGKILL after its `--stop-timeout`, or
+10 s, and is recorded with its own exit code, so that a database shuts down
+cleanly. All of a store's are stopped at once, and then the servers of the
+volumes they shared. The time Windows gives bounds it:
+
+| Container | Stopped | At most |
+| --- | --- | --- |
+| in the background, in your session | at a sign-out, a restart or a shutdown | 20 s; Windows may show "Stopping container NAME", and forcing it on ends them at once |
+| run by the daemon that outlives a logoff, in session 0 | at a restart or a shutdown; a sign-out leaves it running | 4 s, as Windows gives such processes about 6 s |
+| in the foreground | as its console closes, through its stop signal | about 5 s |
+
+Session 0's containers are stopped by the daemon, so only while it runs. A
+container whose runwhp is killed, or that Windows ends first, is recorded
+with exit code 255, and replays its journal as it starts again.
+`RUNWHP_SHUTDOWN_STOP=0`, set where the container or the daemon is started,
+leaves them to that.
 
 **What it runs.** While the daemon runs, `run -d`, `create`, `start`,
 `restart`, a foreground run's hand-over and `docker-api start` have the
@@ -1049,11 +1079,30 @@ which the container gets as a disk of its own.
   `disk.ext4` on a directory.
 
 `-v PATH` alone, or `--mount type=volume` without a source, makes an
-anonymous volume: a directory of the container's own, in its writable
-layer, filled from the image in the same way, and removed with the
-container. Under a bind mount, as in
-`-v .:/app -v /app/node_modules`, it keeps that directory in the container
-rather than on the host.
+**anonymous volume**, and so does each `VOLUME` of the image that nothing is
+mounted on: a volume as any other, filled from the image in the same way,
+with 64 hexadecimal digits for a name. `postgres` or `redis` run without
+`-v` keeps its data there. Under a bind mount, as in
+`-v .:/app -v /app/node_modules`, it keeps that directory off the host.
+
+Anonymous volumes live as Docker's do. They stay through `stop` and
+`start`, and through `delete`, unless it is given `-v`; `volume prune`
+removes those no container mounts, running or stopped. A container made
+again by `compose up`, runwhp's or Docker's, takes over the old one's. One
+mounted by its name, with `-v NAME:PATH`, is not the container's to
+remove. With `--rm` they are directories in the container's writable layer
+instead, which cost nothing to make and go with it, and so is a `VOLUME`
+the guest has no device left for, with a warning.
+
+A `VOLUME` below a directory you mount is mounted over it, as in Docker.
+With `postgres:16`, whose `VOLUME` is `/var/lib/postgresql/data`, mount your
+volume on that path, not on `/var/lib/postgresql`. **Upgrading:** runwhp
+ignored `VOLUME` until iteration 30, so data that such a container wrote to
+your volume's `data` directory is hidden under the anonymous volume of the
+next container you make, not gone: mount the volume on the `VOLUME`'s own
+path. A container made before keeps its mounts and its anonymous
+directories as they were, and what is in those is not carried over when it
+is made again.
 
 `--tmpfs PATH[:OPTIONS]` mounts a tmpfs with mode 1777, `noexec`, `nosuid`
 and `nodev`, unless the options say otherwise with `mode=`, `exec`, `suid`
@@ -1062,11 +1111,11 @@ takes them. What it holds counts against `--memory`.
 
 | `runwhp volume` | |
 | --- | --- |
-| `create [--opt size=SIZE] [--opt shared=true] [NAME]` | Make a volume, from `1g` to `16t`; without a name, a random one; shared from the start with `shared=true` |
+| `create [--opt size=SIZE] [--opt shared=true] [NAME]` | Make a volume, from `1g` to `16t`; without a name, an anonymous one; shared from the start with `shared=true` |
 | `ls [-q]` | List volumes with their size, what they take on disk and whether they are shared |
 | `inspect NAME...` | Describe volumes as JSON, saying whether a container is using them, whether they are shared, and which containers their servers serve |
 | `rm NAME...` | Remove volumes and all they hold |
-| `prune -a [-f]` | Remove every volume no container uses, after asking unless `-f`. Without `-a` it removes nothing: anonymous volumes go with their containers |
+| `prune [-a] [-f]` | Remove the anonymous volumes no container uses, or with `-a` every volume none uses, after asking unless `-f` |
 
 #### Shared volumes
 
@@ -1100,9 +1149,9 @@ containers.
     server, as `network connect` boots a created container again. Docker
     Compose through the [Engine API](#docker-engine-api), which makes a
     project's containers before starting any, shares so.
-  - A container needing a volume a running container has is refused, as
-    before, but the volume is shared from then on: once that container
-    starts again, both can use it.
+  - A container started while a running one has the volume is refused, but
+    the volume is shared from then on: once the running one starts again,
+    both can use it. One only created meanwhile waits, and shares nothing.
   - `volume create --opt shared=true`, `--mount volume-opt=shared=true`,
     compose's `driver_opts: {shared: "true"}` and the API's driver option
     `shared` share a volume from the start.
@@ -1199,10 +1248,10 @@ given `-f`.
 - **Kernels.** `system prune` removes every kernel but the one this runwhp
   boots and any a container was given from the store with `--kernel`. A
   runwhp of another version that boots one of those fetches it again.
-- **Volumes.** `system prune --volumes` removes every volume no container
-  uses, running or not, and what is in it, as `volume prune -a` does.
-  Docker's removes only anonymous volumes, which runwhp keeps in their
-  containers' writable layers.
+- **Volumes.** `volume prune` and `system prune --volumes` remove the
+  anonymous volumes no container uses, running or not, and what is in them.
+  Only `volume prune -a` removes named ones. `container prune` keeps the
+  anonymous volumes of what it removes, as `delete` does.
 - **Prunes while runwhp pulls and runs.** A pull holds the store's lock
   until its image is recorded, and a run or create until its container
   is, so that no prune removes layers one has stored or resolved but not
@@ -1217,7 +1266,7 @@ given `-f`.
 | `image prune [-a] [-f]` | Remove dangling images and layers, or with `-a` every image no container uses |
 | `container prune [-f]` | Remove stopped and created containers. `container ls` and `container rm` are `list` and `delete` |
 | `system df [-v] [--format table\|json]` | Show what images, containers, volumes and kernels take, and what pruning would free; with `-v`, each of them |
-| `system prune [-a] [--volumes] [-f]` | Remove stopped and created containers, dangling images (with `-a`, unused ones), old kernels, temporary files, and with `--volumes` unused volumes |
+| `system prune [-a] [--volumes] [-f]` | Remove stopped and created containers, dangling images (with `-a`, unused ones), old kernels, temporary files, and with `--volumes` unused anonymous volumes |
 
 ### Images in and out
 
@@ -1439,9 +1488,9 @@ lowercased.
 
 | Command | |
 | --- | --- |
-| `up [-d] [--build] [--no-build] [--pull P] [--force-recreate] [--no-recreate] [--no-deps] [--no-start] [--remove-orphans] [--scale S=N]... [--wait] [--wait-timeout S] [--abort-on-container-exit] [--exit-code-from S] [-t S] [--no-log-prefix] [--no-color] [--timestamps] [SERVICE...]` | Build and pull what is missing, make the networks and volumes, create each service's containers in dependency order, and start them, each once what it `depends_on` is started, healthy or completed successfully. Without `-d`, follow their output, `NAME  \| line`, until they stop or Ctrl+C stops them, a second Ctrl+C killing them |
-| `down [-v] [--rmi local\|all] [--remove-orphans] [-t S]` | Stop the containers, dependents first, and remove them and the networks the project made; `-v` its volumes too, `--rmi` its images |
-| `create`, `start`, `stop [-t S]`, `restart [-t S]`, `kill [-s SIG]`, `pause`, `unpause`, `rm [-f] [-s]` | As their Docker Compose namesakes, on the services named or all |
+| `up [-d] [--build] [--no-build] [--pull P] [--force-recreate] [--no-recreate] [--no-deps] [--no-start] [--remove-orphans] [--scale S=N]... [--wait] [--wait-timeout S] [--abort-on-container-exit] [--exit-code-from S] [-t S] [--no-log-prefix] [--no-color] [--timestamps] [-V] [SERVICE...]` | Build and pull what is missing, make the networks and volumes, create each service's containers in dependency order, and start them, each once what it `depends_on` is started, healthy or completed successfully. Without `-d`, follow their output, `NAME  \| line`, until they stop or Ctrl+C stops them, a second Ctrl+C killing them. A container made again keeps its anonymous volumes; `-V` gives it new ones |
+| `down [-v] [--rmi local\|all] [--remove-orphans] [-t S]` | Stop the containers, dependents first, and remove them and the networks the project made; `-v` its volumes and its containers' anonymous ones too, `--rmi` its images |
+| `create`, `start`, `stop [-t S]`, `restart [-t S]`, `kill [-s SIG]`, `pause`, `unpause`, `rm [-f] [-s] [-v]` | As their Docker Compose namesakes, on the services named or all |
 | `ps [-a] [-q] [--services] [--status S] [--format table\|json] [SERVICE...]` | List the project's containers, running ones without `-a` |
 | `logs [-f] [-t] [-n N] [--since T] [--until T] [--index N] [--no-color] [--no-log-prefix] [SERVICE...]` | Print their output, each line after its container's name |
 | `exec [-d] [-T] [-e] [-u] [-w] [--index N] SERVICE COMMAND...` | Run a command in a service's running container, with a terminal when stdin is a console, unless `-T` |
@@ -1545,7 +1594,10 @@ pulls it and asks again, so `docker run` pulls as it does against Docker. A
 bare `-e KEY` is the client's to resolve, and one it did not is dropped.
 Containers boot runwhp's kernel, or the server's `RUNWHP_KERNEL`, never
 with `--module`. A created container's VM is already booted, as runwhp's
-`create` boots one, where Docker's created containers take nothing.
+`create` boots one, where Docker's created containers take nothing; if a
+running container has the volume, port or address it needs, it boots as it
+is started. `rm -v` removes anonymous volumes, and `volume prune` those
+unused, as with Docker.
 
 **Streams.** Attaches and execs take the connection over, as Docker's do,
 and carry the container's output in Docker's multiplexed framing, which is
@@ -1910,7 +1962,8 @@ bzImage.
    balloon hands the guest's free page reports to runwhp, which gives
    those chunks back to Windows. When the process
    exits, init kills whatever is left, `runwhp exec`'s processes included,
-   waits for the last output to reach the ports, reports how it ended, and
+   tells the host so, waits for the last output to reach the ports for as
+   long as it moves, reports how it ended, and
    resets the machine, which ends the VMM. First it freezes each volume's
    file system, and a kept writable layer's, which writes it back and
    empties its journal, and writes back the bind mounts' file systems, but

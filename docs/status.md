@@ -1,5 +1,18 @@
 # Status
 
+- **Iteration 30** (2026-12-03): nothing lost. An attached client gets all of
+  a container's output, however slowly it reads, where a reader below about
+  1 MiB/s lost the end of it, without a word; `exec` too. Anonymous volumes,
+  `-v PATH` and each `VOLUME` of an image, are volumes of their own, so that
+  `postgres` without a `-v` keeps its data through `stop`, `start` and
+  `delete`, until `volume prune` or `delete -v`, as with Docker, and through a
+  `compose up` that makes it again, runwhp's or Docker's. Docker Compose can
+  now make a service's new container while the old one has its volume or
+  port: the new one waits, created, without a VM, and boots as it is started.
+  And as Windows signs out, restarts or shuts down, containers are stopped
+  with their stop signal and their own exit code, rather than killed. See
+  [Volumes](../README.md#volumes), [The daemon](../README.md#the-daemon) and
+  [Iteration 30 results](#iteration-30-results).
 - **Iteration 29** (2026-12-01): shared volumes got fast. Each request
   hands itself on fewer times: the server's guest serves what it reads as
   it reads it, and keeps its vCPUs from halting a while after each
@@ -2896,3 +2909,81 @@ and 168 s, 259 s and 266 s, and 227 s and 232 s, and nerdctl's tests
 each lost some of an attached container's output once with 16 vCPUs, as
 in iteration 27, and TestBindWatchOwnWrites and TestRemovedWhenKilled
 each failed once with one, neither again in six runs alone.
+
+## Iteration 30 results
+
+Measured on the test machine with runwhp's kernel, from Git Bash, the store
+on ReFS (`E:`). "Iteration 29" is that iteration's build, run in turn with
+this one, 11 runs each unless said; medians.
+
+| Measurement | Iteration 29 | Iteration 30 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 187 ms | 181 ms |
+| `run --rm` of an image with one `VOLUME` | 180 ms | 181 ms |
+| `run -d` of `alpine:3.20` | 189 ms | 190 ms |
+| `run -d` of an image with one `VOLUME` | 188 ms | 211 ms, its volume made |
+| 64 MiB through an attached `run`, 40 runs each, which fall in two groups | 23 at 433-677 ms, 17 at 881-980 ms | 28 at 439-491 ms, 12 at 891-974 ms |
+| a background container's runwhp, private memory | 141.0 MB | 136.7 MB, its window made |
+
+A new anonymous volume takes 412 KiB on ReFS. runwhp.exe is 25.13 MB, 0.07
+MB more than in iteration 29, and runwhp-init 3.81 MB, 0.01 MB more.
+
+Output of a container that had ended, at 60 KiB/s:
+
+| Measurement | Iteration 29 | Iteration 30 |
+| --- | --- | --- |
+| `start -a` of 2 MiB | 209,100 bytes | all of it |
+| `exec` writing 1 MiB | 774,196 bytes | all of it |
+
+Docker Compose, changing a service with a published port and bringing it up
+again, failed with iteration 29's build, "Only one usage of each socket
+address": it makes the new container while the old one runs. It now works,
+with a named volume, an anonymous one and one of the image's carried over,
+and the named one not shared for it. `postgres:16-alpine` and
+`redis:7-alpine` with no `-v`, made again by runwhp's `compose up`, kept
+their rows and keys, postgres with no recovery.
+
+At the end of a session, as `TestEndSession` sends it, three containers on
+one shared volume stopped in 1.1 s in all, one of which took a second to do
+so and one of which had to be killed after its `--stop-timeout 1`. What
+Windows itself gives, a probe measured through a sign-out, a restart and a
+shutdown: see [findings](findings.md).
+
+Not done: nerdctl's containers are not stopped as a session ends, and
+`on-failure` containers that exit with 0 at a shutdown
+stay stopped, as with Docker. Anonymous volumes of containers made before
+this iteration are not carried over.
+
+The new tests cover:
+
+- **Output:** a client reading slowly after the container has ended, one
+  that takes nothing, the container's lock let go meanwhile, and a new run
+  joining the pipe the last one's clients still read; init's relays, moving,
+  stalled and ended; and, end to end, readers needing 8 s more through
+  `start -a`, `docker run` and `exec`.
+- **Waiting containers:** each thing one can be without, started while it is
+  another's and once it is free, stopped, deleted, connected to a network
+  and copied from meanwhile; and Docker Compose making a service again.
+- **Anonymous volumes:** an image's `VOLUME`s against what the user mounts,
+  on them, above them and with `--rm`, and over the guest's device limit;
+  filled from the image, kept and removed by each command that can; a
+  volume mounted by its name left alone; both composes carrying them over,
+  `up -V`, `down` and `down -v`; and BuildKit's builders and Testcontainers
+  leaving none behind.
+- **The end of a session:** what it records of a container running, waiting
+  to start again, stopped by hand already or in another session; and, end
+  to end, the messages Windows sends, cancelled and not, with the daemon
+  starting afterwards what it should. The notice to the daemon in session 0
+  cannot be sent by a test.
+
+The end-to-end suite turned up two tests to fix: TestWait let its first
+container end as the second booted, and the Dev Containers CLI, run twice at
+once, renames one file in the temp directory the two share.
+
+The whole suite passes with 1, the default and 16 vCPUs on runwhp's kernel,
+and on the WSL kernel with its vsock modules, nerdctl's tests included, with
+the stores on ReFS (`E:`) but for nerdctl's, on NTFS: two runs of the matrix,
+taking 196 s and 185 s, 189 s and 191 s, 296 s and 266 s, and 241 s and
+231 s, and nerdctl's tests 18-19 s each time. TestAttachSlow,
+TestAttachVerySlow, TestDockerRun and TestExecSlow also passed 20 of 20
+times each beside two guests spinning six vCPUs each.
