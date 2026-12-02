@@ -168,6 +168,81 @@ func TestNoServer(t *testing.T) {
 	}
 }
 
+// TestJoin checks that a pipe whose listener is gone, but not its
+// connections, can be joined, and that clients then reach the new listener,
+// whoever made the pipe, while the connection made before goes on.
+func TestJoin(t *testing.T) {
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := winio.ListenPipe(pipeName(t), &winio.PipeConfig{SecurityDescriptor: "O:" + u.User.Sid.String() + sddl(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, _ := old.Accept()
+		accepted <- c
+	}()
+	c1, err := Dial(context.Background(), pipeName(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	s1 := <-accepted
+	defer s1.Close()
+	old.Close()
+	if l, err := Listen(pipeName(t), sddl(t), 4096); err == nil {
+		l.Close()
+		t.Fatal("a pipe with a connection left is served as if new")
+	}
+	l, err := Join(pipeName(t), sddl(t), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for range 3 {
+		go func() {
+			c, err := l.Accept()
+			if err == nil {
+				io.WriteString(c, "new")
+				c.Close()
+			}
+		}()
+		c2, err := Dial(context.Background(), pipeName(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := io.ReadAll(c2); string(b) != "new" || err != nil {
+			t.Errorf("the joined pipe's client got %q, %v", b, err)
+		}
+		c2.Close()
+	}
+	go func() {
+		io.WriteString(s1, "old")
+		s1.Close()
+	}()
+	if b, err := io.ReadAll(c1); string(b) != "old" || err != nil {
+		t.Errorf("the old connection got %q, %v", b, err)
+	}
+}
+
+// TestOwnPipe checks that what another user owns is told from this user's
+// own, with the Windows directory standing in for a pipe.
+func TestOwnPipe(t *testing.T) {
+	name, _ := windows.UTF16PtrFromString(os.Getenv("SystemRoot"))
+	h, err := windows.CreateFile(name, windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	if err := ownPipe(h); err == nil {
+		t.Error("what another user owns passes for this user's")
+	}
+}
+
 func TestListenTwice(t *testing.T) {
 	l, err := Listen(pipeName(t), sddl(t), 4096)
 	if err != nil {

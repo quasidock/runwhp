@@ -26,7 +26,7 @@ type stdio struct {
 	child           []*os.File // the process's fds 0, 1 and 2
 	closeAfterStart []*os.File // init's copies of the process's ends
 	master          *os.File   // the pty master, with a terminal
-	outputs         sync.WaitGroup
+	outputs         []*output
 }
 
 // newStdio sets up the process's standard streams and starts relaying them.
@@ -98,11 +98,9 @@ func (s *stdio) fds() []uintptr {
 }
 
 func (s *stdio) output(port, src *os.File) {
-	s.outputs.Add(1)
-	go func() {
-		defer s.outputs.Done()
-		relay(port, src)
-	}()
+	o := &output{dst: port, src: src, ended: make(chan struct{})}
+	s.outputs = append(s.outputs, o)
+	go o.relay()
 }
 
 // started closes init's copies of the process's ends, so that the output
@@ -113,26 +111,131 @@ func (s *stdio) started() {
 	}
 }
 
-// wait waits up to limit for the output relays to pass on what is left.
+// wait waits, once the process has ended, until its output has been passed
+// on, however slowly the host takes it. It waits for the output to end as
+// well, as it does once no process has it open, but no longer than limit: a
+// process left behind may keep it open. It reports whether it ended.
 func (s *stdio) wait(limit time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		s.outputs.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return true
-	case <-time.After(limit):
-		return false
+	deadline := time.After(limit)
+	ended := true
+	for _, o := range s.outputs {
+		owed := o.owed()
+		select {
+		case <-o.ended:
+			continue
+		case <-deadline:
+			// The rest get no more time than it takes to pass on what the
+			// process wrote.
+			deadline = closedTimer
+		}
+		if !o.waitPassed(owed) {
+			ended = false
+		}
+	}
+	return ended
+}
+
+// closedTimer is a deadline that has passed.
+var closedTimer = func() <-chan time.Time {
+	c := make(chan time.Time)
+	close(c)
+	return c
+}()
+
+// output passes on one of a process's output streams.
+type output struct {
+	dst, src *os.File
+	ended    chan struct{} // closed once src has ended, and all of it is passed on
+
+	mu     sync.Mutex
+	taken  int64 // read from src
+	passed int64 // and written to dst, or dropped, dst having failed
+}
+
+// outputMoved counts the bytes of output passed on, whoever's they are.
+var outputMoved atomic.Int64
+
+// owed is how much of the stream has been read once all that waits in src
+// now has been: a stream's reads hold the lock, so none is in between.
+func (o *output) owed() int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var waiting int32
+	if err := ioctl(o.src, syscall.TIOCINQ, unsafe.Pointer(&waiting)); err != nil {
+		debugf("what waits in %s: %v", o.src.Name(), err)
+	}
+	return o.taken + int64(waiting)
+}
+
+// waitPassed waits until the stream has been passed on up to owed, or has
+// ended, which it reports.
+func (o *output) waitPassed(owed int64) bool {
+	t := time.NewTicker(5 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-o.ended:
+			return true
+		default:
+		}
+		o.mu.Lock()
+		passed := o.passed
+		o.mu.Unlock()
+		if passed >= owed {
+			return false
+		}
+		<-t.C
 	}
 }
 
-// relay copies src to dst until src ends: end of file for a pipe or a port,
-// EIO for a pty master whose last slave is closed. If dst fails, it keeps
-// reading and drops the data, so that the writer on the other side of src is
-// not left blocked. Reads of up to 64 KiB, a pipe's capacity, turn many
-// small writes by the process into few writes to the port.
+// relay copies src to dst until src ends: end of file for a pipe, EIO for a
+// pty master whose last slave is closed. If dst fails, it keeps reading and
+// drops the data, so that the process is not left blocked. Reads of up to 64
+// KiB, a pipe's capacity, turn many small writes by the process into few
+// writes to dst.
+func (o *output) relay() {
+	defer close(o.ended)
+	rc, err := o.src.SyscallConn()
+	if err != nil {
+		logf("relaying %s: %v", o.src.Name(), err)
+		return
+	}
+	buf := make([]byte, 64<<10)
+	failed := false
+	for {
+		var n int
+		var rerr error
+		if err := rc.Read(func(fd uintptr) bool {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			for {
+				if n, rerr = syscall.Read(int(fd), buf); rerr != syscall.EINTR {
+					break
+				}
+			}
+			if n > 0 {
+				o.taken += int64(n)
+			}
+			return rerr != syscall.EAGAIN
+		}); err != nil || rerr != nil || n <= 0 {
+			return
+		}
+		if !failed {
+			if _, err := o.dst.Write(buf[:n]); err != nil {
+				debugf("relay to %s: %v", o.dst.Name(), err)
+				failed = true
+			}
+		}
+		o.mu.Lock()
+		o.passed += int64(n)
+		o.mu.Unlock()
+		outputMoved.Add(int64(n))
+	}
+}
+
+// relay copies a process's input from src, a port or a connection, to dst
+// until src ends. If dst fails, it keeps reading and drops the data, so that
+// the writer on the other side of src is not left blocked.
 func relay(dst, src *os.File) {
 	buf := make([]byte, 64<<10)
 	failed := false

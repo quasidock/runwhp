@@ -174,6 +174,17 @@ func TestDockerRun(t *testing.T) {
 	if err := cmd.Run(); err != nil || slow.n != 64<<20 {
 		t.Errorf("run of 64 MiB attached: %v, %d bytes", err, slow.n)
 	}
+	// One that reads for seconds after the container, or the command, ends.
+	_, wait := slowStart(t, d.cmd(nil, "run", "--rm", img, "sh", "-c", "head -c 1048576 /dev/zero; exit 3"))
+	if code := wait(); code != 3 {
+		t.Errorf("run read slowly: exit %d", code)
+	}
+	d.dok("run", "-d", "--name", "slowexec", img, "sleep", "300")
+	_, wait = slowStart(t, d.cmd(nil, "exec", "slowexec", "sh", "-c", "head -c 1048576 /dev/zero; exit 3"))
+	if code := wait(); code != 3 {
+		t.Errorf("exec read slowly: exit %d", code)
+	}
+	d.dok("rm", "-f", "slowexec")
 	out := d.dok("run", "--rm", "-e", "A=1", "-w", "/tmp", "-u", "nobody", "--hostname", "box", img, "sh", "-c", "echo $A $(pwd) $(id -u) $(hostname)")
 	if out != "1 /tmp 65534 box\n" {
 		t.Errorf("env, workdir, user, hostname: %q", out)

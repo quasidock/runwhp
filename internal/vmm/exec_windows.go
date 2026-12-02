@@ -95,7 +95,12 @@ func StartExec(ctx context.Context, dial ExecDialer, ex *guestspec.Exec, streams
 			s.outputs.Add(1)
 			go func() {
 				defer s.outputs.Done()
-				io.Copy(out, sr)
+				if _, err := io.Copy(out, sr); err != nil {
+					// Nobody takes the output any more: it is dropped, so
+					// that neither the process nor init, which says how it
+					// ended once its output is passed on, waits for it.
+					io.Copy(io.Discard, sr)
+				}
 			}()
 		case guestspec.PortStdin:
 			in := streams.Stdin
@@ -180,16 +185,13 @@ func (s *ExecSession) Started() (int, error) {
 // Done is closed once the session has ended.
 func (s *ExecSession) Done() <-chan struct{} { return s.done }
 
-// Wait waits for the process to exit, then for the last of its output,
-// at most 2 s more, and returns its exit code.
+// Wait waits for the process to exit, then for the last of its output to
+// have been written, however long that takes, and returns its exit code.
+// init ends the streams before it says how the process ended, and the
+// container's end, or Close, ends them too.
 func (s *ExecSession) Wait() (int, error) {
 	<-s.done
-	outputs := make(chan struct{})
-	go func() { s.outputs.Wait(); close(outputs) }()
-	select {
-	case <-outputs:
-	case <-time.After(2 * time.Second):
-	}
+	s.outputs.Wait()
 	if s.result.Error != "" {
 		return s.result.Exit, errors.New(s.result.Error)
 	}

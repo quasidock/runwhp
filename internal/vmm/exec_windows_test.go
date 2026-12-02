@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
@@ -115,6 +116,41 @@ func TestExecSession(t *testing.T) {
 	}
 	if f.exec == nil || f.exec.Args[0] != "cat" {
 		t.Errorf("init got exec %+v", f.exec)
+	}
+}
+
+// failingWriter takes nothing.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// TestExecSessionOutput checks that a session waits for a slow writer to
+// take all of the output, however long after the exit, and that one that
+// fails holds up neither the guest nor the session.
+func TestExecSessionOutput(t *testing.T) {
+	const total = 1 << 20
+	f := &fakeExecServer{t: t, streams: []string{guestspec.PortStdout, guestspec.PortStderr}}
+	f.serve = func(ctl *json.Encoder, _ *bufio.Reader, s map[string]net.Conn) {
+		ctl.Encode(guestspec.ExecEvent{Started: true, Pid: 7})
+		ctl.Encode(guestspec.ExecEvent{Exited: true, Exit: 3})
+		for _, c := range s {
+			if _, err := c.Write(bytes.Repeat([]byte("x"), total)); err != nil {
+				t.Errorf("the guest's write: %v", err)
+			}
+			c.Close()
+		}
+	}
+	slow := &slowSink{delay: 2 * time.Millisecond}
+	sess, err := StartExec(context.Background(), f.dial, &guestspec.Exec{Args: []string{"true"}},
+		ExecStreams{Stdout: slow, Stderr: failingWriter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := sess.Wait(); code != 3 || err != nil {
+		t.Errorf("exit %d, %v", code, err)
+	}
+	if n := slow.buf.Len(); n != total {
+		t.Errorf("the slow writer got %d bytes", n)
 	}
 }
 

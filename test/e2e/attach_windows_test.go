@@ -3,11 +3,13 @@
 package e2e
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -134,6 +136,90 @@ func TestAttachSlow(t *testing.T) {
 	}
 	if r := cli(t, "logs", name); len(r.stdout) != total {
 		t.Errorf("logs: %d bytes", len(r.stdout))
+	}
+}
+
+// slowStart begins cmd, whose reader needs some 8 s for the 1 MiB it is to
+// get, and returns what it has got, and wait, which waits for cmd to end.
+func slowStart(t *testing.T, cmd *exec.Cmd) (got func() int64, wait func() int) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr syncBuffer
+	cmd.Stdout, cmd.Stderr = w, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	var n atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer r.Close()
+		for buf := make([]byte, 16<<10); ; time.Sleep(125 * time.Millisecond) {
+			m, err := io.ReadFull(r, buf)
+			n.Add(int64(m))
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return n.Load, func() int {
+		t.Helper()
+		<-done
+		code := exitCode(cmd.Wait())
+		if n := n.Load(); n != 1<<20 {
+			t.Errorf("%q: %d bytes of %d, exit %d, stderr %q", cmd.Args[1:], n, 1<<20, code, stderr.String())
+		}
+		return code
+	}
+}
+
+// TestAttachVerySlow checks that an attached runwhp that reads for seconds
+// after the container has ended gets every byte, and its exit code; and that
+// the container can be started again, and deleted, meanwhile.
+func TestAttachVerySlow(t *testing.T) {
+	parallel(t)
+	script := []string{alpine, "sh", "-c", "head -c 1048576 /dev/zero; exit 3"}
+	name := newName(t)
+	created(t, append([]string{"--name", name}, script...)...)
+	got, wait := slowStart(t, command(t, "start", "-a", name))
+	waitStatus(t, name, "stopped", 30*time.Second)
+	if r := cli(t, "start", name); r.code != 0 {
+		t.Errorf("start while its last run's output is read: %+v", r)
+	}
+	if s := waitStatus(t, name, "stopped", 30*time.Second); exitCodeOf(s) != 3 {
+		t.Errorf("the second run: %+v", s)
+	}
+	if r := cli(t, "logs", name); len(r.stdout) != 2<<20 {
+		t.Errorf("logs: %d bytes", len(r.stdout))
+	}
+	if r := cli(t, "delete", name); r.code != 0 {
+		t.Errorf("delete while its output is read: %+v", r)
+	}
+	if n := got(); n == 1<<20 {
+		t.Error("all had been read by then: the test shows nothing")
+	}
+	if code := wait(); code != 3 {
+		t.Errorf("start -a: exit %d", code)
+	}
+
+	// With --rm, the container goes once it ends, not once it is read.
+	name = newName(t)
+	created(t, append([]string{"--rm", "--name", name}, script...)...)
+	got, wait = slowStart(t, command(t, "start", "-a", name))
+	for deadline := time.Now().Add(30 * time.Second); cli(t, "state", name).code == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a container to be removed is still there")
+		}
+	}
+	if n := got(); n == 1<<20 {
+		t.Error("--rm: all had been read by then: the test shows nothing")
+	}
+	if code := wait(); code != 3 {
+		t.Errorf("start -a of a --rm container: exit %d", code)
 	}
 }
 

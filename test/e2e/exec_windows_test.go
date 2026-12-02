@@ -61,6 +61,16 @@ func TestExec(t *testing.T) {
 	}
 }
 
+// TestExecSlow checks that a runwhp exec whose output is read for seconds
+// after the command has ended gets every byte.
+func TestExecSlow(t *testing.T) {
+	parallel(t)
+	_, wait := slowStart(t, command(t, "exec", running(t), "sh", "-c", "head -c 1048576 /dev/zero; exit 3"))
+	if code := wait(); code != 3 {
+		t.Errorf("exec: exit %d", code)
+	}
+}
+
 func TestExecNotRunning(t *testing.T) {
 	parallel(t)
 	name := newName(t)

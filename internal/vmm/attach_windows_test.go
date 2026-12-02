@@ -3,8 +3,11 @@
 package vmm
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -233,6 +236,124 @@ func TestOutputHubDetach(t *testing.T) {
 	out.Write([]byte("unseen"))
 	if stdout, _, exit := s.frames(t); stdout != "seen" || exit != nil {
 		t.Errorf("detached client got %q, exit %q", stdout, exit)
+	}
+}
+
+// attachTest attaches a connection to a running container of s, reads its
+// reply, and returns the connection, and a channel closed once attach has
+// returned.
+func attachTest(t *testing.T, s *Supervisor) (net.Conn, *bufio.Reader, <-chan struct{}) {
+	t.Helper()
+	client, server := net.Pipe()
+	s.conns.Add(1)
+	answered := sync.OnceFunc(s.conns.Done)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		defer answered()
+		defer server.Close()
+		s.attach(server, bufio.NewReader(server), container.Request{}, answered)
+	}()
+	t.Cleanup(func() { client.Close() })
+	r := bufio.NewReader(client)
+	var rep container.Reply
+	line, err := r.ReadBytes('\n')
+	if err != nil || json.Unmarshal(line, &rep) != nil || !rep.OK {
+		t.Fatalf("attach: %q, %v", line, err)
+	}
+	return client, r, returned
+}
+
+// TestAttachDrains checks that a container that has ended gives up its lock
+// while an attached runwhp still reads, that the runwhp then gets every byte
+// and the exit frame, and that the supervisor ends only then.
+func TestAttachDrains(t *testing.T) {
+	s := testSupervisor(t, "no")
+	b := s.beginBoot(testProxy(t))
+	s.started(b, 1)
+	_, r, returned := attachTest(t, s)
+	out := s.hub.wrap(container.Stdout, nil)
+	const total = attachBacklog / 2
+	chunk := bytes.Repeat([]byte("x"), 8<<10)
+	for range total / len(chunk) {
+		out.Write(chunk)
+	}
+	s.endBoot(b, 3, nil)
+	finished := make(chan struct{})
+	go func() { s.finish(); close(finished) }()
+
+	// Nothing has been read yet, and the lock is free all the same.
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+		lock, err := s.store.Lock(s.rec)
+		if err == nil {
+			lock.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the lock while a client drains: %v", err)
+		}
+	}
+	got := 0
+	for {
+		kind, p, err := container.ReadFrame(r)
+		if err != nil {
+			t.Fatalf("after %d bytes: %v", got, err)
+		}
+		if kind == container.AttachExit {
+			var rep container.Reply
+			if err := json.Unmarshal(p, &rep); err != nil || rep.ExitCode != 3 {
+				t.Errorf("the exit frame: %s, %v", p, err)
+			}
+			break
+		}
+		got += len(p)
+		select {
+		case <-finished:
+			t.Fatalf("the supervisor ended after %d bytes", got)
+		default:
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got != total {
+		t.Errorf("the client got %d of %d bytes", got, total)
+	}
+	for what, c := range map[string]<-chan struct{}{"attach": returned, "the supervisor": finished} {
+		select {
+		case <-c:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s did not end once its client had everything", what)
+		}
+	}
+}
+
+// TestAttachDrainEnds checks what ends the wait for a client that reads
+// nothing: its going away, or, in the foreground, its having stalled.
+func TestAttachDrainEnds(t *testing.T) {
+	for _, stall := range []time.Duration{0, 100 * time.Millisecond} {
+		s := testSupervisor(t, "no")
+		s.drainStall = stall
+		b := s.beginBoot(testProxy(t))
+		s.started(b, 1)
+		client, _, returned := attachTest(t, s)
+		s.hub.wrap(container.Stdout, nil).Write([]byte("unread"))
+		s.endBoot(b, 0, nil)
+		finished := make(chan struct{})
+		go func() { s.finish(); close(finished) }()
+		if stall == 0 {
+			select {
+			case <-finished:
+				t.Error("the supervisor ended with a client still to read")
+			case <-time.After(300 * time.Millisecond):
+			}
+			client.Close()
+		}
+		for what, c := range map[string]<-chan struct{}{"attach": returned, "the supervisor": finished} {
+			select {
+			case <-c:
+			case <-time.After(5 * time.Second):
+				t.Errorf("stall %v: %s did not end", stall, what)
+			}
+		}
 	}
 }
 

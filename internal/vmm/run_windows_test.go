@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,13 @@ func TestEventWriter(t *testing.T) {
 		t.Errorf("status = %+v, %v", st, ok)
 	}
 	// An exit of 0 has no exit field.
+	ended := 0
+	w = eventWriter{onEnded: func() { ended++ }}
+	io.WriteString(&w, `{"ended":true}`+"\n"+`{"exited":true,"exit":3}`+"\n")
+	if ended != 1 {
+		t.Errorf("onEnded called %d times", ended)
+	}
+
 	w = eventWriter{}
 	w.Write([]byte("{\"exited\":true}\n"))
 	if st, ok := w.get(); !ok || st.Exit != 0 {

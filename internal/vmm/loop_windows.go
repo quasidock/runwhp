@@ -188,6 +188,7 @@ type Foreground struct {
 // over to, and this one returns how it ended.
 func (s *Supervisor) RunForeground(ctx context.Context, o Foreground) (int, error) {
 	s.streams(&o.IO, false, false) // its input stays this console's
+	s.drainStall = attachStall
 	s.policy = s.rec.Config.Restart
 	s.backoff = o.Backoff
 	b := s.beginBoot(o.Proxy)
@@ -201,6 +202,7 @@ func (s *Supervisor) RunForeground(ctx context.Context, o Foreground) (int, erro
 		}
 		herr := s.handOff(ctx, delay, o.HandOff)
 		if herr == nil {
+			s.draining.Wait()
 			return code, err
 		}
 		errorf("could not hand container %s over to start it again: %v", s.rec.Short(), herr)

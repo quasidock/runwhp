@@ -79,9 +79,9 @@ func startExecServer(spec *guestspec.Spec) *execServer {
 	return s
 }
 
-// wait waits up to limit for every session to report how its process
-// ended. Init calls it once the container's process has ended and
-// everything has been killed.
+// wait waits for every session to report how its process ended, until none
+// has passed any output on for limit. Init calls it once the container's
+// process has ended and everything has been killed.
 func (s *execServer) wait(limit time.Duration) {
 	if s == nil {
 		return
@@ -91,10 +91,18 @@ func (s *execServer) wait(limit time.Duration) {
 		s.active.Wait()
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(limit):
-		logf("runwhp exec sessions still reporting %v after the container ended", limit)
+	for moved := outputMoved.Load(); ; {
+		select {
+		case <-done:
+			return
+		case <-time.After(limit):
+		}
+		now := outputMoved.Load()
+		if now == moved {
+			logf("runwhp exec sessions still reporting, and passing nothing on, %v after the container ended", limit)
+			return
+		}
+		moved = now
 	}
 }
 
@@ -259,7 +267,7 @@ func (s *execServer) run(ctl *os.File, ex *guestspec.Exec) {
 	go e.control(pid, streams.master)
 	code := exitCode(<-done)
 	if !streams.wait(2 * time.Second) {
-		debugf("runwhp exec %s: output still pending 2 s after the process ended", e.id)
+		debugf("runwhp exec %s: its output is still open 2 s after the process ended", e.id)
 	}
 	for _, f := range e.streams {
 		f.Close()

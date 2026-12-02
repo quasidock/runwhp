@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quasidock/runwhp/internal/container"
@@ -25,13 +26,22 @@ import (
 // before it waits, so the log is never behind what attached runwhps got.
 const attachBacklog = 1 << 20
 
+// attachStall is how long a runwhp attached to a container run in the
+// foreground may read nothing, once the container has ended, before it is
+// let go: the foreground run ends with its container, not with whatever
+// else is attached. A container's runwhp in the background waits for each
+// attached runwhp for as long as it has its connection open.
+var attachStall = 5 * time.Second
+
 // outputHub passes the container's output on to attached runwhps.
 type outputHub struct {
 	mu      sync.Mutex
 	clients map[*attachClient]bool
-	// released is closed once the guest has stopped: what it wrote then
-	// is queued without waiting, so that its devices drain, and the VM
-	// goes, however slowly attached runwhps read.
+	// released is closed once the container's processes have ended, or
+	// the guest has stopped: what is left of the output, as much as the
+	// guest's pipes and the console's queue hold, is queued without
+	// waiting, so that it is all in the log, and the VM goes, however
+	// slowly attached runwhps read.
 	released chan struct{}
 	free     bool // released is closed
 }
@@ -49,7 +59,8 @@ func (h *outputHub) hold() {
 	h.mu.Unlock()
 }
 
-// release stops the output waiting for attached runwhps, as the VM stops.
+// release stops the output waiting for attached runwhps, as the container
+// ends.
 func (h *outputHub) release() {
 	h.mu.Lock()
 	if !h.free {
@@ -128,6 +139,7 @@ type attachClient struct {
 	wake  chan struct{}
 	space chan struct{} // signalled as the writer takes the queue
 	done  chan struct{} // closed once the writer has stopped
+	sent  atomic.Uint64 // frames written
 
 	mu     sync.Mutex
 	queue  [][]byte
@@ -226,10 +238,36 @@ func (c *attachClient) write() {
 			if _, err := c.w.Write(f); err != nil {
 				return
 			}
+			c.sent.Add(1)
 		}
 		if exit != nil {
 			c.w.Write(exit)
 			return
+		}
+	}
+}
+
+// drain waits, once the client is finished, until its writer has sent
+// everything, or gone is closed, or, with a stall, the client has taken
+// nothing for that long.
+func (c *attachClient) drain(gone <-chan struct{}, stall time.Duration) {
+	var expired <-chan time.Time
+	for {
+		sent := c.sent.Load()
+		if stall > 0 {
+			t := time.NewTimer(stall)
+			defer t.Stop()
+			expired = t.C
+		}
+		select {
+		case <-c.done:
+			return
+		case <-gone:
+			return
+		case <-expired:
+			if c.sent.Load() == sent {
+				return
+			}
 		}
 	}
 }
@@ -327,9 +365,11 @@ func (a *attachStdin) endInput() {
 // close ends the container's input.
 func (a *attachStdin) close() { a.end.Do(func() { close(a.ended) }) }
 
-// attach serves an attached runwhp on c until it detaches or the container
-// stops. What it sent beyond its request waits in r.
-func (s *Supervisor) attach(c net.Conn, r *bufio.Reader, req container.Request) {
+// attach serves an attached runwhp on c until it detaches, or the container
+// has stopped and the runwhp has all of its output. What it sent beyond its
+// request waits in r. ended is called once the container has stopped, when
+// only output already queued is left to send.
+func (s *Supervisor) attach(c net.Conn, r *bufio.Reader, req container.Request, ended func()) {
 	reply := func(rep container.Reply) {
 		data, _ := json.Marshal(rep)
 		c.Write(append(data, '\n'))
@@ -384,10 +424,12 @@ func (s *Supervisor) attach(c net.Conn, r *bufio.Reader, req container.Request) 
 		exit, _ := json.Marshal(b.exit)
 		s.mu.Unlock()
 		cl.finish(container.AppendFrame(nil, container.AttachExit, exit))
-		select {
-		case <-cl.done:
-		case <-time.After(5 * time.Second):
-		}
+		// Neither the container's lock nor its directory waits for a slow
+		// client, only this process does.
+		s.draining.Add(1)
+		defer s.draining.Done()
+		ended()
+		cl.drain(detached, s.drainStall)
 	case <-detached:
 		cl.close()
 	case <-cl.done: // its connection failed

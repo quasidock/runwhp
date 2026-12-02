@@ -113,9 +113,12 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	debugf("process exited with %d", status.Exit)
 	ctl.exited()
 	cleanUp()
+	// From here on the output waits for no attached runwhp, only for the
+	// log, or for the file, pipe or console of a run in the foreground.
+	ctl.send(guestspec.Event{Ended: true})
 	execs.wait(2 * time.Second)
 	if !streams.wait(2 * time.Second) {
-		logf("output still pending 2 s after the processes ended; reporting without it")
+		logf("some process still has the container's output open; reporting without it")
 	}
 	return status, nil
 }

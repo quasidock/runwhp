@@ -335,6 +335,9 @@ type Event struct {
 	// Started: the container process runs, as Pid.
 	Started bool `json:"started,omitempty"`
 	Pid     int  `json:"pid,omitempty"`
+	// Ended: the container's processes have all ended, and what is left of
+	// their output is on its way: Exited follows once the host has it.
+	Ended bool `json:"ended,omitempty"`
 	// Exited: the process has ended with Exit, or could not be started, as
 	// Error says. Init sends it once, last, just before it resets the
 	// machine.

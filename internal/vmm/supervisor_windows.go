@@ -58,8 +58,14 @@ type Supervisor struct {
 	pending sync.WaitGroup
 	done    chan struct{} // closed once the container has stopped for good, and that is recorded
 	conns   sync.WaitGroup
-	// files are closed before the container is removed: a file open in
-	// its directory would keep that from being renamed away.
+	// draining are the attached runwhps still being sent the output of a
+	// container, or of a run of it, that has ended; drainStall, if set, is
+	// how long each may take nothing.
+	draining   sync.WaitGroup
+	drainStall time.Duration
+	// files are closed before the container's lock is given up: a file
+	// open in its directory would keep that from being renamed away, as
+	// removing the container does.
 	files []io.Closer
 	// hub passes the container's output on to attached runwhps, and stdin,
 	// if set, is its input, open to them.
@@ -303,8 +309,10 @@ func (s *Supervisor) hooks(b *vmBoot, waitStart bool) bootHooks {
 			s.mu.Unlock()
 			s.hub.hold()
 		},
-		// Once the guest has stopped, its last output is not to wait for
-		// attached runwhps: the VM drains it, and goes, at once.
+		// Once the container has ended, its last output is not to wait for
+		// attached runwhps: the guest passes it on, and goes, at once, and
+		// they are sent it from here.
+		ended:   s.hub.release,
 		stopped: s.hub.release,
 	}
 }
@@ -448,9 +456,11 @@ func (s *Supervisor) stopRestarts() {
 }
 
 // finish ends the supervisor once the container has stopped for good: it
-// gives up the container's lock and pipe, and removes the container if it
-// was to be removed when it stopped.
+// gives up the container's lock and pipe, removes the container if it was
+// to be removed when it stopped, and then waits until attached runwhps have
+// all of its output.
 func (s *Supervisor) finish() {
+	defer s.draining.Wait()
 	autoRemove := s.rec.Config.AutoRemove
 	close(s.done)
 	if s.stdin != nil {
@@ -464,16 +474,15 @@ func (s *Supervisor) finish() {
 	case <-done:
 	case <-time.After(2 * time.Second):
 	}
+	for _, f := range s.files {
+		f.Close()
+	}
+	s.lock.Close()
 	if !autoRemove {
-		s.lock.Close()
 		return
 	}
 	// A container to be removed is, with no last state recorded, unless
 	// it cannot be.
-	s.lock.Close()
-	for _, f := range s.files {
-		f.Close()
-	}
 	if err := s.store.Remove(s.rec); err != nil {
 		errorf("removing container %s: %v", s.rec.Short(), err)
 		if s.lock, err = s.store.Lock(s.rec); err == nil {
@@ -771,14 +780,17 @@ func (s *Supervisor) serveConns() {
 			return
 		}
 		s.conns.Add(1)
+		answered := sync.OnceFunc(s.conns.Done)
 		go func() {
-			defer s.conns.Done()
-			s.handle(c)
+			defer answered()
+			s.handle(c, answered)
 		}()
 	}
 }
 
-func (s *Supervisor) handle(c net.Conn) {
+// handle answers a request on c. answered is called early by one whose
+// answer is as good as given, and only being sent.
+func (s *Supervisor) handle(c net.Conn, answered func()) {
 	defer c.Close()
 	r := bufio.NewReader(c)
 	line, err := r.ReadBytes('\n')
@@ -810,7 +822,7 @@ func (s *Supervisor) handle(c net.Conn) {
 		case container.OpTop:
 			rep = s.top()
 		case container.OpAttach:
-			s.attach(c, r, req)
+			s.attach(c, r, req, answered)
 			return
 		case container.OpPause:
 			rep = s.Pause()

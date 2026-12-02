@@ -17,6 +17,8 @@ import (
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
+
+	"github.com/quasidock/runwhp/internal/winpipe"
 )
 
 // PipeName is the named pipe the runwhp running a container serves, unique
@@ -31,18 +33,33 @@ func PipeName(root, id string) string {
 }
 
 // Listen serves a container's pipe. Only this user, and SYSTEM, can
-// connect, and only from this machine. A second runwhp cannot serve the
-// same pipe.
+// connect, and only from this machine. The caller holds the container's
+// lock, so no other runwhp serves the pipe; but one may still be sending
+// the output of the container's last run to a runwhp attached to it, over a
+// connection of the pipe.
 func Listen(root, id string) (net.Listener, error) {
 	sddl, err := PipeSecurity()
 	if err != nil {
 		return nil, err
 	}
-	return winio.ListenPipe(PipeName(root, id), &winio.PipeConfig{
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	// The owner, the Administrators group if a runwhp runs elevated, is
+	// what Join goes by.
+	sddl = "O:" + u.User.Sid.String() + sddl
+	const buffer = 64 << 10
+	l, err := winio.ListenPipe(PipeName(root, id), &winio.PipeConfig{
 		SecurityDescriptor: sddl,
-		InputBufferSize:    64 << 10,
-		OutputBufferSize:   64 << 10,
+		InputBufferSize:    buffer,
+		OutputBufferSize:   buffer,
 	})
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		// The pipe is there. Another process's, it is not joined.
+		return winpipe.Join(PipeName(root, id), sddl, buffer)
+	}
+	return l, err
 }
 
 // PipeSecurity is the security descriptor of runwhp's pipes, in SDDL: only
@@ -61,14 +78,19 @@ var ErrNoRunwhp = errors.New("no runwhp is running the container")
 
 // Dial connects to the pipe of the runwhp running the container. While a
 // runwhp holds the container's lock with no pipe, as when it is handing
-// the container over to another, it tries again for a while.
+// the container over to another, it tries again for a while. One that gave
+// up the lock, but still has connections of the pipe, takes no more: to the
+// pipe's clients it looks busy.
 func Dial(ctx context.Context, root, id string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	lock := &Container{ID: id, dir: filepath.Join(root, "containers", id)}
 	for {
-		c, err := winio.DialPipeContext(ctx, PipeName(root, id))
-		if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		dctx, dcancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		c, err := winio.DialPipeContext(dctx, PipeName(root, id))
+		busy := dctx.Err() != nil && ctx.Err() == nil
+		dcancel()
+		if err == nil || !busy && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 			return c, err
 		}
 		if !lock.Locked() {

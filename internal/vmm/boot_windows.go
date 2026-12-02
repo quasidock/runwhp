@@ -68,6 +68,9 @@ type bootHooks struct {
 	failed func(console []string)
 	// attached, if set, is given what reaches into the VM before it boots.
 	attached func(*vmHandles)
+	// ended, if set, is called once the container's processes have ended,
+	// when the last of their output is still coming.
+	ended func()
 	// stopped, if set, is called once the guest has stopped, before its
 	// devices drain.
 	stopped func()
@@ -246,7 +249,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	}
 	guest, top := newGuestStats(proxy), newGuestTop(proxy)
 	freezer := newGuestFreezer(proxy)
-	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver}
+	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver}
 	console := &virtio.Console{
 		Ports: []virtio.Port{
 			{Name: guestspec.PortStdout, Out: stdout},

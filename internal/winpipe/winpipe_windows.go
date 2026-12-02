@@ -13,6 +13,7 @@ package winpipe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -246,6 +247,48 @@ type Listener struct {
 // may open, with buffers of bufSize bytes each way. It fails if the pipe
 // is served already.
 func Listen(name, sddl string, bufSize int) (*Listener, error) {
+	return listen(name, sddl, bufSize, true)
+}
+
+// Join serves the pipe called name as Listen does, even while another
+// process of this user's still has connections of it: the pipe, and its
+// security, then stay what that process made them. It fails if the pipe is
+// not this user's own. Nothing says whether the other process still takes
+// clients, which then go to either: the caller has to know it does not.
+func Join(name, sddl string, bufSize int) (*Listener, error) {
+	l, err := listen(name, sddl, bufSize, false)
+	if err != nil {
+		return nil, err
+	}
+	err = ownPipe(windows.Handle(l.next.Load()))
+	if err != nil {
+		l.Close()
+		return nil, &os.PathError{Op: "listen", Path: name, Err: err}
+	}
+	return l, nil
+}
+
+// ownPipe checks that the pipe h is an instance of was made by this user.
+func ownPipe(h windows.Handle) error {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	if !owner.Equals(u.User.Sid) {
+		return fmt.Errorf("the pipe belongs to %s", owner)
+	}
+	return nil
+}
+
+func listen(name, sddl string, bufSize int, first bool) (*Listener, error) {
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, err
@@ -261,7 +304,7 @@ func Listen(name, sddl string, bufSize int) (*Listener, error) {
 		return nil, err
 	}
 	l.ov.HEvent = ev
-	h, err := l.instance(true)
+	h, err := l.instance(first)
 	if err != nil {
 		windows.CloseHandle(ev)
 		return nil, &os.PathError{Op: "listen", Path: name, Err: err}
