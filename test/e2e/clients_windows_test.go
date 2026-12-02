@@ -451,7 +451,11 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 			d.run(ws, nil, d.docker, "compose", "-p", strings.ToLower(filepath.Base(ws))+"_devcontainer", "down", "-t", "0")
 		}
 	})
-	up := d.run(ws, nil, node, js, "up", "--workspace-folder", ws, "--docker-path", d.docker, "--log-format", "json")
+	// The CLI renames a file of one fixed name in the temp directory, which
+	// another running at once may have open.
+	tmp := t.TempDir()
+	temp := []string{"TMP=" + tmp, "TEMP=" + tmp}
+	up := d.run(ws, temp, node, js, "up", "--workspace-folder", ws, "--docker-path", d.docker, "--log-format", "json")
 	outcome := lastJSONLine(up.stdout)
 	if up.code != 0 || outcome["outcome"] != "success" {
 		t.Fatalf("devcontainer up: exit %d, %v\n%s\n%s", up.code, outcome, lastLines(up.stdout, 30), up.stderr)
@@ -463,7 +467,7 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 		// and not the remote user's, vscode's: see gaps.md.
 		write = "sudo sh -c '" + write + "'"
 	}
-	ex := d.run(ws, nil, node, js, "exec", "--workspace-folder", ws, "--docker-path", d.docker,
+	ex := d.run(ws, temp, node, js, "exec", "--workspace-folder", ws, "--docker-path", d.docker,
 		"sh", "-c", "uname -s; cat /etc/marker 2>/dev/null; "+write)
 	if ex.code != 0 || !strings.Contains(ex.stdout, "Linux") {
 		t.Errorf("devcontainer exec: %+v", ex)
@@ -475,7 +479,7 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 		t.Errorf("the workspace as the host sees it: %q, %v", b, err)
 	}
 	if name == "docker-outside-of-docker" {
-		ex := d.run(ws, nil, node, js, "exec", "--workspace-folder", ws, "--docker-path", d.docker,
+		ex := d.run(ws, temp, node, js, "exec", "--workspace-folder", ws, "--docker-path", d.docker,
 			"sh", "-c", "id -un; docker ps --format '{{.Label \"devcontainer.local_folder\"}}'; docker run --rm "+alpine+" echo nested")
 		// The label has the folder as Dev Containers spells it, its
 		// drive letter in lower case.

@@ -16,8 +16,8 @@ import (
 func TestWait(t *testing.T) {
 	parallel(t)
 	a, b := newName(t), newName(t)
-	detached(t, "--name", a, alpine, "sh", "-c", "sleep 3; exit 7")
 	detached(t, "--name", b, alpine, "sh", "-c", "exit 3")
+	detached(t, "--name", a, alpine, "sh", "-c", "sleep 3; exit 7")
 	if s := stateOf(t, a); s.Status != "running" {
 		t.Fatalf("the container is %s before the wait", s.Status)
 	}
