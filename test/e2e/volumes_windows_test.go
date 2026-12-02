@@ -225,6 +225,84 @@ func TestVolumeAfterHardStop(t *testing.T) {
 	}
 }
 
+// TestAnonymousVolumes follows the volumes an image's VOLUMEs ask for: filled
+// from the image, kept as the container is, and as it is deleted, and gone
+// with delete -v, a prune and --rm.
+func TestAnonymousVolumes(t *testing.T) {
+	parallel(t)
+	s := newOwnStore(t)
+	s.ok("build", "-q", "-t", "vols", buildDir(t, map[string]string{"Dockerfile": "FROM " + mirrored(t, alpine) + `
+RUN mkdir -p /var/lib/db/data && echo seed > /var/lib/db/data/seed && chown -R 70:70 /var/lib/db/data && chmod 700 /var/lib/db/data
+VOLUME /var/lib/db/data
+`}))
+	const data = "/var/lib/db/data"
+	list := func() []string { return strings.Fields(s.ok("volume", "ls", "-q").stdout) }
+	s.ok("run", "--name", "one", "vols", "sh", "-c", "stat -c '%u %a' "+data+"; cat "+data+"/*; echo more >> "+data+"/more")
+	if r := s.ok("logs", "one"); r.stdout != "70 700\nseed\n" {
+		t.Errorf("the first run: %q", r.stdout)
+	}
+	vs := list()
+	if len(vs) != 1 || len(vs[0]) != 64 {
+		t.Fatalf("volumes %q", vs)
+	}
+	s.ok("start", "-a", "one")
+	if r := s.ok("logs", "one"); r.stdout != "70 700\nseed\n70 700\nmore\nseed\n" {
+		t.Errorf("after the second: %q", r.stdout)
+	}
+	if r := s.cli("", "volume", "rm", vs[0]); r.code == 0 || !strings.Contains(r.stderr, "in use by container one") {
+		t.Errorf("volume rm of a container's: %+v", r)
+	}
+	s.ok("volume", "prune", "-f")
+	if got := list(); len(got) != 1 {
+		t.Errorf("a prune took the volume of a container: %q", got)
+	}
+
+	// The container goes, the volume stays, and can be mounted by name; what
+	// is mounted so is not the container's to remove.
+	s.ok("delete", "one")
+	if r := s.ok("run", "--name", "two", "-v", vs[0]+":"+data, "vols", "cat", data+"/more"); r.stdout != "more\nmore\n" {
+		t.Errorf("the volume, by name: %q", r.stdout)
+	}
+	s.ok("delete", "-v", "two")
+	if got := list(); len(got) != 1 {
+		t.Errorf("volumes after delete -v of a container that named one: %q", got)
+	}
+	s.ok("system", "prune", "-f")
+	if got := list(); len(got) != 1 {
+		t.Errorf("volumes after system prune: %q", got)
+	}
+	s.ok("volume", "create", "named")
+	s.ok("system", "prune", "--volumes", "-f")
+	if got := list(); len(got) != 1 || got[0] != "named" {
+		t.Errorf("volumes after system prune --volumes: %q", got)
+	}
+
+	s.ok("run", "--name", "three", "-v", "/extra", "vols", "true")
+	if got := list(); len(got) != 3 {
+		t.Errorf("volumes of a container with two: %q", got)
+	}
+	s.ok("delete", "-v", "three")
+	s.ok("run", "--rm", "-v", "/extra", "vols", "sh", "-c", "touch /extra/x "+data+"/x")
+	if r := s.cli("", "run", "--name", "three!", "vols", "true"); r.code == 0 {
+		t.Error("a bad name was taken")
+	}
+	if got := list(); len(got) != 1 {
+		t.Errorf("volumes left: %q", got)
+	}
+
+	// A VOLUME below what the user mounts is mounted over it, as Docker
+	// does: what is there already is hidden, not gone.
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "data"), 0o755)
+	os.WriteFile(filepath.Join(dir, "data", "mine"), nil, 0o644)
+	if r := s.ok("run", "--rm", "-v", dir+":/var/lib/db", "vols", "ls", data); r.stdout != "seed\n" {
+		t.Errorf("a VOLUME below a bind mount: %q", r.stdout)
+	}
+	if r := s.ok("run", "--rm", "-v", dir+":"+data, "vols", "ls", data); r.stdout != "data\n" {
+		t.Errorf("a bind mount on the VOLUME itself: %q", r.stdout)
+	}
+}
+
 func TestAnonymousVolume(t *testing.T) {
 	parallel(t)
 	dir := shared(t, map[string]string{"main.js": "1"})
@@ -322,7 +400,8 @@ func TestVolumeCommands(t *testing.T) {
 	env := []string{"RUNWHP_ROOT=" + t.TempDir()}
 	volumeCmd(t, env, "", "create", "one")
 	volumeCmd(t, env, "", "create", "two")
-	if r := volumeCmd(t, env, "", "prune"); r.code != 0 || !strings.Contains(r.stdout, "go with their containers") {
+	anon := strings.TrimSpace(volumeCmd(t, env, "", "create").stdout)
+	if r := volumeCmd(t, env, "", "prune", "-f"); r.code != 0 || !strings.Contains(r.stdout, "Deleted Volumes:\n"+anon+"\n\n") {
 		t.Errorf("prune without -a: exit %d, stdout %q", r.code, r.stdout)
 	}
 	expect(t, volumeCmd(t, env, "n\n", "prune", "-a"), "", 0)

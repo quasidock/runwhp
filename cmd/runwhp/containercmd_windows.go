@@ -139,18 +139,22 @@ func cmdState(args []string, stdout io.Writer) int {
 	return 0
 }
 
-const deleteUsage = `Usage: runwhp delete [-f] CONTAINER...
+const deleteUsage = `Usage: runwhp delete [-f] [-v] CONTAINER...
 
-Remove containers, with their writable layers, logs and anonymous volumes.
+Remove containers, with their writable layers and logs.
 
-  -f, --force   kill a running container first
+  -f, --force     kill a running container first
+  -v, --volumes   remove their anonymous volumes too, unless another container
+                  mounts them; without it, they stay until runwhp volume prune
 `
 
 func cmdDelete(args []string, stdout io.Writer) int {
 	fs := newFlags("delete", deleteUsage)
-	var force bool
+	var force, volumes bool
 	fs.BoolVar(&force, "f", false, "")
 	fs.BoolVar(&force, "force", false, "")
+	fs.BoolVar(&volumes, "v", false, "")
+	fs.BoolVar(&volumes, "volumes", false, "")
 	if fs.Parse(args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
@@ -161,7 +165,7 @@ func cmdDelete(args []string, stdout io.Writer) int {
 	}
 	code := 0
 	for _, ref := range fs.Args() {
-		if err := deleteContainer(store, ref, force); err != nil {
+		if _, err := deleteContainer(store, ref, force, volumes); err != nil {
 			errorf("%v", err)
 			code = 1
 			continue
@@ -174,7 +178,7 @@ func cmdDelete(args []string, stdout io.Writer) int {
 const containerUsage = `Usage:
   runwhp container ls [-q] [-f FILTER]... [--format table|json]
                                                     list containers (also: runwhp list)
-  runwhp container rm [-f] CONTAINER...             remove containers (also: runwhp delete)
+  runwhp container rm [-f] [-v] CONTAINER...        remove containers (also: runwhp delete)
   runwhp container prune [-f]                       remove stopped and created containers
   runwhp container pause CONTAINER...               freeze containers (also: runwhp pause)
   runwhp container unpause CONTAINER...             thaw them (also: runwhp unpause)
@@ -275,7 +279,7 @@ func pruneContainersExcept(root string, keep map[string]bool) (ids []string, fre
 		if now, err := store.Get(c.ID); err != nil || !gc.Removable(now) {
 			continue
 		}
-		if err := deleteContainer(store, c.ID, false); err != nil {
+		if _, err := deleteContainer(store, c.ID, false, false); err != nil {
 			if !errors.Is(err, container.ErrNotFound) {
 				errs = append(errs, err)
 			}
@@ -291,11 +295,20 @@ func pruneContainersExcept(root string, keep map[string]bool) (ids []string, fre
 // that has ended to let it go: a busy machine's can take seconds to exit.
 const endedHold = 5 * time.Second
 
-func deleteContainer(store *container.Store, ref string, force bool) error {
+// deleteContainer removes the container called ref, and with volumes its
+// anonymous volumes, whose names it returns.
+func deleteContainer(store *container.Store, ref string, force, volumes bool) ([]string, error) {
 	c, err := store.Resolve(ref)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if err := removeContainer(store, c, ref, force); err != nil || !volumes {
+		return nil, err
+	}
+	return store.RemoveVolumes(c.Config), nil
+}
+
+func removeContainer(store *container.Store, c *container.Container, ref string, force bool) error {
 	if c.State.Active() {
 		// A created container's process never started, so it is deleted
 		// as runc deletes one, without being forced.
@@ -318,7 +331,7 @@ func deleteContainer(store *container.Store, ref string, force bool) error {
 	// clients, as docker-py's run does, remove one as soon as their wait
 	// returns, which Docker allows.
 	waitUnlocked(c, endedHold)
-	err = store.Remove(c)
+	err := store.Remove(c)
 	if errors.Is(err, container.ErrRunning) {
 		return container.Refuse(container.ErrRunning, "container %s is running: stop it first, or delete it with -f", c.Short())
 	}

@@ -178,7 +178,7 @@ func (s *apiServer) startBuilder(ctx context.Context) error {
 		// Made by another runwhp-buildkitd, or for another server: made
 		// again, on the same volume, so the cache stays.
 		s.logf("making the builder again: it was made by another runwhp or for another server")
-		if err := deleteContainer(s.containers, c.ID, true); err != nil && !errors.Is(err, container.ErrNotFound) {
+		if _, err := deleteContainer(s.containers, c.ID, true, true); err != nil && !errors.Is(err, container.ErrNotFound) {
 			return fmt.Errorf("removing the old builder: %w", err)
 		}
 		c = nil

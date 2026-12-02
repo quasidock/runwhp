@@ -25,8 +25,8 @@ func systemStore(t *testing.T) (root, dangling string) {
 	os.WriteFile(p, make([]byte, 64<<10), 0o644)
 
 	vs := volume.Open(root)
-	for _, name := range []string{"used", "free"} {
-		if _, err := vs.Create(name, 64<<20); err != nil {
+	for name, labels := range map[string]map[string]string{"used": volume.AnonymousLabels(nil), "free": nil} {
+		if _, err := vs.CreateWith(name, 64<<20, labels); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -123,15 +123,15 @@ func TestSystemPrune(t *testing.T) {
 		t.Errorf("containers left: %d", len(cs))
 	}
 
-	// With -a and --volumes, every image and volume goes; the kernel
-	// this runwhp boots stays.
+	// With -a and --volumes, every image goes, and the anonymous volume the
+	// container left; the named one, and the kernel this runwhp boots, stay.
 	out, code = systemCmd("", "prune", "-a", "--volumes", "-f")
 	if code != 0 || !strings.Contains(out, "untagged: app:1\n") || !strings.Contains(out, "untagged: other:1\n") ||
-		!strings.Contains(out, "Deleted Volumes:\n") || strings.Contains(out, "Kernels") {
+		!strings.Contains(out, "Deleted Volumes:\nused\n\n") || strings.Contains(out, "Kernels") {
 		t.Errorf("prune -a --volumes: exit %d\n%s", code, out)
 	}
 	_, u, _ := loadStore()
-	if len(u.Images) != 0 || len(u.Layers) != 0 || len(u.Volumes) != 0 || len(u.Kernels) != 1 || u.Kernels[0].Digest != kernel.Default.Digest {
+	if len(u.Images) != 0 || len(u.Layers) != 0 || len(u.Volumes) != 1 || u.Volumes[0].Name != "free" || len(u.Kernels) != 1 || u.Kernels[0].Digest != kernel.Default.Digest {
 		t.Errorf("left: %d images, %d layers, %d volumes, %d kernels", len(u.Images), len(u.Layers), len(u.Volumes), len(u.Kernels))
 	}
 }

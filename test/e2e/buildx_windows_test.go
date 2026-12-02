@@ -55,6 +55,8 @@ func TestBuildx(t *testing.T) {
 	if ls := d.dok("buildx", "ls"); !strings.Contains(ls, "docker") || !strings.Contains(ls, "v0.35.0") {
 		t.Errorf("buildx ls does not show the docker driver with BuildKit v0.35.0:\n%s", ls)
 	}
+	// The builder's state is a named volume, on its image's VOLUME.
+	d.noAnonymousVolumes()
 
 	t.Run("load", func(t *testing.T) {
 		dir := buildDir(t, map[string]string{
@@ -282,6 +284,7 @@ func TestBuildxContainerDriver(t *testing.T) {
 	if out := d.dok("run", "--rm", "bx-dc:1", "cat", "/c"); out != "container-driver\n" {
 		t.Errorf("run: %q", out)
 	}
+	d.noAnonymousVolumes()
 }
 
 // TestDockerInDocker runs docker:dind privileged, as Docker's own image

@@ -591,7 +591,7 @@ func (c *composeCtx) recreate(ctx context.Context, plan *upPlan, name string, i 
 		}
 		return err
 	}
-	if err := deleteContainer(c.store, old.ID, true); err != nil {
+	if _, err := deleteContainer(c.store, old.ID, true, false); err != nil {
 		return err
 	}
 	c.event("Container", cname, "Recreated")
@@ -614,7 +614,7 @@ func (c *composeCtx) removeAll(ctx context.Context, cs []*container.Container, t
 				c.event("Container", ct.Name, "Stopped")
 			}
 			c.event("Container", ct.Name, "Removing")
-			if err := deleteContainer(c.store, ct.ID, true); err != nil && !errors.Is(err, container.ErrNotFound) {
+			if _, err := deleteContainer(c.store, ct.ID, true, false); err != nil && !errors.Is(err, container.ErrNotFound) {
 				return err
 			}
 			c.event("Container", ct.Name, "Removed")
@@ -898,7 +898,7 @@ func (c *composeCtx) cmdDown(args []string) int {
 	found := len(cs) > 0
 	err = c.stopServices(ctx, cs, *timeout, func(ct *container.Container) error {
 		c.event("Container", ct.Name, "Removing")
-		if err := deleteContainer(c.store, ct.ID, true); err != nil && !errors.Is(err, container.ErrNotFound) {
+		if _, err := deleteContainer(c.store, ct.ID, true, false); err != nil && !errors.Is(err, container.ErrNotFound) {
 			return err
 		}
 		c.event("Container", ct.Name, "Removed")
@@ -1234,7 +1234,7 @@ Remove the services' stopped containers.
 	for _, ct := range stopped {
 		g.Go(func() error {
 			c.event("Container", ct.Name, "Removing")
-			if err := deleteContainer(c.store, ct.ID, true); err != nil {
+			if _, err := deleteContainer(c.store, ct.ID, true, false); err != nil {
 				return err
 			}
 			c.event("Container", ct.Name, "Removed")

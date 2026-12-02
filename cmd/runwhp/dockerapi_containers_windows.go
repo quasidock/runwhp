@@ -20,6 +20,7 @@ import (
 	"time"
 
 	dcontainer "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/api/types/mount"
 	dnetwork "github.com/moby/moby/api/types/network"
 
@@ -150,6 +151,11 @@ func (s *apiServer) postContainerCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	if warnings == nil {
 		warnings = []string{}
+	}
+	for _, v := range rec.Config.Volumes {
+		if v.Anonymous {
+			s.emit(events.VolumeEventType, events.ActionCreate, v.Name, map[string]string{"driver": "local"})
+		}
 	}
 	writeJSONStatus(w, http.StatusCreated, dcontainer.CreateResponse{ID: rec.ID, Warnings: warnings})
 	return nil
@@ -497,7 +503,13 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 		}
 		hc.Binds = append(hc.Binds, b)
 	}
+	// What was mounted without a name is in Config.Volumes, not in Binds.
+	anon := anonymousTargets(cfg)
+	dcfg.Volumes = anon
 	for _, m := range cfg.Mounts {
+		if _, ok := anon[m.Target]; ok {
+			continue
+		}
 		if m.Kind == guestspec.MountVolume || m.Kind == guestspec.MountSocket {
 			b := m.Name + ":" + m.Target
 			if m.Kind == guestspec.MountSocket {
@@ -729,11 +741,15 @@ func (s *apiServer) deleteContainer(w http.ResponseWriter, r *http.Request) erro
 	if boolParam(r, "link") {
 		return badRequest("runwhp has no links to remove")
 	}
-	if err := deleteContainer(s.containers, c.ID, boolParam(r, "force")); err != nil {
+	removed, err := deleteContainer(s.containers, c.ID, boolParam(r, "force"), boolParam(r, "v"))
+	if err != nil {
 		if errors.Is(err, container.ErrRunning) {
 			return conflict("cannot remove container \"%s\": container is %s: stop the container before removing or force remove", containerName(c), stateWord(c.State))
 		}
 		return err
+	}
+	for _, v := range removed {
+		s.emit(events.VolumeEventType, events.ActionDestroy, v, map[string]string{"driver": "local"})
 	}
 	s.execs.dropContainer(c.ID)
 	w.WriteHeader(http.StatusNoContent)

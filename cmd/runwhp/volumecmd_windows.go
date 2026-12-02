@@ -3,8 +3,6 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -27,7 +25,8 @@ const volumeUsage = `Usage:
                                                   driver or dangling (true: no container uses it)
   runwhp volume inspect NAME...                   describe volumes as JSON
   runwhp volume rm NAME...                        remove volumes and everything in them
-  runwhp volume prune [-a] [-f]                   remove volumes no container uses
+  runwhp volume prune [-a] [-f]                   remove anonymous volumes no container uses;
+                                                  with -a, named ones too
 
 A volume is an ext4 file system in a sparse file in the store's volumes
 directory. Mount one with run -v NAME:PATH. A container alone on a volume
@@ -80,16 +79,14 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 				return 2
 			}
 		}
-		name := fs.Arg(0)
-		if name == "" {
-			var b [16]byte
-			rand.Read(b[:])
-			name = hex.EncodeToString(b[:])
-		}
 		labels, err := parseLabels(labelArgs, nil)
 		if err != nil {
 			errorf("volume create: %v", err)
 			return 2
+		}
+		name := fs.Arg(0)
+		if name == "" {
+			name, labels = volume.NewName(), volume.AnonymousLabels(labels)
 		}
 		v, err := store.CreateOpts(name, volume.Options{Size: size, Labels: labels, Shared: shared})
 		if err != nil {
@@ -205,14 +202,11 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		if fs.Parse(args) != nil || fs.NArg() > 0 {
 			return 2
 		}
-		if !all {
-			// Docker's prune removes only anonymous volumes unless -a is
-			// given. runwhp's live in their containers' writable layers,
-			// and go with them, so there are none to remove.
-			fmt.Fprintln(stdout, "Total reclaimed space: 0B (runwhp's anonymous volumes go with their containers; -a removes unused named ones)")
-			return 0
+		warning := "This will remove the anonymous volumes no container uses, and all the data in them."
+		if all {
+			warning = "This will remove every volume no container uses, and all the data in them."
 		}
-		if !force && !confirm(stdin, "This will remove every volume no container uses, and all the data in them.") {
+		if !force && !confirm(stdin, warning) {
 			return 0
 		}
 		// A run makes the volumes it names before it records its
@@ -228,7 +222,7 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 			errorf("%v", err)
 			return 1
 		}
-		r := u.Apply(u.UnusedVolumes())
+		r := u.Apply(u.UnusedVolumes(all))
 		printSection(stdout, "Deleted Volumes:", r.Volumes)
 		fmt.Fprintf(stdout, "Total reclaimed space: %s\n", humanSize(r.Freed))
 		if printReport(r) > 0 {

@@ -66,6 +66,15 @@ func TestGoClients(t *testing.T) {
 	} else {
 		t.Logf("%s", lastLines(r.stdout, 12))
 	}
+	d.noAnonymousVolumes()
+}
+
+// noAnonymousVolumes checks that what ran left no anonymous volume behind.
+func (d *dockerAPI) noAnonymousVolumes() {
+	d.t.Helper()
+	if vs := d.dok("volume", "ls", "-q", "--filter", "label=com.docker.volume.anonymous"); vs != "" {
+		d.t.Errorf("anonymous volumes left:\n%s", vs)
+	}
 }
 
 // TestDockerPy runs docker-py, found through DOCKER_HOST, then through
@@ -272,12 +281,17 @@ func TestDockerComposeRecreate(t *testing.T) {
     environment: {V: "` + v + `"}
     ports: ["127.0.0.1:` + both + `:80"]
     volumes: [bothdata:/data]
+  anon:
+    build: .
+    command: ["sh", "-c", "echo image $$V >> /img/log; echo file $$V >> /file/log; cat /img/log /file/log; exec sleep 1000"]
+    environment: {V: "` + v + `"}
+    volumes: [/file]
 volumes:
   voldata: {}
   bothdata: {}
 `
 	}
-	dir := buildDir(t, map[string]string{"compose.yaml": file("1")})
+	dir := buildDir(t, map[string]string{"compose.yaml": file("1"), "Dockerfile": "FROM alpine:3.20\nVOLUME /img\n"})
 	compose := func(args ...string) result {
 		t.Helper()
 		return d.run(dir, nil, d.docker, append([]string{"compose", "-p", "rwr"}, args...)...)
@@ -305,6 +319,12 @@ volumes:
 	}
 	if r := compose("logs", "--no-log-prefix", "vol"); r.stdout != "vol 1\nvol 2\n" {
 		t.Errorf("vol, recreated: %+v", r)
+	}
+	if r := compose("logs", "--no-log-prefix", "anon"); r.stdout != "image 1\nimage 2\nfile 1\nfile 2\n" {
+		t.Errorf("anonymous volumes, recreated: %+v", r)
+	}
+	if vs := strings.Fields(d.dok("volume", "ls", "-q")); len(vs) != 4 {
+		t.Errorf("volumes %q", vs)
 	}
 	// No volume became shared for it, and slower.
 	for _, v := range []string{"rwr_voldata", "rwr_bothdata"} {

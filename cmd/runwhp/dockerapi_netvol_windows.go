@@ -3,8 +3,6 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"sort"
@@ -364,9 +362,7 @@ func (s *apiServer) postVolumeCreate(w http.ResponseWriter, r *http.Request) err
 	}
 	name := req.Name
 	if name == "" {
-		var b [32]byte
-		rand.Read(b[:])
-		name = hex.EncodeToString(b[:])
+		name, req.Labels = volume.NewName(), volume.AnonymousLabels(req.Labels)
 	}
 	if err := volume.CheckName(name); err != nil {
 		return badRequest("%v", err)
@@ -406,12 +402,8 @@ func (s *apiServer) postVolumesPrune(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	resp := dvolume.PruneReport{VolumesDeleted: []string{}}
-	// Docker removes only anonymous volumes unless all is given; runwhp's
-	// anonymous volumes live in their containers' writable layers.
-	if a := f["all"]; len(a) == 0 || (a[0] != "true" && a[0] != "1") {
-		writeJSON(w, resp)
-		return nil
-	}
+	// Only anonymous volumes unless all is given, as Docker does.
+	all := len(f["all"]) > 0 && (f["all"][0] == "true" || f["all"][0] == "1")
 	release, err := gc.Exclusive(s.root, func() {})
 	if err != nil {
 		return err
@@ -421,7 +413,7 @@ func (s *apiServer) postVolumesPrune(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	p := u.UnusedVolumes()
+	p := u.UnusedVolumes(all)
 	var keep []*gc.Volume
 	for _, v := range p.Volumes {
 		if (filters{"label": f["label"]}).matchLabels(v.Labels) && notLabels(f["label!"], v.Labels) {

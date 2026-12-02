@@ -22,10 +22,9 @@ const systemUsage = `Usage:
 system prune removes stopped and created containers, networks no container
 is running on, dangling images (with -a, every image no container uses),
 kernels this runwhp does not boot, temporary files, and build cache no
-image uses (with -a, all of it). With --volumes it also removes every
-volume no container uses, and the data in it: runwhp's anonymous volumes go
-with their containers, so it removes named ones, unlike docker system
-prune --volumes.
+image uses (with -a, all of it). With --volumes it also removes the
+anonymous volumes no container uses, and the data in them; runwhp volume
+prune -a removes named ones.
 `
 
 // cmdSystem runs runwhp system. It returns 1 when a command fails and 2 for
@@ -303,7 +302,7 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	warning = append(warning, "  - all kernels other than the one this runwhp boots")
 	if volumes {
-		warning = append(warning, "  - all volumes not used by at least one container, and the data in them")
+		warning = append(warning, "  - all anonymous volumes not used by at least one container, and the data in them")
 	}
 	warning = append(warning, "  - temporary files runs left behind")
 	if !force && !confirm(stdin, strings.Join(warning, "\n")) {
@@ -337,7 +336,7 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	p.Kernels = u.OldKernels().Kernels
 	if volumes {
-		p.Volumes = u.UnusedVolumes().Volumes
+		p.Volumes = u.UnusedVolumes(false).Volumes
 	}
 	p = u.AndCache(p, all)
 	r := u.Apply(p)

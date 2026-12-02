@@ -134,12 +134,12 @@ func (u *Usage) OldKernels() *Plan {
 	return p
 }
 
-// UnusedVolumes plans the removal of the volumes no container mounts,
-// running or not.
-func (u *Usage) UnusedVolumes() *Plan {
+// UnusedVolumes plans the removal of the anonymous volumes no container
+// mounts, running or not; with all, of every volume none mounts.
+func (u *Usage) UnusedVolumes(all bool) *Plan {
 	p := &Plan{}
 	for _, v := range u.Volumes {
-		if len(v.Users) == 0 {
+		if len(v.Users) == 0 && (all || volume.Anonymous(v.Labels)) {
 			p.Volumes = append(p.Volumes, v)
 		}
 	}

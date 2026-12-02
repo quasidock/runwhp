@@ -391,8 +391,22 @@ func TestUnusedVolumes(t *testing.T) {
 	}
 	f := &fixture{t, root}
 	f.container("vc", container.Stopped, func(cfg *container.Config) { cfg.Volumes = []container.Volume{{Name: "USED"}} })
+	// Without all, only anonymous volumes go, and only unused ones.
+	for _, name := range []string{"anonused", "anonfree"} {
+		if _, err := vs.CreateWith(name, 64<<20, volume.AnonymousLabels(nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.container("va", container.Stopped, func(cfg *container.Config) { cfg.Volumes = []container.Volume{{Name: "anonused"}} })
 	u := load(t, root)
-	p := u.UnusedVolumes()
+	if r := u.Apply(u.UnusedVolumes(false)); !reflect.DeepEqual(r.Volumes, []string{"anonfree"}) {
+		t.Errorf("removed without all: %+v", r)
+	}
+	if err := vs.Remove("anonused"); err != nil {
+		t.Fatal(err)
+	}
+	u = load(t, root)
+	p := u.UnusedVolumes(true)
 	if len(p.Volumes) != 1 || p.Volumes[0].Name != "free" || p.Volumes[0].Size == 0 {
 		t.Fatalf("unused volumes %+v", p.Volumes)
 	}

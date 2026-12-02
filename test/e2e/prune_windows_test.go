@@ -514,8 +514,8 @@ func hasRow(out, repo, tag, last string) bool {
 }
 
 // TestSystemPrune removes a stopped container, an image no container uses,
-// an old kernel and a volume no container uses, and keeps a running
-// container with its image and volume.
+// an old kernel and an anonymous volume no container uses, and keeps a
+// running container with its image and volume, and a volume that has a name.
 func TestSystemPrune(t *testing.T) {
 	parallel(t)
 	s := newOwnStore(t)
@@ -525,6 +525,7 @@ func TestSystemPrune(t *testing.T) {
 	os.WriteFile(filepath.Join(old, "bzImage"), make([]byte, 1<<20), 0o644)
 	s.ok("volume", "create", "used")
 	s.ok("volume", "create", "free")
+	anon := strings.TrimSpace(s.ok("volume", "create").stdout)
 	running := strings.TrimSpace(s.ok(append([]string{"run", "-d", "-v", "used:/data"}, withFlags([]string{alpine, "sleep", "60"})...)...).stdout)
 	s.ok(keepArgs("--name", "stopped", busybox, "true")...)
 
@@ -533,7 +534,7 @@ func TestSystemPrune(t *testing.T) {
 		t.Errorf("declined: exit %d, %q, %q", r.code, r.stdout, r.stderr)
 	}
 	r = s.ok("system", "prune", "-a", "--volumes", "-f")
-	for _, want := range []string{"Deleted Containers:\n", "untagged: " + busybox + "\ndeleted: sha256:", "Deleted Kernels:\nsha256:" + strings.Repeat("a", 64) + "\n", "Deleted Volumes:\nfree\n", "Total reclaimed space: "} {
+	for _, want := range []string{"Deleted Containers:\n", "untagged: " + busybox + "\ndeleted: sha256:", "Deleted Kernels:\nsha256:" + strings.Repeat("a", 64) + "\n", "Deleted Volumes:\n" + anon + "\n\n", "Total reclaimed space: "} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("system prune lacks %q:\n%s", want, r.stdout)
 		}
@@ -547,7 +548,7 @@ func TestSystemPrune(t *testing.T) {
 	if r := s.ok("images"); !strings.Contains(r.stdout, "alpine") || strings.Contains(r.stdout, "busybox") {
 		t.Errorf("images left:\n%s", r.stdout)
 	}
-	if r := s.ok("volume", "ls", "-q"); r.stdout != "used\n" {
+	if r := s.ok("volume", "ls", "-q"); r.stdout != "free\nused\n" {
 		t.Errorf("volumes left: %q", r.stdout)
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {

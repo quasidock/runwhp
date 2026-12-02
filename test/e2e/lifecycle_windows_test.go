@@ -24,7 +24,7 @@ func newName(t *testing.T) string {
 	rand.Read(b[:])
 	name := "e2e-" + hex.EncodeToString(b[:])
 	t.Cleanup(func() {
-		if r := cli(t, "delete", "-f", name); r.code != 0 && !strings.Contains(r.stderr, "no such container") {
+		if r := cli(t, "delete", "-f", "-v", name); r.code != 0 && !strings.Contains(r.stderr, "no such container") {
 			t.Errorf("deleting %s after the test: %+v", name, r)
 		}
 	})
