@@ -19,6 +19,20 @@ const (
 	pciECAM = boot.ECAMBase
 )
 
+// cpuVectors is how many of each vCPU's interrupt vectors devices may count
+// on: Linux has some 200 for them, after its own.
+const cpuVectors = 200
+
+// MaxDevices is how many virtio devices a guest with cpus vCPUs can have.
+// Interrupt vectors run out before the bus does. Linux reserves the vector of
+// a disk's queue on every vCPU that the queue serves, which is every one
+// however many queues the disk has, and the vector for its configuration on
+// a single one. The limit is for a guest of disks; other devices take less.
+func MaxDevices(cpus int) int {
+	cpus = max(cpus, 1)
+	return min(pciDevices, cpuVectors*cpus/(cpus+1))
+}
+
 // pciBus serves the bus's configuration space and its functions' registers.
 type pciBus struct {
 	functions []*virtio.PCI // from slot 1, function 0 on

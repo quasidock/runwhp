@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -110,10 +111,10 @@ func TestOpenUserNetworks(t *testing.T) {
 	}
 }
 
-// Each network takes a device, and an interrupt line.
+// Each network takes a device.
 func TestCheckDevicesNetworks(t *testing.T) {
 	nets := make([]container.Attachment, 3)
-	cfg := &container.Config{Network: true, Networks: nets, LayerFiles: make([]string, vm.MaxDevices-7)}
+	cfg := &container.Config{Network: true, Networks: nets, CPUs: 2, LayerFiles: make([]string, vm.MaxDevices(2)-7)}
 	if err := CheckDevices(cfg, 0); err != nil {
 		t.Errorf("layers that fit refused: %v", err)
 	}
@@ -121,9 +122,35 @@ func TestCheckDevicesNetworks(t *testing.T) {
 	if err := CheckDevices(cfg, 0); err == nil || !strings.Contains(err.Error(), "3 networks") {
 		t.Errorf("one layer too many: %v", err)
 	}
-	cfg = &container.Config{Network: true, Networks: nets[:1], LayerFiles: make([]string, vm.MaxDevices-5)}
+	cfg = &container.Config{Network: true, Networks: nets[:1], CPUs: 2, LayerFiles: make([]string, vm.MaxDevices(2)-5)}
 	if err := CheckDevices(cfg, 0); err != nil {
 		t.Errorf("one network: %v", err)
+	}
+}
+
+// An image of 127 layers, Docker's most, fits a guest with two vCPUs or more.
+func TestCheckDevicesCPUs(t *testing.T) {
+	for _, c := range []struct {
+		cpus, layers int
+		want         string // in the error
+	}{
+		{0, 95, ""}, {1, 95, ""}, {1, 96, "room for 100 with 1 vCPU"},
+		{2, 127, ""}, {2, 128, ""}, {2, 129, "room for 133 with 2 vCPUs"},
+		{4, 155, ""}, {4, 156, "room for 160 with 4 vCPUs"},
+		{16, 183, ""}, {16, 184, "room for 188 with 16 vCPUs"},
+		{64, 191, ""}, {64, 192, "room for 196 with 64 vCPUs"},
+	} {
+		cfg := &container.Config{Network: true, CPUs: c.cpus, LayerFiles: make([]string, c.layers)}
+		err := CheckDevices(cfg, 0)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%d layers with %d vCPUs: %v", c.layers, c.cpus, err)
+		}
+	}
+	if runtime.NumCPU() >= 2 {
+		err := CheckDevices(&container.Config{Network: true, CPUs: 1, LayerFiles: make([]string, 127)}, 0)
+		if err == nil || !strings.HasSuffix(err.Error(), "; --cpus 2 would make room") {
+			t.Errorf("127 layers with one vCPU: %v", err)
+		}
 	}
 }
 

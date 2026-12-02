@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -34,8 +35,8 @@ const (
 	consoleTail = 200 // kernel console lines kept for error reports
 )
 
-// CheckDevices checks that the container's devices fit the I/O APIC: each
-// takes an interrupt line.
+// CheckDevices checks that the container's devices fit its guest, whose vCPUs
+// have interrupt vectors for so many.
 func CheckDevices(cfg *container.Config, volumes int) error {
 	// The console, the vsock device, the balloon and the writable layer,
 	// and the others named here.
@@ -66,12 +67,24 @@ func CheckDevices(cfg *container.Config, volumes int) error {
 		users = append(users, fmt.Sprintf("%d volumes", volumes))
 	}
 	layers := max(len(cfg.Layers), len(cfg.LayerFiles))
-	if n := others + layers; n > vm.MaxDevices {
+	if n, most := others+layers, vm.MaxDevices(cfg.CPUs); n > most {
 		what := fmt.Sprintf("the image's %d layers", layers)
 		if len(users) > 0 {
 			what += ", " + strings.Join(users, ", ")
 		}
-		return fmt.Errorf("too many devices: %s, the console, the vsock device, the balloon and the writable layer make %d, and runwhp has room for %d", what, n, vm.MaxDevices)
+		cpus := max(cfg.CPUs, 1)
+		hint := ""
+		for c := cpus + 1; c <= min(runtime.NumCPU(), vm.MaxCPUs); c++ {
+			if n <= vm.MaxDevices(c) {
+				hint = fmt.Sprintf("; --cpus %d would make room", c)
+				break
+			}
+		}
+		with := "1 vCPU"
+		if cpus > 1 {
+			with = fmt.Sprintf("%d vCPUs", cpus)
+		}
+		return fmt.Errorf("too many devices: %s, the console, the vsock device, the balloon and the writable layer make %d, and runwhp has room for %d with %s%s", what, n, most, with, hint)
 	}
 	return nil
 }

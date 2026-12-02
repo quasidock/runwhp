@@ -351,8 +351,8 @@ func TestParseMountsDelegated(t *testing.T) {
 		t.Errorf("delegated shares %q, want /b and /d", delegated)
 	}
 
-	// The two file systems take an interrupt line each.
-	cfg := &container.Config{Shares: plan.shares, LayerFiles: make([]string, vm.MaxDevices-6)}
+	// The two file systems are a device each.
+	cfg := &container.Config{Shares: plan.shares, CPUs: 4, LayerFiles: make([]string, vm.MaxDevices(4)-6)}
 	if err := vmm.CheckDevices(cfg, 0); err != nil {
 		t.Errorf("layers that fit refused: %v", err)
 	}

@@ -357,7 +357,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 			handles.blks = append(handles.blks, b)
 		}
 	}
-	if len(devices) > vm.MaxDevices {
+	if len(devices) > vm.MaxDevices(cmp.Or(opts.cpus, cfg.CPUs)) {
 		return fail, fmt.Errorf("%d devices are more than a guest can take", len(devices))
 	}
 	if hooks.attached != nil {

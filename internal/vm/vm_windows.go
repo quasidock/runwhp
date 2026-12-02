@@ -34,13 +34,9 @@ import (
 	"github.com/quasidock/runwhp/internal/whp"
 )
 
-const (
-	// MaxDevices is how many virtio devices a guest can have.
-	MaxDevices = 59
-	// MaxCPUs is the most vCPUs a guest can have: runwhp's kernel is built
-	// for at most 64.
-	MaxCPUs = 64
-)
+// MaxCPUs is the most vCPUs a guest can have: runwhp's kernel is built for at
+// most 64.
+const MaxCPUs = 64
 
 // MaxMemory is the most guest RAM runwhp gives a guest: this machine's
 // physical memory, in whole 2 MiB pages.
@@ -171,8 +167,8 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if cfg.Memory < cfg.Kernel.MinMemory()+uint64(len(cfg.Initrd))+(16<<20) {
 		return result, fmt.Errorf("%d MiB of guest memory is too little for this kernel and initramfs", cfg.Memory>>20)
 	}
-	if len(cfg.Devices) > MaxDevices {
-		return result, fmt.Errorf("%d virtio devices requested; at most %d fit", len(cfg.Devices), MaxDevices)
+	if most := MaxDevices(cfg.CPUs); len(cfg.Devices) > most {
+		return result, fmt.Errorf("%d virtio devices requested; at most %d fit", len(cfg.Devices), most)
 	}
 	if !whp.Present() {
 		return result, fmt.Errorf("the Windows Hypervisor Platform is not available; enable the \"Windows Hypervisor Platform\" feature")

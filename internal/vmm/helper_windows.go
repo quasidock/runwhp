@@ -37,9 +37,9 @@ const (
 	serverTimeout = 30 * time.Second // to boot and report ready
 )
 
-// serverLayers is how many layers one server takes: every I/O APIC line
-// but the console's and the vsock device's.
-const serverLayers = vm.MaxDevices - 2
+// serverLayers is how many layers one server takes: as many as a guest can
+// have devices, but the console and the vsock device.
+func serverLayers() int { return vm.MaxDevices(min(serverCPUs, runtime.NumCPU())) - 2 }
 
 type layerServer struct {
 	vsock  *virtio.Vsock
@@ -51,7 +51,7 @@ type layerServer struct {
 // bootLayerServer boots a guest serving the layers at paths, and returns
 // once init is ready to serve them.
 func bootLayerServer(ctx context.Context, root string, paths []string, debug bool) (*layerServer, error) {
-	if len(paths) > serverLayers {
+	if len(paths) > serverLayers() {
 		return nil, fmt.Errorf("%d layers are more than one guest can serve", len(paths))
 	}
 	g, err := loadGuest(ctx, root, ExplicitKernel(""), nil, "", image.PullMissing)
@@ -230,7 +230,7 @@ func (ls *LayerServers) Open(diffID string, names []string, sizes []int64) (imag
 	}
 	if ls.cur == nil || i < ls.curStart || i >= ls.curStart+ls.curLen {
 		ls.Close()
-		batch := ls.order[i:min(i+serverLayers, len(ls.order))]
+		batch := ls.order[i:min(i+serverLayers(), len(ls.order))]
 		var paths []string
 		for _, d := range batch {
 			p, err := ls.layers.Path(d)
