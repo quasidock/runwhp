@@ -3,10 +3,16 @@ package boot
 import (
 	"bytes"
 	"fmt"
+	"slices"
 )
 
+// PCIRoot is the _HID of a PCI root bridge. Declaring one also declares bus
+// 0's configuration space, at ECAMBase.
+const PCIRoot = "PNP0A03"
+
 // Device is one device declared in the DSDT. Exactly one of IOLen and
-// MMIOLen is non-zero.
+// MMIOLen is non-zero. For a PCIRoot, the memory is what its functions'
+// registers lie in, and there is no interrupt.
 type Device struct {
 	Name     string // four-character ACPI name segment, such as "COM1"
 	HID      string // _HID: an EISA id such as "PNP0501", or a string id such as "LNRO0005"
@@ -18,8 +24,10 @@ type Device struct {
 	GSI      int // edge-triggered, active-high interrupt
 }
 
-// writeACPI emits RSDP -> XSDT -> {FADT -> DSDT, MADT} into dst, which sits
-// at guest address base, and returns the RSDP address. The FADT declares
+// writeACPI emits RSDP -> XSDT -> {FADT -> DSDT, MADT, MCFG} into dst, which
+// sits at guest address base, and returns the RSDP address. There is an MCFG,
+// saying where PCI's configuration space is, if devices has a PCIRoot. The
+// FADT declares
 // hardware-reduced ACPI, so Linux assumes no PIC, PIT, RTC or i8042, and
 // gives it a reset register and the sleep registers it powers off through.
 // The MADT lists a local APIC for each of apicIDs, the boot processor first,
@@ -85,6 +93,11 @@ func writeACPI(dst []byte, base uint64, devices []Device, apicIDs []uint32) (uin
 	xsdtBody := make([]byte, 16)
 	le.PutUint64(xsdtBody[0:], fadtAt)
 	le.PutUint64(xsdtBody[8:], madtAt)
+	if slices.ContainsFunc(devices, func(d Device) bool { return d.HID == PCIRoot }) {
+		mcfg := make([]byte, 8+16) // one range: segment 0, buses 0 to 0
+		le.PutUint64(mcfg[8:], ECAMBase)
+		xsdtBody = le.AppendUint64(xsdtBody, place(sdt("MCFG", 1, mcfg)))
+	}
 	xsdtAt := place(sdt("XSDT", 1, xsdtBody))
 
 	rsdp := make([]byte, 36)
@@ -183,7 +196,12 @@ func pkgLength(n int) ([]byte, error) {
 //	    Device (COM1) { _HID PNP0501; _UID 0; _CRS { IO 0x3f8/8; Interrupt 4 } }
 //	    Device (VR00) { _HID "LNRO0005"; _UID 0; _CRS { Memory32Fixed; Interrupt 5 } }
 //	    ...
+//	    Device (PCI0) { _HID PNP0A03; _UID 0; _CRS { bus 0; DWordMemory } }
+//	    Device (MRES) { _HID PNP0C02; _UID 0; _CRS { Memory32Fixed } }
 //	}
+//
+// MRES reserves PCI's configuration space, without which Linux does not use
+// it.
 //
 // Interrupts are edge-triggered, active high, exclusive.
 func dsdtAML(devices []Device) ([]byte, error) {
@@ -214,6 +232,17 @@ func dsdtAML(devices []Device) ([]byte, error) {
 		return d
 	}
 	endTag := []byte{0x79, 0}
+	memory32 := func(base, n uint32) []byte { // Memory32Fixed(ReadWrite, base, length)
+		res := make([]byte, 12)
+		res[0], res[1], res[3] = 0x86, 9, 1
+		le.PutUint32(res[4:], base)
+		le.PutUint32(res[8:], n)
+		return res
+	}
+	device := func(seg string, hid []byte, uid int, resources ...[]byte) []byte {
+		return pkg([]byte{0x5b, 0x82}, cat([]byte(seg), name("_HID", hid), name("_UID", integer(uid)),
+			name("_CRS", buffer(cat(append(resources, endTag)...)))))
+	}
 
 	var body [][]byte
 	body = append(body, []byte(`\_SB_`))
@@ -225,24 +254,25 @@ func dsdtAML(devices []Device) ([]byte, error) {
 		if e != nil {
 			return nil, e
 		}
-		var res []byte
 		switch {
+		case d.HID == PCIRoot && d.MMIOLen != 0:
+			bus := []byte{0x88, 13, 0, 2, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0} // WordBusNumber: bus 0 alone
+			window := make([]byte, 26)                                           // DWordMemory: fixed, non-cacheable, read-write
+			window[0], window[1], window[4], window[5] = 0x87, 23, 0x0c, 0x01
+			le.PutUint32(window[10:], d.MMIOBase)
+			le.PutUint32(window[14:], d.MMIOBase+d.MMIOLen-1)
+			le.PutUint32(window[22:], d.MMIOLen)
+			reserved, _ := hidValue("PNP0C02")
+			body = append(body, device(d.Name, hid, d.UID, bus, window),
+				device("MRES", reserved, 0, memory32(ECAMBase, ECAMSize)))
 		case d.IOLen != 0:
-			res = []byte{0x47, 1, byte(d.IOBase), byte(d.IOBase >> 8), byte(d.IOBase), byte(d.IOBase >> 8), 1, d.IOLen}
+			io := []byte{0x47, 1, byte(d.IOBase), byte(d.IOBase >> 8), byte(d.IOBase), byte(d.IOBase >> 8), 1, d.IOLen}
+			body = append(body, device(d.Name, hid, d.UID, io, interrupt(d.GSI)))
 		case d.MMIOLen != 0:
-			res = make([]byte, 12) // Memory32Fixed(ReadWrite, base, length)
-			res[0], res[1], res[3] = 0x86, 9, 1
-			le.PutUint32(res[4:], d.MMIOBase)
-			le.PutUint32(res[8:], d.MMIOLen)
+			body = append(body, device(d.Name, hid, d.UID, memory32(d.MMIOBase, d.MMIOLen), interrupt(d.GSI)))
 		default:
 			return nil, fmt.Errorf("ACPI device %s has no I/O or memory window", d.Name)
 		}
-		body = append(body, pkg([]byte{0x5b, 0x82}, cat(
-			[]byte(d.Name),
-			name("_HID", hid),
-			name("_UID", integer(d.UID)),
-			name("_CRS", buffer(cat(res, interrupt(d.GSI), endTag))),
-		)))
 	}
 	out := pkg([]byte{0x10}, cat(body...))
 	return out, err

@@ -51,15 +51,15 @@ func TestNetConfig(t *testing.T) {
 	}
 	var mac []byte
 	for i := range 6 {
-		mac = append(mac, byte(d.tr.Read(regConfig+uint64(i), 1)))
+		mac = append(mac, byte(d.pci.Read(barDevice+uint64(i), 1)))
 	}
 	if !bytes.Equal(mac, dev.MAC[:]) {
 		t.Errorf("mac = % x", mac)
 	}
-	if mtu := d.tr.Read(regConfig+10, 2); mtu != 65520 {
+	if mtu := d.pci.Read(barDevice+10, 2); mtu != 65520 {
 		t.Errorf("mtu = %d", mtu)
 	}
-	if pairs := d.tr.Read(regConfig+8, 2); pairs != 1 {
+	if pairs := d.pci.Read(barDevice+8, 2); pairs != 1 {
 		t.Errorf("max_virtqueue_pairs = %d", pairs)
 	}
 }
@@ -171,8 +171,8 @@ func TestNetBacklogLimit(t *testing.T) {
 
 func TestNetWithoutMergeableBuffers(t *testing.T) {
 	dev, d, _ := newNet(t)
-	d.tr.Write(regDrvFeatSel, 4, 0)
-	d.tr.Write(regDrvFeatures, 4, uint64(uint32(dev.Features()&^netFeatMrgRxbuf)))
+	d.pci.Write(commonDrvFeatSel, 4, 0)
+	d.pci.Write(commonDrvFeatures, 4, uint64(uint32(dev.Features()&^netFeatMrgRxbuf)))
 
 	postRx(d, 1, 100)
 	rx := postRx(d, 1, 100)
@@ -194,7 +194,7 @@ func TestNetWithoutMergeableBuffers(t *testing.T) {
 func TestNetResetAndDrain(t *testing.T) {
 	dev, d, _ := newNet(t)
 	dev.Deliver(pattern(10, 1))
-	d.tr.Write(regStatus, 4, 0) // reset
+	d.pci.Write(commonStatus, 1, 0) // reset
 	if dev.RxDropped.Load() != 1 {
 		t.Errorf("reset kept the backlog: dropped = %d", dev.RxDropped.Load())
 	}
@@ -280,15 +280,15 @@ func TestNetChecksumOffload(t *testing.T) {
 	if flags := d.mem[rx[0]]; flags != netHdrDataValid {
 		t.Errorf("header flags %#x, want DATA_VALID", flags)
 	}
-	d.tr.Write(regStatus, 4, 0)
+	d.pci.Write(commonStatus, 1, 0)
 	if dev.GuestChecksums() {
 		t.Error("GuestChecksums still true after a reset")
 	}
 
 	// A driver that does not take them gets frames with no flags.
 	dev2, d2, _ := newNet(t)
-	d2.tr.Write(regDrvFeatSel, 4, 0)
-	d2.tr.Write(regDrvFeatures, 4, uint64(uint32(dev2.Features()&^netFeatGuestCsum)))
+	d2.pci.Write(commonDrvFeatSel, 4, 0)
+	d2.pci.Write(commonDrvFeatures, 4, uint64(uint32(dev2.Features()&^netFeatGuestCsum)))
 	rx2 := postRx(d2, 1, 1000)
 	d2.kick(netRxQueue)
 	if dev2.GuestChecksums() {
@@ -421,8 +421,8 @@ func TestNetDeliverOffload(t *testing.T) {
 	}
 
 	dev2, d2, _ := newNet(t)
-	d2.tr.Write(regDrvFeatSel, 4, 0)
-	d2.tr.Write(regDrvFeatures, 4, uint64(uint32(dev2.Features()&^netFeatGuestCsum)))
+	d2.pci.Write(commonDrvFeatSel, 4, 0)
+	d2.pci.Write(commonDrvFeatures, 4, uint64(uint32(dev2.Features()&^netFeatGuestCsum)))
 	// Delivered before the guest has room: it waits, and is finished once,
 	// when it goes.
 	f2, off2 := udpFrame(pattern(51, 3))

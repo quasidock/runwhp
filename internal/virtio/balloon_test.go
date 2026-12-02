@@ -47,11 +47,11 @@ func TestBalloonIdentity(t *testing.T) {
 		t.Errorf("device %d, %d queues, features %#x", b.DeviceID(), b.NumQueues(), b.Features())
 	}
 	// num_pages and actual both read 0, and the balloon never inflates.
-	if d.tr.Read(regConfig, 4) != 0 || d.tr.Read(regConfig+4, 4) != 0 {
+	if d.pci.Read(barDevice, 4) != 0 || d.pci.Read(barDevice+4, 4) != 0 {
 		t.Error("config is not zero")
 	}
-	d.tr.Write(regQueueSel, 4, 3)
-	if d.tr.Read(regQueueNumMax, 4) != 0 {
+	d.pci.Write(commonQueueSel, 2, 3)
+	if d.pci.Read(commonQueueSize, 2) != 0 {
 		t.Error("a fourth queue exists")
 	}
 }
@@ -111,8 +111,8 @@ func TestBalloonIdleQueues(t *testing.T) {
 			t.Errorf("queue %d: used %+v", q, u)
 		}
 	}
-	d.tr.Write(regDrvFeatSel, 4, 0)
-	d.tr.Write(regDrvFeatures, 4, 0) // only VERSION_1, in the high word
+	d.pci.Write(commonDrvFeatSel, 4, 0)
+	d.pci.Write(commonDrvFeatures, 4, 0) // only VERSION_1, in the high word
 	head := d.add(balloonReportingQueue, buf{d.alloc(0x1000), 0x1000, true})
 	d.kick(balloonReportingQueue)
 	if u := d.collect(balloonReportingQueue); len(u) != 1 || u[0].head != head {
@@ -125,9 +125,9 @@ func TestBalloonIdleQueues(t *testing.T) {
 
 func TestBalloonReset(t *testing.T) {
 	d, b, rm := newBalloonDriver(t)
-	d.tr.Write(regStatus, 4, 0)
-	d.tr.Write(regDrvFeatSel, 4, 0)
-	d.tr.Write(regDrvFeatures, 4, 1<<5)
+	d.pci.Write(commonStatus, 1, 0)
+	d.pci.Write(commonDrvFeatSel, 4, 0)
+	d.pci.Write(commonDrvFeatures, 4, 1<<5)
 	d.setupQueue(balloonReportingQueue, 64)
 	free := d.alloc(0x1000)
 	d.add(balloonReportingQueue, buf{free, 0x1000, true})

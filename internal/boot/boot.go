@@ -24,6 +24,11 @@ const (
 	acpiEnd     = 0x100000
 	highMem     = 0x100000
 
+	// ECAMBase is where the configuration space of PCI bus 0 lies, 4 KiB
+	// for each of its 256 functions.
+	ECAMBase = 0xe0000000
+	ECAMSize = 1 << 20
+
 	IOAPICBase = 0xfec00000
 	LAPICBase  = 0xfee00000
 

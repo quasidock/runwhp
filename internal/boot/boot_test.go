@@ -366,6 +366,51 @@ func TestDSDTMatchesSpike(t *testing.T) {
 	}
 }
 
+// TestPCIRoot checks what Linux needs to find the PCI bus: an MCFG that names
+// its configuration space, that range reserved, and a root bridge with bus 0
+// and the functions' memory, in a scope whose lengths add up.
+func TestPCIRoot(t *testing.T) {
+	devices := append(testDevices(0), Device{Name: "PCI0", HID: PCIRoot, MMIOBase: 0xd0000000, MMIOLen: 0x10000000})
+	mem := make([]byte, acpiEnd)
+	rsdp, err := writeACPI(mem[acpiAddr:], acpiAddr, devices, []uint32{0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	xsdt := mem[le.Uint64(mem[rsdp+24:]):]
+	if n := le.Uint32(xsdt[4:]); n != 36+3*8 {
+		t.Fatalf("XSDT is %d bytes, want three tables", n)
+	}
+	mcfg := mem[le.Uint64(xsdt[52:]):]
+	if string(mcfg[:4]) != "MCFG" || le.Uint32(mcfg[4:]) != 60 || le.Uint64(mcfg[44:]) != ECAMBase || le.Uint64(mcfg[52:]) != 0 {
+		t.Errorf("MCFG is % x", mcfg[:60])
+	}
+
+	aml, err := dsdtAML(devices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string][]byte{}
+	n, size := decodePkgLength(aml[1:])
+	if 1+n != len(aml) {
+		t.Fatalf("scope of %d bytes in AML of %d", n, len(aml))
+	}
+	for p := 1 + size + 5; p < len(aml); {
+		n, size := decodePkgLength(aml[p+2:])
+		dev := aml[p+2+size : p+2+n]
+		found[string(dev[:4])] = dev
+		p += 2 + n
+	}
+	bridge := found["PCI0"]
+	window := []byte{0x87, 23, 0, 0, 0x0c, 0x01, 0, 0, 0, 0, 0, 0, 0, 0xd0, 0xff, 0xff, 0xff, 0xdf, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x79, 0}
+	if !bytes.Contains(bridge, []byte{0x0c, 0x41, 0xd0, 0x0a, 0x03}) || !bytes.HasSuffix(bridge, window) ||
+		!bytes.Contains(bridge, []byte{0x88, 13, 0, 2, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}) {
+		t.Errorf("root bridge is % x", bridge)
+	}
+	if !bytes.HasSuffix(found["MRES"], []byte{0x86, 9, 0, 1, 0, 0, 0, 0xe0, 0, 0, 0x10, 0, 0x79, 0}) {
+		t.Errorf("the reservation is % x", found["MRES"])
+	}
+}
+
 // decodePkgLength returns the encoded length and the bytes it occupied.
 func decodePkgLength(b []byte) (n, size int) {
 	extra := int(b[0] >> 6)

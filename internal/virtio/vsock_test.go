@@ -127,7 +127,7 @@ func TestVsockConfig(t *testing.T) {
 	if g.dev.DeviceID() != 19 || g.dev.NumQueues() != 3 {
 		t.Error("bad device id or queue count")
 	}
-	if cid := g.d.tr.Read(regConfig, 4) | g.d.tr.Read(regConfig+4, 4)<<32; cid != guestCID {
+	if cid := g.d.pci.Read(barDevice, 4) | g.d.pci.Read(barDevice+4, 4)<<32; cid != guestCID {
 		t.Errorf("guest_cid = %d", cid)
 	}
 }
@@ -378,7 +378,7 @@ func TestVsockFairness(t *testing.T) {
 func TestVsockResetAndDrain(t *testing.T) {
 	g := newVsockGuest(t, 8, 4096)
 	c, _ := g.dialAccept(1024, 64<<10)
-	g.d.tr.Write(regStatus, 4, 0) // reset
+	g.d.pci.Write(commonStatus, 1, 0) // reset
 	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
 		t.Errorf("read after a device reset: %v", err)
 	}

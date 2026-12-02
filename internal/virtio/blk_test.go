@@ -119,7 +119,7 @@ func TestBlk(t *testing.T) {
 	dev := &Blk{File: file, Sectors: 8, ReadOnly: true, Serial: "layer3"}
 	d := newDriver(t, dev)
 
-	if cap := d.tr.Read(regConfig, 4) | d.tr.Read(regConfig+4, 4)<<32; cap != 8 {
+	if cap := d.pci.Read(barDevice, 4) | d.pci.Read(barDevice+4, 4)<<32; cap != 8 {
 		t.Errorf("capacity = %d", cap)
 	}
 
@@ -232,8 +232,8 @@ func TestBadChainIsReturned(t *testing.T) {
 
 func TestResetClearsQueues(t *testing.T) {
 	d := newDriver(t, &Blk{File: newMemFile(512), Sectors: 1})
-	d.tr.Write(regStatus, 4, 0)
-	if d.tr.Queue(0) != nil || d.tr.Read(regStatus, 4) != 0 {
+	d.pci.Write(commonStatus, 1, 0)
+	if d.tr.Queue(0) != nil || d.pci.Read(commonStatus, 1) != 0 {
 		t.Error("reset left the queue ready")
 	}
 }
@@ -290,7 +290,7 @@ func TestBlkResetWithRequestsInFlight(t *testing.T) {
 	addBlk(d, blkIn, 0, buf{d.alloc(512), 512, true})
 	d.kick(0)
 	d.collectN(0, 1)
-	d.tr.Write(regStatus, 4, 0) // reset while the read waits
+	d.pci.Write(commonStatus, 1, 0) // reset while the read waits
 	d.setupQueue(0, 16)
 	close(file.block)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -22,11 +23,13 @@ func (m testMem) Slice(addr, n uint64) ([]byte, bool) {
 // driver plays the guest's side of the transport.
 type driver struct {
 	t      *testing.T
-	tr     *Transport
+	pci    *PCI
+	tr     *Transport // pci's
 	mem    testMem
 	next   uint64 // bump allocator for rings and buffers
 	queues map[int]*driverQueue
-	irqs   int
+	// messages counts the MSI messages sent.
+	messages atomic.Int64
 	// eventIdx is set when the driver took VIRTIO_RING_F_EVENT_IDX.
 	eventIdx bool
 }
@@ -43,6 +46,9 @@ type usedElem struct {
 	head uint16
 	len  uint32
 }
+
+// testBAR is where the tests' functions have their BAR 0.
+const testBAR = 0xd0000000
 
 // testEventIdx makes newDriver and newDriverWrapped take EVENT_IDX, so that
 // device tests can run both ways.
@@ -64,30 +70,38 @@ func newDriverOpts(t *testing.T, dev Device, wrap func(testMem) Memory, eventIdx
 	if wrap != nil {
 		mem = wrap(d.mem)
 	}
-	d.tr = NewTransport(dev, mem, func(int) { d.irqs++ })
-	if d.tr.Read(regMagic, 4) != 0x74726976 || d.tr.Read(regVersion, 4) != 2 || d.tr.Read(regDeviceID, 4) != uint64(dev.DeviceID()) {
-		t.Fatal("bad virtio-mmio identification registers")
+	d.pci = NewPCI(dev, mem, PCIOptions{BAR: testBAR, Config: make([]byte, PCIConfigSize), Logf: t.Logf,
+		Deliver: func(addr uint64, data uint32) { d.messages.Add(1) }})
+	d.tr = d.pci.Transport()
+	if d.pci.ConfigRead(0, 4) != 0x1040_1af4+dev.DeviceID()<<16 {
+		t.Fatal("bad PCI identification registers")
 	}
-	d.tr.Write(regStatus, 4, 1|2) // ACKNOWLEDGE | DRIVER
-	d.tr.Write(regDevFeatSel, 4, 1)
-	hi := d.tr.Read(regDevFeatures, 4)
-	d.tr.Write(regDevFeatSel, 4, 0)
-	lo := d.tr.Read(regDevFeatures, 4)
+	d.pci.ConfigWrite(cfgMSIX+2, 2, msixEnable)
+	for v := range uint64(d.pci.msix.size()) { // messages 0x40 and up, unmasked
+		for i, w := range []uint64{0xfee00000, 0, 0x40 + v, 0} {
+			d.pci.Write(barTable+v*msixEntrySize+4*uint64(i), 4, w)
+		}
+	}
+	d.pci.Write(commonStatus, 1, 1|2) // ACKNOWLEDGE | DRIVER
+	d.pci.Write(commonDevFeatSel, 4, 1)
+	hi := d.pci.Read(commonDevFeatures, 4)
+	d.pci.Write(commonDevFeatSel, 4, 0)
+	lo := d.pci.Read(commonDevFeatures, 4)
 	if want := dev.Features() | FeatRingEventIdx; hi<<32|lo != want {
 		t.Fatalf("features read back as %#x, want %#x", hi<<32|lo, want)
 	}
 	if !eventIdx {
 		lo &^= FeatRingEventIdx
 	}
-	d.tr.Write(regDrvFeatSel, 4, 1)
-	d.tr.Write(regDrvFeatures, 4, hi)
-	d.tr.Write(regDrvFeatSel, 4, 0)
-	d.tr.Write(regDrvFeatures, 4, lo)
-	d.tr.Write(regStatus, 4, 1|2|8) // FEATURES_OK
+	d.pci.Write(commonDrvFeatSel, 4, 1)
+	d.pci.Write(commonDrvFeatures, 4, hi)
+	d.pci.Write(commonDrvFeatSel, 4, 0)
+	d.pci.Write(commonDrvFeatures, 4, lo)
+	d.pci.Write(commonStatus, 1, 1|2|8) // FEATURES_OK
 	for i := 0; i < dev.NumQueues(); i++ {
 		d.setupQueue(i, 16)
 	}
-	d.tr.Write(regStatus, 4, 1|2|8|4) // DRIVER_OK
+	d.pci.Write(commonStatus, 1, 1|2|8|4) // DRIVER_OK
 	return d
 }
 
@@ -102,17 +116,27 @@ func (d *driver) setupQueue(i int, size uint16) {
 	q.desc = d.alloc(16 * uint64(size))
 	q.avail = d.alloc(6 + 2*uint64(size))
 	q.used = d.alloc(6 + 8*uint64(size))
-	tr := d.tr
-	tr.Write(regQueueSel, 4, uint64(i))
-	if tr.Read(regQueueNumMax, 4) != MaxQueueSize {
-		d.t.Fatalf("queue %d: bad QueueNumMax", i)
+	tr := d.pci
+	tr.Write(commonQueueSel, 2, uint64(i))
+	if tr.Read(commonQueueSize, 2) != MaxQueueSize {
+		d.t.Fatalf("queue %d: bad queue size", i)
 	}
-	tr.Write(regQueueNum, 4, uint64(size))
-	tr.Write(regQueueDescLo, 4, q.desc)
-	tr.Write(regQueueDescHi, 4, 0)
-	tr.Write(regQueueDriverLo, 4, q.avail)
-	tr.Write(regQueueDeviceLo, 4, q.used)
-	tr.Write(regQueueReady, 4, 1)
+	tr.Write(commonQueueSize, 2, uint64(size))
+	vector := uint64(1) // the queues', or the queue's own
+	if d.pci.msix.size() > 2 {
+		vector += uint64(i)
+	}
+	if tr.Write(commonQueueVector, 2, vector); tr.Read(commonQueueVector, 2) != vector {
+		d.t.Fatalf("queue %d: vector %d refused", i, vector)
+	}
+	tr.Write(commonQueueDesc, 4, q.desc)
+	tr.Write(commonQueueDesc+4, 4, 0)
+	tr.Write(commonQueueDriver, 8, q.avail)
+	tr.Write(commonQueueDevice, 8, q.used)
+	if tr.Read(commonQueueDriver, 4) != q.avail || tr.Read(commonQueueDevice+4, 4) != 0 {
+		d.t.Fatalf("queue %d: rings read back elsewhere", i)
+	}
+	tr.Write(commonQueueEnable, 2, 1)
 	d.queues[i] = q
 }
 
@@ -151,7 +175,7 @@ func (d *driver) add(qi int, bufs ...buf) uint16 {
 	return head % q.size
 }
 
-func (d *driver) kick(qi int) { d.tr.Write(regQueueNotify, 4, uint64(qi)) }
+func (d *driver) kick(qi int) { d.pci.Write(barNotify+4*uint64(qi), 2, uint64(qi)) }
 
 // collect returns used elements the device has added since the last call.
 func (d *driver) collect(qi int) []usedElem {
@@ -191,9 +215,9 @@ func (d *driver) kickIfNeeded(qi int) bool {
 
 // interrupts returns how many interrupts the device has raised.
 func (d *driver) interrupts() int {
-	d.tr.lock()
+	d.tr.lock() // whatever the device has begun
 	defer d.tr.unlock()
-	return d.irqs
+	return int(d.pci.Interrupts())
 }
 
 // collectN waits until queue qi has returned n more chains.
@@ -300,7 +324,7 @@ func TestConsole(t *testing.T) {
 	var stdout, stderr syncBuffer
 	con := &Console{Ports: []Port{{Name: "stdout", Out: &stdout}, {Name: "stderr", Out: &stderr}, {Name: "control"}}}
 	d := newConDriver(t, con)
-	if n := d.tr.Read(regConfig+4, 4); n != 4 {
+	if n := d.pci.Read(barDevice+4, 4); n != 4 {
 		t.Fatalf("max_nr_ports = %d", n)
 	}
 	if con.NumQueues() != 10 {
@@ -511,7 +535,7 @@ func TestConsoleConcurrent(t *testing.T) {
 		d.kick(5)
 		pendingRx++
 		pendingTx++
-		d.tr.Read(regIntStatus, 4)
+		d.pci.Read(barISR, 1)
 	}
 	waitFor(t, "all buffers", func() bool { reap(); return pendingRx == 0 && pendingTx == 0 })
 	if received != rounds*size || len(out.String()) != rounds {

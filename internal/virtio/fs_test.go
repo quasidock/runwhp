@@ -18,23 +18,19 @@ func TestFsConfig(t *testing.T) {
 	d := newDriver(t, f)
 	tag := make([]byte, 0, fsTagLen)
 	for i := 0; i < fsTagLen; i++ {
-		tag = append(tag, byte(d.tr.Read(regConfig+uint64(i), 1)))
+		tag = append(tag, byte(d.pci.Read(barDevice+uint64(i), 1)))
 	}
 	if got := string(bytes.TrimRight(tag, "\x00")); got != "runwhp" {
 		t.Errorf("tag = %q", got)
 	}
-	if n := d.tr.Read(regConfig+fsTagLen, 4); n != 1 {
+	if n := d.pci.Read(barDevice+fsTagLen, 4); n != 1 {
 		t.Errorf("num_request_queues = %d, want 1", n)
 	}
 	if f.DeviceID() != 26 || f.NumQueues() != 2 {
 		t.Errorf("device %d with %d queues, want 26 with 2", f.DeviceID(), f.NumQueues())
 	}
-	// There is no DAX cache window: shared memory region 0 reads as
-	// length -1, which is how the driver learns it is missing.
-	d.tr.Write(0x0ac, 4, 0) // SHMSel
-	if lo, hi := d.tr.Read(regSHMLenLo, 4), d.tr.Read(regSHMLenHi, 4); lo != 0xffffffff || hi != 0xffffffff {
-		t.Errorf("shared memory region length %#x:%#x, want -1", hi, lo)
-	}
+	// There is no DAX cache window, which a shared memory capability would
+	// name: TestPCICapabilities lists those there are.
 }
 
 func TestFsRequest(t *testing.T) {
@@ -209,7 +205,7 @@ func TestFsResetDropsInflight(t *testing.T) {
 		d.add(fsRequestQueue, buf{a, 1, false})
 		go d.kick(fsRequestQueue)
 		<-started
-		d.tr.Write(regStatus, 4, 0) // reset
+		d.pci.Write(commonStatus, 1, 0) // reset
 		for i := 0; i < f.NumQueues(); i++ {
 			d.setupQueue(i, 16)
 		}
