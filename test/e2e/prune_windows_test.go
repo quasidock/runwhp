@@ -23,6 +23,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 
+	"github.com/quasidock/runwhp/internal/kernel"
 	"github.com/quasidock/runwhp/internal/volume"
 )
 
@@ -40,7 +41,9 @@ func newOwnStore(t *testing.T) *ownStore {
 	t.Helper()
 	runwhp(t)
 	s := &ownStore{t, t.TempDir()}
-	kernels, _ := filepath.Glob(filepath.Join(storeDir(t), "kernels", "sha256", "*", "bzImage"))
+	// Only the kernel runwhp boots: the user's store may hold those of earlier
+	// builds, which a prune rightly removes.
+	kernels, _ := filepath.Glob(filepath.Join(storeDir(t), "kernels", "sha256", strings.TrimPrefix(kernel.Default.Digest, "sha256:"), "bzImage"))
 	for _, k := range kernels {
 		rel, _ := filepath.Rel(storeDir(t), k)
 		data, err := os.ReadFile(k)
