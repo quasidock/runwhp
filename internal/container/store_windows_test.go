@@ -381,8 +381,19 @@ func TestListSweeps(t *testing.T) {
 	l.Close()
 
 	// A --rm container whose runwhp died.
+	vs := volume.Open(s.Root())
+	for _, name := range []string{"gone", "kept", "carried"} {
+		if _, err := vs.Create(name, 64<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep.Config.Volumes = []Volume{{Name: "kept"}}
+	l, _ = s.Lock(keep)
+	l.WriteConfig(keep.Config)
+	l.Close()
 	cfg := newConfig("")
 	cfg.AutoRemove = true
+	cfg.Volumes = []Volume{{Name: "gone", Anonymous: true}, {Name: "kept", Anonymous: true}}
 	rm, _ := s.Create(cfg, "rm")
 	l, _ = s.Lock(rm)
 	l.WriteState(State{Status: Running})
@@ -391,6 +402,8 @@ func TestListSweeps(t *testing.T) {
 	// A record whose runwhp died while making it, and one being made now.
 	old := newConfig("")
 	old.Created = time.Now().Add(-2 * creatingGrace)
+	old.AutoRemove = true
+	old.Volumes = []Volume{{Name: "carried", Anonymous: true}}
 	s.Create(old, "old")
 	fresh := mustCreate(t, s, "", "fresh")
 
@@ -425,6 +438,17 @@ func TestListSweeps(t *testing.T) {
 		}
 	}
 	_ = fresh
+	// The --rm container's anonymous volume goes with it, unless another
+	// container mounts it. The unfinished record's stays, for a prune.
+	var left []string
+	vols, err := vs.List()
+	for _, v := range vols {
+		left = append(left, v.Name)
+	}
+	slices.Sort(left)
+	if err != nil || !slices.Equal(left, []string{"carried", "kept"}) {
+		t.Errorf("volumes left: %q, %v", left, err)
+	}
 }
 
 // TestRemoveVolumes checks what goes with a container: the volumes it mounts

@@ -420,13 +420,16 @@ func (s *Store) refresh(c *Container) {
 
 // List returns every container, newest first, with its state current. It
 // also removes what runwhps that died left behind: containers that were to
-// be removed when they stopped, and records that were never finished.
+// be removed when they stopped, with their anonymous volumes, and records
+// that were never finished. Those keep their volumes, for a prune: some may
+// have been carried over from the container one was to replace, with what
+// it kept there.
 func (s *Store) List() ([]*Container, error) {
 	ids, err := s.ids()
 	if err != nil {
 		return nil, err
 	}
-	var out []*Container
+	var out, ended []*Container
 	for _, id := range ids {
 		c, err := s.Get(id)
 		if err != nil {
@@ -437,12 +440,18 @@ func (s *Store) List() ([]*Container, error) {
 		unfinished := c.State.Status == Creating && c.State.FinishedAt.IsZero()
 		s.refresh(c)
 		if !c.State.Active() && (c.Config.AutoRemove || unfinished) {
-			s.Remove(c)
+			if err := s.Remove(c); err == nil && c.Config.AutoRemove && !unfinished {
+				ended = append(ended, c)
+			}
 			continue
 		}
 		out = append(out, c)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Config.Created.After(out[j].Config.Created) })
+	// RemoveVolumes lists the containers itself, and finds none of these.
+	for _, c := range ended {
+		s.RemoveVolumes(c.Config)
+	}
 	return out, nil
 }
 
