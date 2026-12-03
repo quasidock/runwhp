@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 31** (2026-12-03): the guest's devices are virtio over PCI, with
+  MSI-X, and virtio-mmio is gone. A device's interrupt costs the guest no exit,
+  so a small bind mount request takes one rather than three. The writable
+  layer, volumes and bind mounts have a queue for each vCPU, up to 16: a small
+  write to a bind mount takes about 20 us rather than 33-112, and 4 KiB
+  reads of one run at 80,000-89,000 a second with eight readers rather than
+  35,000-37,000. Images of 127 layers, Docker's most, run and build with two
+  vCPUs or more. Booting costs about 6 ms more, and 36 ms more with 50 layers.
+  It needs a kernel of its own, `6.18.64-2`. See [How a run
+  works](../README.md#how-a-run-works) and
+  [Iteration 31 results](#iteration-31-results).
 - **Iteration 30** (2026-12-03): nothing lost. An attached client gets all of
   a container's output, however slowly it reads, where a reader below about
   1 MiB/s lost the end of it, without a word; `exec` too. Anonymous volumes,
@@ -2949,6 +2960,15 @@ so and one of which had to be killed after its `--stop-timeout 1`. What
 Windows itself gives, a probe measured through a sign-out, a restart and a
 shutdown: see [findings](findings.md).
 
+Of the check of runwhp itself with Windows, on 2026-12-03, only part counts:
+
+| Part | Result |
+| --- | --- |
+| Sign-out, a container in the session | Not tested. Windows Defender had quarantined `runwhp.exe` five minutes before, and most likely ended the container's runwhp |
+| Restart, a container in the session | Passed: exit code 0, and postgres needed no recovery |
+| Restart, session 0 | Half tested: the daemon was told, but had no container to stop |
+| The daemon at boot | Not running two minutes after it, with nothing logged; the cause is not known |
+
 Not done: nerdctl's containers are not stopped as a session ends, and
 `on-failure` containers that exit with 0 at a shutdown
 stay stopped, as with Docker. Anonymous volumes of containers made before
@@ -2987,3 +3007,74 @@ taking 196 s and 185 s, 189 s and 191 s, 296 s and 266 s, and 241 s and
 231 s, and nerdctl's tests 18-19 s each time. TestAttachSlow,
 TestAttachVerySlow, TestDockerRun and TestExecSlow also passed 20 of 20
 times each beside two guests spinning six vCPUs each.
+
+## Iteration 31 results
+
+Measured on the test machine from Git Bash, the store on ReFS (`E:`).
+"Iteration 30" is that iteration's build with its kernel, `6.18.64-1`, run in
+turn with this one, with a local build of `6.18.64-2`. Medians of 25 runs each
+for `run`, and of 60 with five layers, in two sets.
+
+| Measurement | Iteration 30 | Iteration 31 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 190.1 ms | 196.1 ms |
+| the same, an image of 5 layers | 204.2 and 200.8 ms | 208.6 and 208.5 ms |
+| the same, an image of 50 layers | 313.2 ms | 349.0 ms |
+| 820-byte write to a bind mount, p50, 5 runs | 33-112 us | 18-20 us |
+| 4 KiB uncached reads of a bind mount, 1, 4 and 8 readers | 7,100-9,600, 24,700-26,300 and 35,300-37,200/s | 39,300-40,600, 87,000-99,900 and 80,300-89,200/s |
+| the same of the writable layer | 5,800-17,200, 19,300-25,400 and 33,700-35,500/s | 28,900-33,200, 84,100-95,300 and 83,100-89,600/s |
+| 820-byte write to a shared volume, p50, 3 runs | 343-541 us | 298-459 us |
+| ping between containers, mean, 3 runs | 0.84-1.03 ms | 0.72-0.85 ms |
+| 200 MB to and from a container, 3 runs | 0.64-0.74 and 0.69-0.73 s | 0.46-0.70 and 0.51-0.68 s |
+| device accesses in a run of 20,000 writes to a bind mount | 63,133 | 22,336 |
+| a background container's runwhp, private memory, mean of 6 | 143,591 KiB | 145,831 KiB |
+
+Two costs are over what was planned. Booting was to cost at most 5 ms more,
+and up to 12 ms was accepted once the spikes had shown it. Private memory was
+to grow by at most 2 MB, and grew by 2.3.
+
+`internal/kernel/pin.go` still names `6.18.64-1`, which has no driver for the
+new devices: until `6.18.64-2` is published and pinned, runwhp needs
+`RUNWHP_KERNEL`, and says so if it does not get a kernel with virtio over PCI.
+
+The end-to-end suite turned up two bugs, neither of PCI's:
+
+- **An exec or attach whose streams both started at once could hang.** The lock
+  that stdout and stderr share in the Engine API server was made on first use,
+  unguarded, so that two first writes could each make one. `docker exec` then
+  never returned, though its process had ended. TestDockerInDocker hung on it
+  for two hours.
+- **A `--rm` container could stay.** As one is removed, whoever reads its state
+  takes its lock for a moment, which the removal took for a running container.
+  Of 360 polled with `runwhp state`, 7 stayed until something listed them, and
+  none since. TestAttachVerySlow, which polls so, had failed in two matrix runs
+  of three with a container that stayed for seconds, very likely this.
+
+The new tests cover:
+
+- **PCI:** the capabilities, every access width, feature negotiation, reset,
+  vectors for queues and without one, masked and pending vectors, sizing of
+  the registers, the bus as the guest scans it, and a fuzz test of
+  configuration and register accesses.
+- **Queues:** several at once on disks and file systems, and their resets.
+- **End to end:** a 127-layer image loaded, run, built upon, committed and
+  saved; one exit a bind mount request; and the error for a kernel without
+  virtio over PCI.
+- **The two bugs above.**
+
+Earlier in the iteration, vectors moved between vCPUs some 930,000 times in
+three minutes, under
+console, network, disk and bind mount traffic with 2, 4 and 16 vCPUs, lost no
+ping and hung nothing.
+
+The whole suite passes with 1, the default and 16 vCPUs on that local build
+of `6.18.64-2`, and on the WSL kernel with its vsock modules, nerdctl's tests
+included: two runs of the matrix after the fixes above, taking 177 s and
+178 s by default, 177 s and 178 s with one vCPU, 255 s and 280 s with 16,
+and 230 s and 216 s on WSL's kernel, and nerdctl's tests 19-20 s each time.
+In the run before, with the old build and a stress script beside it,
+TestBindSeesHostChanges failed once: a change took 3.5 s to show, where the
+test allows 3. It was not seen again: with eight guests of 16 vCPUs at once,
+192 changes showed after 1.03 s at the median and 1.04 s at worst, as with
+iteration 30's build. BuildKit builds, Docker in
+Docker and Dev Containers were checked by the suite alone, not by hand.

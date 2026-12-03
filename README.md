@@ -859,7 +859,7 @@ guest then trusts what it has cached:
 Delegate trees the container owns while it runs, such as build output,
 caches and installed dependencies, not files edited on the host at the same
 time. A read-only mount is never delegated. Delegated mounts are served by a
-second virtio-fs device, which takes one more interrupt line; see
+second virtio-fs device, one more of those a guest has room for; see
 [Known gaps](docs/gaps.md).
 
 #### Host pipes
@@ -1785,7 +1785,7 @@ configuration, [`kernel/runwhp.config`](kernel/runwhp.config), applies over
 
 | Group | What |
 | --- | --- |
-| Booting on runwhp's VMM | Hyper-V clock and APIC enlightenments without VMBus, ACPI (which needs PCI support, though runwhp boots with `pci=off`), virtio-mmio, the COM1 console, an uncompressed initramfs |
+| Booting on runwhp's VMM | Hyper-V clock and APIC enlightenments without VMBus, ACPI, PCI with MSI-X and its configuration space in memory, virtio over PCI (and over mmio, for runwhps of before iteration 31), the COM1 console, an uncompressed initramfs |
 | runwhp-init | ext4, overlayfs, tmpfs with xattrs, devtmpfs, virtio block, console and network devices, IPv4 and Unix sockets |
 | Containers | Namespaces, cgroup v2 controllers, seccomp, BPF, IPv6, 32-bit binaries, `binfmt_misc`, FUSE, TUN, veth, bridges, nftables and iptables (both over nftables and legacy) |
 | Later work | Host file sharing: virtio-fs, which bind mounts now use, and 9p, which nothing uses yet; vsock, which `runwhp exec` uses; the virtio balloon with free page reporting, which gives back the memory a guest frees |
@@ -1874,8 +1874,7 @@ bzImage.
    emulation delivers, as it does every interrupt between processors.
    runwhp describes the vCPUs to the guest, in ACPI's MADT and in CPUID, as
    single-threaded cores of one package that share their last-level cache.
-   The I/O APIC sends each device's interrupt to the CPU the guest's kernel
-   chose for it. Guest RAM is reserved, in one span of runwhp's address
+   Guest RAM is reserved, in one span of runwhp's address
    space with the device hole left out, but nothing of it is committed:
    each 2 MiB of it is committed, mapped into the guest and populated the
    first time runwhp's loader, a device or the guest touches it, the last
@@ -1884,6 +1883,12 @@ bzImage.
    vCPU's thread; the guest's kernel makes them with plain movs, which
    runwhp decodes itself, from the instruction bytes the exit carries.
    Anything else goes to `WinHvEmulation.dll`, several times slower.
+   The devices are functions of PCI bus 0, which ACPI declares: slot 0 is a
+   host bridge, and runwhp gives each device one block of registers, which
+   the guest cannot move. The guest has the bus's configuration space mapped
+   read-only, so only its writes to it exit. A device interrupts by MSI-X,
+   the vCPU the guest's kernel chose for the vector, and the guest neither
+   reads nor acknowledges a status: a small request costs one exit.
 4. The guest gets one multiport virtio console, with ports named `stdout`,
    `stderr`, `stdin` and `control`; a virtio socket device; a virtio
    memory balloon; a virtio network device, unless `--network none`; a
@@ -1893,6 +1898,10 @@ bzImage.
    (`VIRTIO_RING_F_EVENT_IDX`): the guest asks for interrupts only once it
    has taken what it had, and runwhp for notifications only once it has run
    out of buffers, so a guest refills its receive queues without an exit.
+   The writable layer, volumes and bind mounts have a queue for each vCPU,
+   up to 16, each with a vector that interrupts that vCPU: the answer comes
+   to the vCPU that asked, which needs no waking. The other devices, the
+   layers among them, have one.
    Each disk's
    serial number names it, so init does not depend on probe order. The vCPU
    that submits disk requests serves the first itself, without holding the
@@ -1997,9 +2006,9 @@ bzImage.
 | [`internal/ocispec`](internal/ocispec) | An OCI runtime spec, as nerdctl writes one on Windows or ctr one for Linux, turned into a container's configuration |
 | [`internal/vmm`](internal/vmm) | Running a container's VM: its devices and storage, the guest's boot, the supervisor that holds the container and serves its pipe, attached clients and pause, the host pipes its sockets reach, and the helper guests that read image layers and stopped containers' files |
 | [`internal/whp`](internal/whp) | Bindings for `WinHvPlatform.dll` and `WinHvEmulation.dll` |
-| [`internal/vm`](internal/vm) | Partition setup, guest memory committed as it is touched, vCPU loops, decoding of device register accesses, processor topology, serial port, RTC stub, I/O APIC |
+| [`internal/vm`](internal/vm) | Partition setup, guest memory committed as it is touched, vCPU loops, decoding of device register accesses, processor topology, the PCI bus, serial port, RTC stub, I/O APIC |
 | [`internal/boot`](internal/boot) | Kernel loader, page tables, ACPI tables, initramfs builder. Builds on any OS |
-| [`internal/virtio`](internal/virtio) | virtio-mmio transport, block device, multiport console, network device, file system device, socket device, memory balloon. Builds on any OS |
+| [`internal/virtio`](internal/virtio) | virtio devices as PCI functions with MSI-X: block device, multiport console, network device, file system device, socket device, memory balloon. Builds on any OS |
 | [`internal/netstack`](internal/netstack) | The host end of the container's network: gVisor's netstack, TCP and UDP forwarding, DNS, published ports. Builds on any OS |
 | [`internal/netswitch`](internal/netswitch) | User-defined networks without a switch: each guest's frames routed to the others' VMMs, ARP and names answered for them, and the links between VMMs. Builds on any OS |
 | [`internal/network`](internal/network) | User-defined networks in the store: subnets, address leases held by the runwhps running containers, what each knows of the others, and their pipes |
@@ -2101,12 +2110,6 @@ asks consent twice, to register it and to remove it.
   kernel. Should runwhp carry a patch for it, as its kernel's only one?
 - Is a one-time administrator step acceptable on machines where the hypervisor
   is off, or must there be a fallback that needs none?
-- virtio-mmio with generated ACPI, as spiked, or virtio over PCI with MSI-X,
-  which avoids both the I/O APIC and the bytecode but needs PCI emulation?
-  MSI-X would also give each device a queue and an interrupt per vCPU, and
-  spare the two exits every virtio-mmio interrupt costs, reading the
-  interrupt status and acknowledging it: two of the three exits of a small
-  bind mount request.
 - What protection does the guest kernel owe a container from itself? The VM
   is the boundary with the host, and the container is the guest's only
   tenant, so KASLR is off; CPU mitigations are on, at a cost to system

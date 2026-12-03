@@ -1105,3 +1105,18 @@
   looking it up, loses the record of its removal. A directory watched
   with `ReadDirectoryChangesW` can be renamed and removed, but not the
   directory above it: "Access is denied".
+- **Linux reserves a disk's queue vector on every vCPU,** which limits a
+  guest's virtio-pci devices before PCI's slots do: 100 with one vCPU, 133
+  with two, 160 with four and 188 with sixteen, `200*N/(N+1)` for N vCPUs.
+  Images at each limit were booted, on runwhp's kernel and on WSL's.
+- **A queue per vCPU gains from where the interrupt comes, not from the
+  locks.** A lock for each queue alone gained nothing; the interrupt reaching
+  the vCPU that asked spares waking another. Eight queues on each of an
+  image's 50 layers would cost about 100 ms of boot, so layers keep one.
+- **PCI's configuration space can be mapped read-only.** The guest's reads, most
+  of a bus scan, then take no exit. Its writes do, without the instruction's
+  bytes, which runwhp fetches itself.
+- **A lock made on first use is not one.** `chanMutex`, a channel made when the
+  first caller found none, hung one `docker exec` in many, as two callers each
+  made a channel. The goroutines of a memory dump, read with Delve, showed the
+  one waiting to unlock.

@@ -18,9 +18,19 @@
   only the daemon is told, so a container there is not stopped if the daemon
   has been. A foreground run's container has about 5 s, and counts as
   stopped by hand. nerdctl's containers are not stopped, but end with their
-  shims. Neither Windows's Fast Startup, which hibernates session
-  0, nor an Engine API server's own end has been tested: the test machine
-  has no hibernation.
+  shims. Of the check with Windows itself on 2026-12-03, only a restart with
+  a container in the user's session passed. The sign-out was not tested, as
+  Windows Defender had by then most likely ended the container's runwhp (see
+  the next item); and at the restart, the daemon in session 0 was told, but
+  had no container to stop. Neither Windows's Fast Startup, which hibernates
+  session 0, nor an Engine API server's own end has been tested: the test
+  machine has no hibernation.
+- Windows Defender flagged `runwhp.exe` as `Behavior:Win32/Persistence.A!ml`
+  right after `daemon enable` on the test machine, and quarantined it and the
+  scheduled task. What to do about it is open.
+- The daemon was not running two minutes after the restart that followed, with
+  nothing in its log. The cause is not known; iteration 27's check of the same
+  passed.
 - The daemon starts containers four at a time, in no order: not as their
   links or compose's `depends_on` would have them, as Docker's does with
   links.
@@ -159,11 +169,19 @@
   kernel build reaches runwhp only when someone moves the pin in
   `internal/kernel/pin.go`, and the pinned digest is the only check on it:
   builds are not signed.
-- An image can have at most 54 non-empty layers, one more with
-  `--network none`, one fewer with bind mounts, one fewer again with
-  delegated ones, one fewer for each volume, and one fewer for each network
-  beyond the first: each device, the writable layer, the vsock device and
-  the balloon included, takes an I/O APIC line.
+- A guest has room for 100 devices with one vCPU, 133 with two, 160 with
+  four and 188 with sixteen, as Linux runs out of interrupt vectors. The
+  console, the vsock device, the balloon, the writable layer, each network,
+  bind mounts, delegated ones, each volume and each non-empty layer are one
+  each, so an image of 127 layers, Docker's most, needs at least two vCPUs.
+- A kernel given with `--kernel` needs virtio over PCI, MSI and PCI's
+  memory-mapped configuration built in (`CONFIG_VIRTIO_PCI`,
+  `CONFIG_PCI_MSI`, `CONFIG_PCI_MMCONFIG`), as runwhp's has from 6.18.64-2
+  on and WSL's does. There is no virtio-mmio any more.
+- Booting takes longer with each device, as Linux scans the bus and sizes
+  each one's registers: some 6 ms more than over virtio-mmio with the usual
+  six devices, and 36 ms more with 50 layers. Layers could share a disk to save
+  that.
 - The network is IPv4 only: there are no IPv6 addresses, AAAA answers
   or IPv6 `--dns` servers.
 - Of ICMP, only echo requests go beyond the gateway, sent again from the
@@ -360,8 +378,6 @@
   BuildKit starts a container. A process runs one guest at a time, so
   stages are built one after another, and `COPY --from` reads its files
   from a guest of their own first and spools them.
-- `RUN` runs on at most about 54 layers below it, as `run` does, where
-  Docker allows 127.
 - `WORKDIR` makes its directory in the stage's next step that boots a
   guest, not in a layer of its own as BuildKit does, so an image has
   fewer layers than BuildKit's, and its history marks `WORKDIR` empty.
@@ -444,11 +460,10 @@
   There is no `--cap-add` to give it back. It shares init's PID namespace,
   so it can see init and signal it, though init ignores the signals.
 - `--cpus` is a count, not Docker's quota, and there is no `--cpuset-cpus`.
-- Each device has one virtqueue, which every vCPU shares.
-- Every interrupt from a virtio device costs two exits beyond the one that
-  asked for it, as the guest reads its interrupt status and acknowledges
-  it: virtio-mmio has no other way, where MSI-X with virtio over PCI would.
-  A request to a bind mount takes three exits in all.
+- Image layers, the network, the console and the vsock device have one
+  virtqueue, or one each way, which every vCPU shares, and whose interrupt
+  comes to one vCPU. Reads of a layer that the guest has not cached, and the
+  network, gain nothing from more vCPUs.
 - Device register accesses other than plain movs, which Linux does not
   make, still go through `WinHvEmulation.dll`, several times slower.
 - 200 MB of console output takes either about 1.0 s or about 1.75 s, run to
