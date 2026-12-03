@@ -58,11 +58,19 @@ func newStdio(spec *guestspec.Spec, ports map[string]*os.File, uid uint32) (*std
 		return s, nil
 	}
 
+	// The pipes are the user's, as runc makes them: a process can open its
+	// own by name, /dev/stderr say, as nginx does.
+	own := func(f *os.File) {
+		if err := f.Chown(int(uid), -1); err != nil {
+			debugf("chown of a standard stream: %v", err)
+		}
+	}
 	if stdin != nil {
 		r, w, err := os.Pipe()
 		if err != nil {
 			return nil, err
 		}
+		own(r)
 		s.child = append(s.child, r)
 		s.closeAfterStart = append(s.closeAfterStart, r)
 		go func() {
@@ -82,6 +90,7 @@ func newStdio(spec *guestspec.Spec, ports map[string]*os.File, uid uint32) (*std
 		if err != nil {
 			return nil, err
 		}
+		own(w)
 		s.child = append(s.child, w)
 		s.closeAfterStart = append(s.closeAfterStart, w)
 		s.output(ports[name], r)

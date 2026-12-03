@@ -319,3 +319,23 @@ func TestDockerHardened(t *testing.T) {
 		t.Errorf("compose up: %+v", r)
 	}
 }
+
+// TestOpenStdio checks that a user other than root can open the standard
+// streams by name, as nginx-unprivileged's logs do, in the container's
+// process and in an exec.
+func TestOpenStdio(t *testing.T) {
+	parallel(t)
+	const script = "echo out >> /dev/stdout; echo err >> /dev/stderr; cat /dev/stdin"
+	check := func(r result) {
+		t.Helper()
+		if r.code != 0 || r.stdout != "out\nin" || r.stderr != "err\n" {
+			t.Errorf("%+v", r)
+		}
+	}
+	check(runWithInput(t, strings.NewReader("in"), "-i", "-u", "1000", alpine, "sh", "-c", script))
+	cmd := command(t, "exec", "-i", "-u", "1000", running(t), "sh", "-c", script)
+	var stdout, stderr strings.Builder
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader("in"), &stdout, &stderr
+	err := cmd.Run()
+	check(result{stdout.String(), stderr.String(), exitCode(err)})
+}
