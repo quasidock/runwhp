@@ -119,6 +119,18 @@ func (c *Container) Locked() bool {
 	return false
 }
 
+// inUse is Locked, but not for a lock only held for a moment, as refresh
+// does to record how a container ended whose runwhp has gone.
+func (c *Container) inUse() bool {
+	for try := 0; c.Locked(); try++ {
+		if try == 2 {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}
+
 // NewID returns a new container ID: 64 random hex digits.
 func NewID() string {
 	var b [32]byte
@@ -437,7 +449,7 @@ func (s *Store) List() ([]*Container, error) {
 // Remove deletes a container and everything it holds, unless a runwhp
 // holds its lock.
 func (s *Store) Remove(c *Container) error {
-	if c.Locked() {
+	if c.inUse() {
 		return fmt.Errorf("container %s: %w", c.Short(), ErrRunning)
 	}
 	// Move it aside first, so that it is gone or whole, never half removed.
@@ -457,7 +469,7 @@ func (s *Store) Remove(c *Container) error {
 		if err = os.Rename(c.dir, trash); err == nil || errors.Is(err, os.ErrNotExist) {
 			break
 		}
-		if c.Locked() {
+		if c.inUse() {
 			return fmt.Errorf("container %s: %w", c.Short(), ErrRunning)
 		}
 		if time.Now().After(deadline) {

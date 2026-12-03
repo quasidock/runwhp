@@ -351,6 +351,28 @@ func TestRemoveWaitsForFiles(t *testing.T) {
 	}
 }
 
+// TestRemoveWhileRefreshed removes a container whose lock another process
+// holds for a moment, as one does that brings its state up to date: Remove
+// does not take it for running.
+func TestRemoveWhileRefreshed(t *testing.T) {
+	s := Open(testRoot(t))
+	c := mustCreate(t, s, "", "")
+	l, err := s.Lock(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove(c); !errors.Is(err, ErrRunning) {
+		t.Errorf("remove while its lock is held: %v", err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		l.Close()
+	}()
+	if err := s.Remove(c); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+}
+
 func TestListSweeps(t *testing.T) {
 	s := Open(testRoot(t))
 	keep := mustCreate(t, s, "", "keep")

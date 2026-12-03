@@ -509,7 +509,13 @@ func (s *Supervisor) finish() {
 	// A container to be removed is, with no last state recorded, unless
 	// it cannot be.
 	if err := s.store.Remove(s.rec); err != nil {
-		errorf("removing container %s: %v", s.rec.Short(), err)
+		// Its runwhp.log is closed, or it could not have been removed.
+		if f, ferr := os.OpenFile(s.rec.DiagLogPath(), os.O_WRONLY|os.O_APPEND, 0); ferr == nil {
+			fmt.Fprintf(f, "runwhp: removing container %s: %v\n", s.rec.Short(), err)
+			f.Close()
+		} else {
+			errorf("removing container %s: %v", s.rec.Short(), err)
+		}
 		if s.lock, err = s.store.Lock(s.rec); err == nil {
 			s.persist()
 			s.lock.Close()
