@@ -126,10 +126,23 @@ func TestSeccompI386(t *testing.T) {
 // --device-cgroup-rule names it or the container is privileged.
 func TestDevices(t *testing.T) {
 	parallel(t)
-	const script = `
+	// The kernel numbers virtio's disks: 254 for runwhp's, another for WSL's,
+	// whose TUN may be a module not loaded, which no container opens.
+	r := run(t, alpine, "sh", "-c", "cat /sys/block/vda/dev; [ -e /sys/class/misc/tun ] || echo no-tun")
+	fields := strings.Fields(r.stdout)
+	if r.code != 0 || len(fields) == 0 || !strings.Contains(fields[0], ":") {
+		t.Fatalf("the disk's number: %+v", r)
+	}
+	disk := strings.Replace(fields[0], ":", " ", 1)
+	major, _, _ := strings.Cut(fields[0], ":")
+	tun := "tun\n"
+	if strings.Contains(r.stdout, "no-tun") {
+		tun = ""
+	}
+	script := `
 for d in /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/ptmx; do (: <>$d) 2>/dev/null || echo "no $d"; done
 mkdir -p /dev/net && mknod /dev/net/tun c 10 200 2>/dev/null; (: <>/dev/net/tun) 2>/dev/null && echo tun
-mknod /disk b 254 0 && (head -c1 /disk >/dev/null) 2>/dev/null && echo disk
+mknod /disk b ` + disk + ` && (head -c1 /disk >/dev/null) 2>/dev/null && echo disk
 mknod /fuse c 10 229 && (: <>/fuse) 2>/dev/null && echo fuse
 mknod /kmsg c 1 11 && (: </kmsg) 2>/dev/null && echo kmsg
 echo done`
@@ -137,11 +150,11 @@ echo done`
 		flags []string
 		want  string
 	}{
-		{nil, "tun\ndone\n"},
-		{[]string{"--cap-drop", "ALL", "--cap-add", "MKNOD"}, "tun\ndone\n"},
-		{[]string{"--device-cgroup-rule", "b 254:* r", "--device-cgroup-rule", "c 10:229 rwm"}, "tun\ndisk\nfuse\ndone\n"},
-		{[]string{"--device-cgroup-rule", "c 10:229 r"}, "tun\ndone\n"},
-		{[]string{"--privileged"}, "tun\ndisk\nfuse\nkmsg\ndone\n"},
+		{nil, tun + "done\n"},
+		{[]string{"--cap-drop", "ALL", "--cap-add", "MKNOD"}, tun + "done\n"},
+		{[]string{"--device-cgroup-rule", "b " + major + ":* r", "--device-cgroup-rule", "c 10:229 rwm"}, tun + "disk\nfuse\ndone\n"},
+		{[]string{"--device-cgroup-rule", "c 10:229 r"}, tun + "done\n"},
+		{[]string{"--privileged"}, tun + "disk\nfuse\nkmsg\ndone\n"},
 	} {
 		r := run(t, append(c.flags, alpine, "sh", "-c", script)...)
 		if r.stdout != c.want || r.code != 0 {
