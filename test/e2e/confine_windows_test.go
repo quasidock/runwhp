@@ -67,6 +67,10 @@ func TestCapsElsewhere(t *testing.T) {
 	const held = "0000000000000020 0000000000000020 1 \n"
 	expect(t, execIn(t, name, "sh", "-c", showCaps), held, 0)
 	expect(t, execIn(t, "-u", "1000", name, "sh", "-c", showCaps), noCaps+" 0000000000000020 1 \n", 0)
+	// As with Docker, a privileged exec keeps no_new_privs.
+	expect(t, execIn(t, "--privileged", name, "sh", "-c", showCaps), allCaps+" "+allCaps+" 1 \n", 0)
+	// An exec after a privileged one is held again.
+	expect(t, execIn(t, name, "sh", "-c", showCaps), held, 0)
 	waitFor(t, 20*time.Second, func() bool { return execIn(t, name, "cat", "/health").stdout == held })
 	// Init, whose threads the confined ones were, keeps its own.
 	expect(t, execIn(t, name, "awk", "/^CapBnd/ {print $2}", "/proc/1/status"), allCaps+"\n", 0)

@@ -35,6 +35,7 @@ Flags:
   -e, --env KEY[=VALUE]   set an environment variable (repeatable); KEY alone copies it from here
   -w, --workdir DIR       working directory, which must exist
   -u, --user USER[:GROUP] user to run as: name or uid, optionally with a group
+      --privileged        give the command every capability but SYS_BOOT
 
 The exit code is the command's, or 125 if runwhp failed, 126 if the
 command cannot be run and 127 if it does not exist. The command is killed
@@ -45,7 +46,7 @@ func cmdExec(args []string) int {
 	const fail = guestspec.ExitRuntime
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), execUsage) }
-	var interactive, tty, detach bool
+	var interactive, tty, detach, privileged bool
 	var env listFlag
 	var workdir, user string
 	fs.BoolVar(&interactive, "i", false, "")
@@ -63,6 +64,7 @@ func cmdExec(args []string) int {
 	fs.StringVar(&workdir, "workdir", "", "")
 	fs.StringVar(&user, "u", "", "")
 	fs.StringVar(&user, "user", "", "")
+	fs.BoolVar(&privileged, "privileged", false, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -77,7 +79,7 @@ func cmdExec(args []string) int {
 		errorf("the input device is not a TTY; if you are using mintty, try prefixing the command with 'winpty'")
 		return fail
 	}
-	ex := &guestspec.Exec{Args: fs.Args()[1:], Cwd: workdir, User: user, Stdin: interactive && !detach, TTY: tty, Detach: detach}
+	ex := &guestspec.Exec{Args: fs.Args()[1:], Cwd: workdir, User: user, Stdin: interactive && !detach, TTY: tty, Detach: detach, Privileged: privileged}
 	for _, e := range env {
 		if !strings.Contains(e, "=") {
 			v, ok := os.LookupEnv(e)
