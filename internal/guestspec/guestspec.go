@@ -86,8 +86,9 @@ const (
 )
 
 // OwnerXattr is the extended attribute init sets on the root of the shares,
-// to "UID:GID" of the container's user, before anything else reads them.
-// Host files without an owner of their own then belong to that user.
+// to "UID:GID" of Spec.BindOwner, or of the container's user, before
+// anything else reads them. Host files without an owner of their own then
+// belong to that user.
 const OwnerXattr = "trusted.runwhp.owner"
 
 // Spec describes the container process.
@@ -152,6 +153,9 @@ type Spec struct {
 	// Mounts are the bind mounts, volumes and tmpfs mounts, in the order to
 	// mount them: parents before what is mounted inside them.
 	Mounts []Mount `json:"mounts,omitempty"`
+	// BindOwner is the user, as User names one, that host files without an
+	// owner of their own belong to. Empty means the container's user.
+	BindOwner string `json:"bindOwner,omitempty"`
 	// Stdin connects the process's standard input to the stdin port, which
 	// reaches end of file when the host's input does. Without it the process
 	// reads /dev/null.

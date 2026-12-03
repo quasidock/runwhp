@@ -17,12 +17,17 @@ import (
 
 const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// resolveUser resolves the container's user against the image's
+// lookupUser resolves a user, as Spec.User names one, against the image's
 // /etc/passwd and /etc/group.
-func resolveUser(spec *guestspec.Spec) (passwd.User, error) {
+func lookupUser(who string) (passwd.User, error) {
 	pw, _ := os.ReadFile(filepath.Join(root, "etc/passwd"))
 	gr, _ := os.ReadFile(filepath.Join(root, "etc/group"))
-	user, err := passwd.Resolve(spec.User, pw, gr)
+	return passwd.Resolve(who, pw, gr)
+}
+
+// resolveUser resolves the container's user.
+func resolveUser(spec *guestspec.Spec) (passwd.User, error) {
+	user, err := lookupUser(spec.User)
 	if err != nil {
 		return user, fail(guestspec.ExitRuntime, "%v", err)
 	}

@@ -16,6 +16,12 @@ import (
 // ConfigVersion is the version of Config this runwhp writes.
 const ConfigVersion = 1
 
+// BindOwnerLabel is the label, the container's or its image's, that names
+// the user host files in bind mounts belong to when they have no owner of
+// their own, as --user names one. Its value empty, they belong to the
+// container's user, as without it.
+const BindOwnerLabel = "io.runwhp.bind-owner"
+
 // Config is everything needed to boot a container, resolved when it is
 // created, so that starting it again does not depend on who starts it: its
 // working directory, environment or flags.
@@ -112,6 +118,10 @@ type Config struct {
 	Shares  []Share           `json:"shares,omitempty"`
 	Volumes []Volume          `json:"volumes,omitempty"`
 	Mounts  []guestspec.Mount `json:"mounts,omitempty"`
+	// BindOwner is the user, as User names one, that the Shares' files
+	// without an owner of their own belong to: BindOwnerLabel's. Empty means
+	// the container's user.
+	BindOwner string `json:"bindOwner,omitempty"`
 
 	Memory      uint64 `json:"memory"`
 	CPUs        int    `json:"cpus"`

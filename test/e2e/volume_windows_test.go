@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"archive/tar"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -130,6 +131,86 @@ func TestBindOwner(t *testing.T) {
 	expect(t, r, "1000:1001 755\n1000:1001 755\n1000:1001 644\n", 0)
 	// Without -u, alpine runs as root.
 	expect(t, run(t, "-v", dir+":/s", alpine, "stat", "-c", "%u:%g", "/s/f"), "0:0\n", 0)
+}
+
+// TestBindOwnerLabel has host files belong to a user other than the
+// container's, root, who can then do with them all that an owner may.
+func TestBindOwnerLabel(t *testing.T) {
+	parallel(t)
+	dir := shared(t, map[string]string{"f": "", "owned": "", "late/f": ""})
+	expect(t, run(t, "-v", dir+":/s", alpine, "chown", "999:998", "/s/owned"), "", 0)
+	const label = "io.runwhp.bind-owner=nobody"
+	name := running(t, "-l", label, "-v", dir+":/s", "-v", filepath.Join(dir, "late")+":/late:delegated")
+	stat := "stat -c '%u:%g %a %n' /s /s/f /s/owned /late/f"
+	const shown = "65534:65534 755 /s\n65534:65534 755 /s/f\n999:998 755 /s/owned\n65534:65534 755 /late/f\n"
+	expect(t, execIn(t, name, "sh", "-c", "id -u; "+stat), "0\n"+shown, 0)
+	expect(t, execIn(t, "-u", "nobody", name, "sh", "-ec",
+		"echo x >> /s/f; echo x >> /late/f; echo x > /s/mine; mkdir /s/d; chmod 700 /s/f; touch -d '2020-01-01 00:00:00' /s/f; stat -c '%u %a %Y' /s/f; rm -r /s/d; echo x >> /s/owned"),
+		"65534 700 1577836800\n", 1)
+	if got := readHost(t, filepath.Join(dir, "f")); got != "x\n" {
+		t.Errorf("the host sees %q", got)
+	}
+	// Root, whose files they are not, still writes them.
+	expect(t, execIn(t, name, "sh", "-ec", "echo y >> /s/mine; chmod 755 /s/f; cat /s/mine"), "x\ny\n", 0)
+
+	// The owner is the same to cp of a stopped container, and once it is
+	// started again.
+	if r := cli(t, "stop", "-t", "0", name); r.code != 0 {
+		t.Fatalf("stop: %+v", r)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := cli(t, "cp", name+":/s/new", "-")
+	if h, err := tar.NewReader(strings.NewReader(r.stdout)).Next(); err != nil || h.Uid != 65534 || h.Gid != 65534 {
+		t.Errorf("cp of a stopped container: %+v, %v, exit %d, %s", h, err, r.code, r.stderr)
+	}
+	if r := cli(t, "start", name); r.code != 0 {
+		t.Fatalf("start: %+v", r)
+	}
+	expect(t, execIn(t, name, "sh", "-c", stat), shown, 0)
+
+	expect(t, run(t, "-l", "io.runwhp.bind-owner=1000:1001", "-v", dir+":/s", alpine, "stat", "-c", "%u:%g", "/s"), "1000:1001\n", 0)
+	expect(t, run(t, "-l", "io.runwhp.bind-owner=", "-u", "7", "-v", dir+":/s", alpine, "stat", "-c", "%u:%g", "/s"), "7:0\n", 0)
+	if r := run(t, "-l", "io.runwhp.bind-owner=nosuch", "-v", dir+":/s", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "unable to find user nosuch") {
+		t.Errorf("an owner the image lacks: %+v", r)
+	}
+	// Without a bind mount there is nothing to own.
+	expect(t, run(t, "-l", "io.runwhp.bind-owner=nosuch", alpine, "true"), "", 0)
+}
+
+// TestBindOwnerWatch has a host change replayed to a watcher keep the
+// owner a label names.
+func TestBindOwnerWatch(t *testing.T) {
+	parallel(t)
+	dir := shared(t, nil)
+	name := watching(t, []string{"-l", "io.runwhp.bind-owner=nobody", "-v", dir + ":/s"}, "/s")
+	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitLine(t, name, "CREATE /s/f", 10*time.Second)
+	expect(t, execIn(t, name, "stat", "-c", "%u:%g %a", "/s/f"), "65534:65534 755\n", 0)
+}
+
+// TestBindOwnerGit has git, which refuses a repository that is not its
+// user's, take one made on the host, as a user other than the container's.
+func TestBindOwnerGit(t *testing.T) {
+	parallel(t)
+	dir := shared(t, nil)
+	expect(t, run(t, "-v", dir+":/repo", "-w", "/repo", gitImage, "init", "-q"), "", 0)
+	// A repository of the host's has no owners: a copy of the files loses
+	// those the container gave them.
+	host := t.TempDir()
+	if err := os.CopyFS(host, os.DirFS(dir)); err != nil {
+		t.Fatal(err)
+	}
+	script := "git status --short && git -c user.email=e@x -c user.name=e commit -q --allow-empty -m x && echo ok"
+	name := newName(t)
+	detached(t, "--name", name, "-l", "io.runwhp.bind-owner=nobody", "-v", host+":/repo", "-w", "/repo", "--entrypoint", "sleep", gitImage, "300")
+	expect(t, execIn(t, "-u", "nobody", "-e", "HOME=/tmp", name, "sh", "-c", script), "ok\n", 0)
+	if r := execIn(t, name, "git", "status", "--short"); r.code == 0 || !strings.Contains(r.stderr, "dubious ownership") {
+		t.Errorf("git as root, whose repository it is not: %+v", r)
+	}
 }
 
 func TestBindGitOwnership(t *testing.T) {

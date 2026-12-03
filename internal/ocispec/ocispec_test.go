@@ -175,6 +175,15 @@ func TestNetworkNone(t *testing.T) {
 	}
 }
 
+func TestBindOwner(t *testing.T) {
+	s := loadSpec(t, "plain.json", "")
+	s.Annotations[BindOwnerAnnotation] = "www-data"
+	cfg, err := Config(Task{Spec: s, Rootfs: testRootfs})
+	if err != nil || cfg.BindOwner != "www-data" {
+		t.Errorf("%+v, %v", cfg, err)
+	}
+}
+
 func TestPortErrors(t *testing.T) {
 	for _, ports := range []string{
 		`{"portMappings":[{"HostPort":132,"ContainerPort":132,"Protocol":"sctp"}]}`,

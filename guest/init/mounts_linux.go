@@ -26,8 +26,8 @@ const (
 
 // mountAll makes the container's mounts: binds of the host's shares, named
 // and anonymous volumes, tmpfs mounts, and sockets reaching the host's
-// pipes. Host files without an owner of their own belong to the
-// container's user.
+// pipes. Host files without an owner of their own belong to the spec's
+// BindOwner, or the container's user.
 //
 // Volumes are filled from the image first, before anything is mounted over
 // it, so a volume under a bind mount gets what the image has there, not
@@ -39,15 +39,22 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 		binds = binds || m.Kind == guestspec.MountBind && !m.Delegated
 		delegated = delegated || m.Kind == guestspec.MountBind && m.Delegated
 	}
+	owner := user
+	if binds || delegated {
+		var err error
+		if owner, err = bindOwner(spec, user); err != nil {
+			return err
+		}
+	}
 	if binds {
-		fd, err := mountShares(guestspec.FSTag, sharesDir, user)
+		fd, err := mountShares(guestspec.FSTag, sharesDir, owner)
 		if err != nil {
 			return err
 		}
 		storage.shares = fd
 	}
 	if delegated {
-		fd, err := mountShares(guestspec.FSTagDelegated, delegatedDir, user)
+		fd, err := mountShares(guestspec.FSTagDelegated, delegatedDir, owner)
 		if err != nil {
 			return err
 		}
@@ -109,10 +116,23 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 	return nil
 }
 
-// mountShares mounts the virtio-fs device tagged tag at dir and makes the
-// container's user the owner of host files without one of their own. It
-// returns a descriptor on the mount, for stopStorage to sync, or -1.
-func mountShares(tag, dir string, user passwd.User) (int, error) {
+// bindOwner is the user host files without an owner of their own belong to:
+// the spec's BindOwner, or user, the container's.
+func bindOwner(spec *guestspec.Spec, user passwd.User) (passwd.User, error) {
+	if spec.BindOwner == "" {
+		return user, nil
+	}
+	owner, err := lookupUser(spec.BindOwner)
+	if err != nil {
+		return user, fail(guestspec.ExitRuntime, "the owner of the host's files: %v", err)
+	}
+	return owner, nil
+}
+
+// mountShares mounts the virtio-fs device tagged tag at dir and makes owner
+// the owner of host files without one of their own. It returns a descriptor
+// on the mount, for stopStorage to sync, or -1.
+func mountShares(tag, dir string, owner passwd.User) (int, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return -1, err
 	}
@@ -123,8 +143,8 @@ func mountShares(tag, dir string, user passwd.User) (int, error) {
 	if err != nil {
 		fd = -1
 	}
-	owner := fmt.Sprintf("%d:%d", user.UID, user.GID)
-	if err := syscall.Setxattr(dir, guestspec.OwnerXattr, []byte(owner), 0); err != nil {
+	ids := fmt.Sprintf("%d:%d", owner.UID, owner.GID)
+	if err := syscall.Setxattr(dir, guestspec.OwnerXattr, []byte(ids), 0); err != nil {
 		return fd, fmt.Errorf("setting the owner of the host's files (%s): %w", tag, err)
 	}
 	return fd, nil

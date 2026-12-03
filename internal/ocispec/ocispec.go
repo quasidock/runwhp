@@ -42,6 +42,9 @@ const (
 	// nerdctl's own --network can only be none, and every container gets
 	// runwhp's network otherwise.
 	NetworkAnnotation = "io.runwhp.network"
+	// BindOwnerAnnotation names the owner of host files in bind mounts, as
+	// the label of its name does a container of runwhp's own.
+	BindOwnerAnnotation = container.BindOwnerLabel
 
 	stateDirAnnotation   = "nerdctl/state-dir"
 	hostnameAnnotation   = "nerdctl/hostname"
@@ -95,6 +98,7 @@ func Config(t Task) (*container.Config, error) {
 		}
 	}
 	cfg.User = user(p.User)
+	cfg.BindOwner = s.Annotations[BindOwnerAnnotation]
 	cfg.Hostname = s.Hostname
 	if cfg.Hostname == "" {
 		cfg.Hostname = s.Annotations[hostnameAnnotation]
