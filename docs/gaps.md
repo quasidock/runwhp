@@ -199,6 +199,16 @@
 - nerdctl's containers listen on every address for a port given without
   one: nerdctl says `0.0.0.0` either way, which runwhp cannot tell from
   one given, so `RUNWHP_PUBLISH_ADDRESS` does not apply to them.
+- A transfer between two containers on a user-defined network stalled once,
+  unexplained: 200 MB took 59.7 s where it takes about 0.5, in
+  TestUserNetworkThroughput during iteration 32, with no other test running.
+  It went on by itself, about when the guests had run for 60 s, the period of
+  both the host's clock message and an idle link's end. None of some 2,800
+  more transfers stalled: 1,800 with three pairs of guests at once, each under
+  about 6 s, and 1,018 one at a time, each under 1.2 s. Neither iteration 31's
+  MSI-X nor an older bug is ruled out.
+- A `--rm` container whose runwhp died is removed when something lists the
+  containers, but its anonymous volumes stay, until `volume prune`.
 - `network connect` and `disconnect` refuse a running container: its VM
   cannot take or give up a network device while it runs. A created
   container's VM is booted again for them.
@@ -276,16 +286,26 @@
 - A pipe in byte mode, as OpenSSH's agent's is, carries no half-close: a
   client that ends its request with one waits for the pipe's server to
   answer or close. Docker's and runwhp's API pipes are in message mode.
-- A socket belongs to root, with mode 0660, and there is no `--group-add`:
-  another user reaches it through a proxy of root's, as Dev Containers'
+- A socket belongs to root, with mode 0660: another user reaches it with
+  `--group-add 0`, or through a proxy of root's, as Dev Containers'
   docker-outside-of-docker runs one. Its mount point is made in the
   writable layer, as a bind mount's is, so `diff` and `commit` show an
   empty file there.
-- Dev Containers' `remoteUser`, `vscode` in Microsoft's images, cannot
-  write to the workspace unless it is the container's user too: host files
-  with no owner of their own show as the container's user's, root's
-  unless `containerUser` says otherwise, and Dev Containers'
-  `updateRemoteUserUID` works on Linux hosts alone.
+- Host files with no owner of their own belong to one user, and only they
+  and root can write them: a container whose programs run as several other
+  users, or as one that no label names, cannot have them all write to a
+  bind mount, as Docker Desktop lets them. The owner is one for all of a
+  container's bind mounts.
+- A dev container's files are its `remoteUser`'s only if its own labels say
+  Dev Containers made it, as the CLI's and VS Code's do. One whose features
+  were built with an `--id-label` of the user's own does not say so, nor may
+  those of other tools: they need `io.runwhp.bind-owner`. So does a
+  `remoteUser` with a variable in it. A dev container made before iteration
+  32 has to be rebuilt.
+- What a container made in the workspace as root, before iteration 32 say,
+  stays root's, as on Linux, until it is given away with `chown`. Root's git
+  in a dev container takes the workspace for another user's, and refuses
+  it without a `safe.directory`.
 - The API serves its own pipe, `\\.\pipe\runwhp_engine`, and Docker's
   `docker_engine` only when started with `--docker-engine`; without it,
   tools that take no docker context, testcontainers-go and Docker's Go
@@ -316,6 +336,10 @@
   BuildKit is its daemon's. Its first build pulls `moby/buildkit` from
   Docker Hub, and boots it, a few seconds; an idle builder holds what its
   page cache keeps, until the server stops.
+- The first `docker compose build` fails if the builder takes over 20 s to
+  start, on a slow connection, say: `failed to list workers: ... error reading
+  server preface: file already closed`. The start goes on behind it, and the
+  same command then works.
 - The builder's cache limits are set from the room free on the store's
   disk as the builder starts, and do not follow it as it changes.
 - A FROM image in runwhp's store wins over its registry, as with Docker,
@@ -326,8 +350,11 @@
   store; ssh mounts, `# syntax=` frontends and multi-platform builds are
   untried.
 - A privileged container has no CAP_SYS_BOOT, none of the guest's devices
-  but FUSE, TUN and the kernel log, and no host devices, `--device` or
-  `--cap-add`: the VM is the container's, not the host's.
+  but FUSE, TUN and the kernel log, and no host devices or `--device`: the
+  VM is the container's, not the host's.
+- There is no `--cap-drop`: a container's root, and what has file
+  capabilities in it, keep every capability but CAP_SYS_BOOT, whatever
+  `docker run --cap-drop` asks, which is warned of.
 - The API reports runwhp's own log as `json-file`, Docker's default, as
   docker-py looks for it; it is not Docker's JSON-lines file, so tools
   that read Docker's log files themselves, rather than through the API,
@@ -457,7 +484,7 @@
   are not implemented.
 - The container cannot reboot, halt or power off its VM: it lacks
   CAP_SYS_BOOT, as Docker containers do, and `reboot -f` fails with EPERM.
-  There is no `--cap-add` to give it back. It shares init's PID namespace,
+  `--cap-add SYS_BOOT` is refused. It shares init's PID namespace,
   so it can see init and signal it, though init ignores the signals.
 - `--cpus` is a count, not Docker's quota, and there is no `--cpuset-cpus`.
 - Image layers, the network, the console and the vsock device have one

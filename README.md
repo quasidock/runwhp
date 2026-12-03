@@ -197,12 +197,14 @@ A container's files:
 | `--stop-signal` | the image's, else SIGTERM | The signal `stop` sends first |
 | `--stop-timeout` | `10` | Seconds `stop` and `restart` wait before SIGKILL, unless `-t` says |
 | `--privileged` | off | What Docker's `--privileged` gives that a guest of the container's own can: its cgroup at `/sys/fs/cgroup` read-write, with the cpu, cpuset, io, memory and pids controllers to delegate, as docker:dind and BuildKit use them; `/sys` read-write; and `/dev/fuse`, `/dev/net/tun` and `/dev/kmsg`. Not the guest's other devices, which are runwhp's, nor CAP_SYS_BOOT: a reboot would end the VM. See **Cgroups** under [Containers](#containers) |
+| `--cap-add` | all but SYS_BOOT | A capability the container needs, `SYS_PTRACE` or `ALL` say; repeatable. It has every one but CAP_SYS_BOOT without asking, its VM being its own, so this changes nothing but what `docker inspect` shows. `SYS_BOOT` is refused: the container could end its VM under runwhp |
 | `-i`, `--interactive` | off | Pass stdin to the container. Without it, the container reads `/dev/null`. In the background, without a file or pipe for stdin, the container's input is open to `attach` |
 | `-t`, `--tty` | off | Run the container on a pseudo-terminal of the console's size, with stderr merged into stdout. With `-i`, stdin must be a console, and keys go to the container raw. `-it` works as a shorthand |
 | `--entrypoint` | image's | Replace the entrypoint; `""` removes it. Also drops the image's command, as in Docker |
 | `-e`, `--env` | | `KEY=VALUE`, or `KEY` to copy it from the host; repeatable |
 | `-w`, `--workdir` | image's, else `/` | Working directory; created if missing |
 | `-u`, `--user` | image's, else root | `name`, `uid`, `name:group` or `uid:gid`, resolved against the image's `/etc/passwd` and `/etc/group` |
+| `--group-add` | none | Another group for the container's process and every `exec`, whoever its user, by name or gid; repeatable |
 | `-m`, `--memory` | half this machine's memory | Guest RAM, from `128m` up to this machine's memory. A guest takes only the memory it touches; see [Memory](#memory) |
 | `--cpus` | the host's, up to 4 | vCPUs, a whole number up to the host's logical processors, at most 64. Unlike Docker's `--cpus`, it counts processors rather than setting a quota, so `1.5` is refused |
 | `--hostname` | the ID's first 12 digits | Hostname, also in `/etc/hostname` and `/etc/hosts` |
@@ -762,6 +764,25 @@ the same owners, modes and links. Taking away the owner's write bit also
 marks the file read-only for Windows. On a volume without extended
 attributes, such as FAT or some network shares, `chmod` and `chown` succeed
 and change nothing.
+
+The guest's kernel checks access by the owner and mode a file shows, so
+only root and that owner can write a file Windows made, `chmod` it or set
+its times; and git, root's too, takes a repository made on Windows only as
+that owner. When the program that needs to is another user's, because it
+runs as one of its own under a root entrypoint, or in an `exec -u`, the label
+`io.runwhp.bind-owner` names the owner, as `-u` names a user. It is the
+container's or its image's, and holds for all of the container's bind
+mounts:
+
+```powershell
+.\out\runwhp.exe run -d -p 8080:80 -v ${PWD}:/var/www/html -l io.runwhp.bind-owner=www-data php:8-apache
+```
+
+A dev container's files belong to its `remoteUser`, with no label needed:
+runwhp reads it from the `devcontainer.metadata` label of a container whose
+own labels say Dev Containers made it. `io.runwhp.bind-owner` comes before
+it, and empty, gives the files back to the container's user. The owner is
+chosen as the container is made.
 
 **Links.** A symlink made in the container is a WSL symlink, which Windows
 programs do not follow. Windows symlinks and junctions show as symlinks: one
@@ -1518,9 +1539,9 @@ longer has are warned of, and `--remove-orphans` removes them.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `mem_limit`, `cpus` and `deploy.resources.limits` (`cpus` rounded up to whole vCPUs), `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `group_add`, `mem_limit`, `cpus` and `deploy.resources.limits` (`cpus` rounded up to whole vCPUs), `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
 | Refused, before anything is made | `network_mode` other than `none` or `bridge`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, `ipam`, `internal` and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `ssh`, `additional_contexts`, `cache_to`, other platforms, and git or URL contexts; lifecycle hooks, `provider`, `models` and `jobs` |
-| Ignored, with a warning | `cap_add`, `cap_drop`, `security_opt`, `ulimits`, `sysctls`, `shm_size`, `init`, `userns_mode`, the `oom_*`, `pids_limit`, the CPU shares, sets and quotas, `blkio_config`, `mem_reservation`, `memswap_limit`, `read_only`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
+| Ignored, with a warning | `cap_drop`, `security_opt`, `ulimits`, `sysctls`, `shm_size`, `init`, `userns_mode`, the `oom_*`, `pids_limit`, the CPU shares, sets and quotas, `blkio_config`, `mem_reservation`, `memswap_limit`, `read_only`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
 `--module`, and with half this machine's memory and up to 4 vCPUs unless a
@@ -1585,9 +1606,9 @@ prints a create's warnings:
 
 | | |
 | --- | --- |
-| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus` (rounded up to whole vCPUs, with a warning), `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt label=...` (SELinux's, which change nothing) and `seccomp=unconfined`, `apparmor=unconfined` and `no-new-privileges=false` (the container has none of them), `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--cap-add`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host` and `container:`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--cpu-quota`, `--sysctl`, `--security-opt` other than labels and `seccomp`, `apparmor` or `no-new-privileges` unconfined, `--runtime` other than runwhp, SCTP ports, `--group-add`, `--pids-limit`, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
-| Warned of | `--init` (runwhp's init is always there), `--shm-size`, `--oom-score-adj`, `--ulimit`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns`, `--read-only` |
+| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus` (rounded up to whole vCPUs, with a warning), `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt label=...` (SELinux's, which change nothing) and `seccomp=unconfined`, `apparmor=unconfined` and `no-new-privileges=false` (the container has none of them), `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
+| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host` and `container:`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--cpu-quota`, `--sysctl`, `--security-opt` other than labels and `seccomp`, `apparmor` or `no-new-privileges` unconfined, `--runtime` other than runwhp, SCTP ports, `--pids-limit`, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
+| Warned of | `--cap-drop` (the container keeps them), `--init` (runwhp's init is always there), `--shm-size`, `--oom-score-adj`, `--ulimit`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns`, `--read-only` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI
 pulls it and asks again, so `docker run` pulls as it does against Docker. A
@@ -1694,7 +1715,7 @@ context, or, with `docker-api start --docker-engine`, Docker's own pipe:
 | testcontainers-go | 0.45.0 | Its reaper, Ryuk 0.14.0, runs as with Docker: it binds the pipe testcontainers-go reached the API on as Docker's socket, which reaches the API from its container as a [host pipe](#host-pipes), and removes the containers, networks, volumes and images a session left once it ends. It reads `DOCKER_HOST`, or `tc.host` in `~/.testcontainers.properties`, or finds `docker_engine` with `--docker-engine`, not docker contexts. Its modules, wait strategies, files and networks work |
 | Docker's Go SDK, `github.com/moby/moby/client` | v0.6.2 | `client.FromEnv` reads `DOCKER_HOST`, not contexts |
 | docker-py | 7.2.0, with pywin32 | `docker.from_env()` reads `DOCKER_HOST`, or since 7.2 the current context. `containers.run` gives a run's output, as the API reports runwhp's log as `json-file` |
-| Dev Containers | the CLI 0.90.0, which VS Code's extension bundles | From an image, a Dockerfile with features, built with BuildKit when buildx is installed and with the classic builder otherwise, or a compose file. The `docker-outside-of-docker` feature works: the dev container's docker drives runwhp's API, its user's through the feature's proxy. In VS Code, point the extension at runwhp with `docker.context`, or start the API with `--docker-engine`. Dev containers mounting one volume share it, as Docker's do. A `remoteUser` other than the container's user cannot write to the workspace; see [Known gaps](docs/gaps.md) |
+| Dev Containers | the CLI 0.90.0, which VS Code's extension bundles | From an image, a Dockerfile with features, built with BuildKit when buildx is installed and with the classic builder otherwise, or a compose file. The `docker-outside-of-docker` feature works: the dev container's docker drives runwhp's API, its user's through the feature's proxy. In VS Code, point the extension at runwhp with `docker.context`, or start the API with `--docker-engine`. Dev containers mounting one volume share it, as Docker's do. The workspace's files belong to the `remoteUser`, as on a Linux host, unless Windows or a container gave them another owner; see [Host files](#host-files) |
 
 Testcontainers for Java and .NET, and Docker's other SDKs, are untried.
 
@@ -1753,7 +1774,8 @@ PATH or given with `--containerd`. runwhp works with neither unless asked.
 - **Mounts.** nerdctl on Windows takes `-v` destinations as Windows paths:
   `-v C:\src:C:\data` mounts `C:\src` at `/data`, the drive letter
   dropped. Bind mounts, named volumes and an image's VOLUMEs are host
-  directories, shared as bind mounts are; a volume is filled from the
+  directories, shared as bind mounts are, their owner
+  `--annotation io.runwhp.bind-owner=USER`'s; a volume is filled from the
   image while it is empty, as Docker fills one. `--mount` and `--tmpfs`
   are not on nerdctl for Windows.
 - **Output.** A foreground run's output goes to nerdctl's pipes; `run -d`'s
@@ -2084,10 +2106,6 @@ asks consent twice, to register it and to remove it.
 - Now that Docker Compose works through the API, should it take over from
   `runwhp compose`? And should `docker-api start` offer `runwhp daemon
   enable --docker-api`, which starts the API at boot and logon?
-- How should host files with no owner of their own show, so that Dev
-  Containers' `remoteUser` can write to its workspace, as it can on a
-  Linux host, where Dev Containers gives that user the files' owner's
-  UID?
 - The Engine API's builds run BuildKit itself, in a guest. Should
   `runwhp build` and `runwhp compose build` build through it too, for what
   runwhp's own builder lacks, `bind,from=` and ssh mounts, cache export

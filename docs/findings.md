@@ -1120,3 +1120,31 @@
   first caller found none, hung one `docker exec` in many, as two callers each
   made a channel. The goroutines of a memory dump, read with Delve, showed the
   one waiting to unlock.
+- **A bind mount's owner cannot follow whoever asks**, as Docker Desktop's
+  does. With `default_permissions` the guest's kernel checks an owner and mode
+  it caches, one for every caller, so an owner for each would need attributes
+  uncached, and would still race between two of them. One owner per container,
+  chosen as it is made, costs nothing: init hands it to the file system before
+  anything is mounted.
+- **The Dev Containers CLI says who `remoteUser` is in a label**,
+  `devcontainer.metadata`: a JSON array of entries, or one object, where the
+  last with a `remoteUser` wins. The CLI (0.90.0) puts it in the image when it
+  built features, and on the container otherwise. A value may be unsubstituted,
+  such as `${localEnv:USER}`. The container's own labels say that Dev
+  Containers made it, with `devcontainer.local_folder` and
+  `devcontainer.config_file`, but not when features were built and the user
+  gave an `--id-label`.
+- **Docker's `--group-add` holds for execs too**, whoever their user: `exec -u
+  nobody` in a container with `--group-add audio` has nobody's groups and
+  audio. A name must be in the image's `/etc/group`, where a gid need not be.
+  Recorded with Docker 29.10.1, as is the next.
+- **Docker shows capabilities as it would have had them named**: upper case,
+  with `CAP_`, sorted, once each, but `ALL` without it. An unknown one fails
+  as the container is created.
+- **gRPC gives a connection 20 s to answer its first bytes**, and Docker
+  Compose does not try again: `failed to list workers: ... error reading server
+  preface: file already closed`. The Engine API server answers the upgrade at
+  once, as buildx's probe needs, and starts the builder behind it.
+- **Who removes a `--rm` container is a race** between the runwhp that ran it
+  and any that lists the containers, once the lock is given up. Whoever finds
+  it gone has to finish what it would have done after removing it.

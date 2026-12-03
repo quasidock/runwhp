@@ -1,5 +1,14 @@
 # Status
 
+- **Iteration 32** (2026-12-03): bind mounts their user can write. A dev
+  container's `remoteUser`, `vscode` in Microsoft's images, owns the workspace
+  and can write to it, `chmod` in it and use git there, with no `sudo` and no
+  settings. For any other container, the label `io.runwhp.bind-owner` names
+  the owner of the host files in its bind mounts, `www-data` for php-apache
+  say; their modes stay. `run`, the Engine API and compose take `--cap-add`,
+  for what containers have already, and `--group-add`. See [Host
+  files](../README.md#host-files) and
+  [Iteration 32 results](#iteration-32-results).
 - **Iteration 31** (2026-12-03): the guest's devices are virtio over PCI, with
   MSI-X, and virtio-mmio is gone. A device's interrupt costs the guest no exit,
   so a small bind mount request takes one rather than three. The writable
@@ -3081,3 +3090,65 @@ test allows 3. It was not seen again: with eight guests of 16 vCPUs at once,
 192 changes showed after 1.03 s at the median and 1.04 s at worst, as with
 iteration 30's build. BuildKit builds, Docker in
 Docker and Dev Containers were checked by the suite alone, not by hand.
+
+## Iteration 32 results
+
+Measured on the test machine from Git Bash, the store on `C:` and the bind
+mounts on ReFS (`E:`), in turn with iteration 31's build, a1c93fd. Medians of
+25 runs of each, in two sets. They were taken before the fix to how a `--rm`
+container ends, below, which changes nothing but that.
+
+| Measurement | Iteration 31 | Iteration 32 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 151.5 and 150.7 ms | 148.8 and 149.7 ms |
+| the same with 10 bind mounts | 158.2 and 158.3 ms | 154.4 and 157.3 ms |
+
+By hand, with the build before that fix: in a container the Dev Containers CLI
+made from a Dockerfile with features, `vscode` wrote to a git repository made
+on Windows, committed, checked out, and ran `chmod`, `cp -p` and `touch -d`;
+with iteration 31's build it could read files and run a script, write nothing,
+and git refused the repository. php:8-apache's PHP could not
+write to a bind mount, and could with `-l io.runwhp.bind-owner=www-data`. VS
+Code's extension was not tried.
+
+The whole suite passes with the default, 1 and 16 vCPUs, and on the WSL kernel
+with its vsock modules, nerdctl's tests included: two runs of the matrix on the
+final code, taking 190 and 180 s by default, 175 and 187 s with one vCPU, 287
+and 324 s with 16, and 227 and 237 s on WSL's kernel, and nerdctl's tests
+20-21 s each time. TestBuildxCompose's wait for the builder, below, came
+between the two.
+
+It took seven runs to get there. Five were of code that is not the final one,
+or failed:
+
+- **Run 1** failed TestDockerRun, which still expected `--cap-add` to be
+  refused, in every configuration, and TestUserNetworkThroughput once: the
+  network stall below.
+- **Run 2** passed, before the fix to `--rm`.
+- **Run 3** failed TestSavePrune, with 16 vCPUs: the test pruned before the
+  save it meant to race had taken hold of the store. The test is fixed.
+- **Run 4** failed TestReopenStdio, on WSL's kernel: a bug of runwhp's, below.
+- **Run 5** failed TestBuildxCompose, with 16 vCPUs: a limit, below.
+
+What they turned up:
+
+- **A `--rm` container could leave its anonymous volumes behind**, and say "no
+  such container" on stderr, as a runwhp listing the containers removed it
+  between its own giving its lock up and removing it. The bug is older than
+  this iteration. A test that forces the order fails without the fix.
+- **The first `docker compose build` fails if the builder takes over 20 s to
+  start.** Holding its image back for 25 s in a registry did it each time, with
+  the same message; the same command then worked. Not fixed: see [Known
+  gaps](gaps.md).
+- **A transfer between two containers stalled for 59.7 s, once, unexplained.**
+  2,818 more like it, 1,018 of them one at a time, did not, nor did the 24
+  of the six matrix runs after it. See [Known gaps](gaps.md).
+- **`matrix.sh` exited 0 whatever the tests did**, as its last command was the
+  summary. An exit code of an earlier iteration's run says nothing; its JSON
+  results do. It now exits 1 if a suite fails.
+
+The new tests cover the choice of owner from labels and metadata, the owner of
+files in and out of delegated mounts, after a stop, a start and `cp`, git in a
+repository made on Windows, a watcher's created file, capabilities and groups
+through `run`, the Engine API and compose, and the Dev Containers CLI's
+workspaces with and without buildx.
