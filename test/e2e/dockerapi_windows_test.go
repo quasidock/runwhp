@@ -198,6 +198,11 @@ func TestDockerRun(t *testing.T) {
 	if out := d.dok("run", "--rm", "--dns", "192.0.2.53", "--dns-search", "corp.test", "--dns-option", "timeout:1", img, "cat", "/etc/resolv.conf"); out != "nameserver 192.0.2.53\nsearch corp.test\noptions timeout:1\n" {
 		t.Errorf("resolv.conf: %q", out)
 	}
+	// A capability the container has anyway, and one it does not give up,
+	// which the API says.
+	if r := d.docker1("run", "--rm", "--cap-add", "SYS_PTRACE", "--cap-drop", "CHOWN", img, "true"); r.code != 0 || !strings.Contains(r.stderr, "--cap-drop is ignored") {
+		t.Errorf("--cap-add SYS_PTRACE: %+v", r)
+	}
 	before := d.dok("ps", "-aq")
 	for _, tc := range []struct {
 		args []string
@@ -206,7 +211,7 @@ func TestDockerRun(t *testing.T) {
 		{[]string{"--network", "host"}, "--network host"},
 		{[]string{"--dns", "2606:4700::1111"}, "IPv4 only"},
 		{[]string{"-p", "132:132/sctp"}, "sctp ports cannot be published"},
-		{[]string{"--cap-add", "NET_ADMIN"}, "--cap-add"},
+		{[]string{"--cap-add", "SYS_BOOT"}, "--cap-add SYS_BOOT"},
 		{[]string{"--mount", "type=npipe,source=C:\\x,target=/x"}, "not a named pipe"},
 	} {
 		r := d.docker1(append(append([]string{"run", "--rm"}, tc.args...), img, "true")...)

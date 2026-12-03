@@ -17,7 +17,8 @@
 #
 # The other RUNWHP_E2E_* variables, which name Docker's tools, pass through
 # to the tests. Results go to out/e2e: <config>.json, and
-# <config>-nerdctl.json when nerdctl's tests run apart.
+# <config>-nerdctl.json when nerdctl's tests run apart. Exits 1 if any suite
+# failed.
 set -u
 cd "$(dirname "$0")/../.."
 GO=${GO:-go}
@@ -40,11 +41,12 @@ suite() {
 		-test.parallel="$parallel" "$@" 2>&1
 		echo $? >"../../$out/$name.code") |
 		"$GO" tool test2json -t -p e2e >"$out/$name.json"
+	[ "$(cat "$out/$name.code")" = 0 ] || failed=1
 	echo "$name: exit $(cat "$out/$name.code") in $(($(date +%s) - start)) s" >>"$out/summary.txt"
 }
 
 : >"$out/summary.txt"
-results=
+results= failed=0
 for c in $configs; do
 	case $c in
 	default) flags= ;;
@@ -83,4 +85,5 @@ if [ -n "${RUNWHP_E2E_BASE:-}" ]; then
 	out/e2etime.exe -base "$RUNWHP_E2E_BASE" $results
 else
 	out/e2etime.exe $results
-fi
+fi || failed=1
+exit $failed
