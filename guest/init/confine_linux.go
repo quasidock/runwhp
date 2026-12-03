@@ -25,27 +25,33 @@ type confinement struct {
 	// children may have: see protectInit.
 	caps            *guestspec.Caps
 	noNewPrivileges bool
+	rlimits         []guestspec.Rlimit
 }
 
 func confinementOf(spec *guestspec.Spec) confinement {
-	return confinement{spec.Caps, spec.NoNewPrivileges}
+	return confinement{spec.Caps, spec.NoNewPrivileges, spec.Rlimits}
 }
 
-// start runs fork, which starts a process, on a thread that is held to c,
-// as the process then is.
+// forkExec starts a process, as syscall.ForkExec does.
+type forkExec func(exe string, args []string, attr *syscall.ProcAttr) (int, error)
+
+// start starts a process that is held to c with fork, on a thread that is.
 //
 // A process gets the bounding set and no_new_privs of the thread that
 // forks it. What it execs as root has the capabilities of the bounding set
 // and no others; as another user, none. The thread itself keeps init's
 // capabilities, which the fork needs for the process's user, cgroup and
 // namespace, and ends once it has forked, since neither can be undone.
-func (c confinement) start(fork func() (int, error)) (pid int, err error) {
+func (c confinement) start(fork forkExec, exe string, args []string, attr *syscall.ProcAttr) (pid int, err error) {
+	if len(c.rlimits) > 0 {
+		fork = limited(fork, c.rlimits)
+	}
 	if c.caps == nil && !c.noNewPrivileges {
-		return fork()
+		return fork(exe, args, attr)
 	}
 	onThreadOfItsOwn(func() {
 		if err = c.apply(); err == nil {
-			pid, err = fork()
+			pid, err = fork(exe, args, attr)
 		}
 	})
 	return pid, err

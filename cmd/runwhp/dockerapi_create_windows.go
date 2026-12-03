@@ -80,6 +80,13 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 		return s, nil, badRequest("%v", err)
 	}
 	s.readOnly, s.shmSize, s.sysctls = hc.ReadonlyRootfs, hc.ShmSize, hc.Sysctls
+	var ulimits []string
+	for _, u := range hc.Ulimits {
+		ulimits = append(ulimits, u.String())
+	}
+	if s.ulimits, err = container.ParseUlimits(ulimits); err != nil {
+		return s, nil, badRequest("%v", err)
+	}
 	if cfg.StopTimeout != nil && *cfg.StopTimeout < 0 {
 		// Docker's -1 waits forever; runwhp's stop always ends.
 		return s, nil, badRequest("StopTimeout %d: runwhp waits a whole number of seconds, 0 or more", *cfg.StopTimeout)
@@ -159,9 +166,6 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 
 	if hc.OomScoreAdj != 0 {
 		warn("--oom-score-adj: the container is the only tenant of its VM")
-	}
-	if len(hc.Ulimits) > 0 {
-		warn("--ulimit is ignored: the guest kernel's limits apply")
 	}
 	if hc.MemorySwap != 0 && hc.MemorySwap != hc.Memory && hc.MemorySwap != -1 {
 		warn("--memory-swap is ignored: the guest has no swap")

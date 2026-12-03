@@ -369,6 +369,7 @@ services:
     read_only: true
     shm_size: 128m
     sysctls: {net.core.somaxconn: 1024}
+    ulimits: {nproc: 65535, nofile: {soft: 20000, hard: 40000}, core: 0}
 `}, LoadOptions{})
 	var pr Problems
 	c := Translate(p, p.Services["a"], &pr)
@@ -381,6 +382,9 @@ services:
 	}
 	if !c.ReadOnly || c.ShmSize != 128<<20 || c.Sysctls["net.core.somaxconn"] != "1024" {
 		t.Errorf("read_only %v, shm_size %d, sysctls %v", c.ReadOnly, c.ShmSize, c.Sysctls)
+	}
+	if want := []string{"core=0:0", "nofile=20000:40000", "nproc=65535:65535"}; !reflect.DeepEqual(c.Ulimits, want) {
+		t.Errorf("ulimits %q, want %q", c.Ulimits, want)
 	}
 }
 

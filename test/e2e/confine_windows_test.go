@@ -208,3 +208,35 @@ func TestSysctl(t *testing.T) {
 		t.Errorf("no such parameter: %+v", r)
 	}
 }
+
+// TestUlimit checks --ulimit in the container's process, its execs and as
+// another user, with the capabilities and errors the command has without.
+func TestUlimit(t *testing.T) {
+	parallel(t)
+	const show = "ulimit -Sn; ulimit -Hn; ulimit -Sc; ulimit -Hu"
+	flags := []string{"--ulimit", "nofile=2000:3000", "--ulimit", "core=0", "--ulimit", "nproc=500"}
+	const want = "2000\n3000\n0\n500\n"
+	for _, user := range []string{"0", "1000"} {
+		for range 5 { // The process's own start raises a limit, once.
+			expect(t, run(t, append(flags, "-u", user, alpine, "sh", "-c", show)...), want, 0)
+		}
+	}
+	name := running(t, append(flags, "--cap-drop", "NET_RAW", "--security-opt", "no-new-privileges")...)
+	expect(t, execIn(t, name, "sh", "-c", show), want, 0)
+	expect(t, execIn(t, name, "sh", "-c", showCaps), "00000000a80405fb 00000000a80405fb 1 \n", 0)
+	expect(t, execIn(t, "-u", "1000", name, "sh", "-c", show+"; id -u; ls /proc/self/fd | wc -l"), want+"1000\n4\n", 0)
+	expect(t, execIn(t, name, "cat", "/proc/1/comm", "/proc/self/comm"), "init\ncat\n", 0)
+	if r := execIn(t, name, "/nope"); r.code != 127 {
+		t.Errorf("a command that is not there: %+v", r)
+	}
+	if r := execIn(t, name, "/etc/passwd"); r.code != 126 {
+		t.Errorf("a file that is no program: %+v", r)
+	}
+	// Without nofile, it is as it is without --ulimit.
+	expect(t, run(t, "--ulimit", "core=0", alpine, "sh", "-c", "ulimit -Sn; ulimit -Hn"), "1024\n1048576\n", 0)
+	for _, u := range []string{"nope=1", "nofile=3:2"} {
+		if r := run(t, "--ulimit", u, alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "invalid --ulimit") {
+			t.Errorf("--ulimit %s: %+v", u, r)
+		}
+	}
+}

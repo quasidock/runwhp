@@ -63,6 +63,7 @@ type Container struct {
 	ReadOnly    bool
 	ShmSize     int64 // bytes; 0 is the default
 	Sysctls     map[string]string
+	Ulimits     []string // as --ulimit takes them
 	GroupAdd    []string // as --group-add takes them
 	StorageSize string
 	Labels      map[string]string // the service's own
@@ -202,7 +203,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		key string
 		set bool
 	}{
-		{"ulimits", len(s.Ulimits) > 0}, {"init", s.Init != nil && *s.Init}, {"userns_mode", s.UserNSMode != ""},
+		{"init", s.Init != nil && *s.Init}, {"userns_mode", s.UserNSMode != ""},
 		{"oom_kill_disable", s.OomKillDisable}, {"oom_score_adj", s.OomScoreAdj != 0}, {"pids_limit", s.PidsLimit != 0},
 		{"cpu_shares", s.CPUShares != 0}, {"cpuset", s.CPUSet != ""}, {"cpu_quota", s.CPUQuota != 0}, {"cpu_period", s.CPUPeriod != 0},
 		{"cpu_count", s.CPUCount != 0}, {"cpu_percent", s.CPUPercent != 0}, {"cpu_rt_period", s.CPURTPeriod != 0}, {"cpu_rt_runtime", s.CPURTRuntime != 0},
@@ -218,6 +219,14 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		}
 	}
 
+	for _, name := range slices.Sorted(maps.Keys(s.Ulimits)) {
+		u := s.Ulimits[name]
+		soft, hard := u.Soft, u.Hard
+		if u.Single != 0 {
+			soft, hard = u.Single, u.Single
+		}
+		c.Ulimits = append(c.Ulimits, fmt.Sprintf("%s=%d:%d", name, soft, hard))
+	}
 	c.CapDrop = s.CapDrop
 	c.ReadOnly, c.ShmSize, c.Sysctls = s.ReadOnly, int64(s.ShmSize), s.Sysctls
 	for _, o := range s.SecurityOpt {

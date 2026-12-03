@@ -167,6 +167,8 @@ type Config struct {
 	ReadOnly bool              `json:"readOnly,omitempty"`
 	ShmSize  int64             `json:"shmSize,omitempty"`
 	Sysctls  map[string]string `json:"sysctls,omitempty"`
+	// Ulimits are --ulimit's.
+	Ulimits []Ulimit `json:"ulimits,omitempty"`
 
 	// AutoRemove removes the container when it stops, as --rm asks.
 	AutoRemove bool `json:"autoRemove,omitempty"`

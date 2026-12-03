@@ -80,6 +80,7 @@ type runOptions struct {
 	readOnly    bool
 	shmSize     string
 	sysctls     listFlag
+	ulimits     listFlag
 	groupAdd    listFlag
 
 	healthCmd, healthInterval, healthTimeout              string
@@ -156,6 +157,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.BoolVar(&o.readOnly, "read-only", false, "")
 	fs.StringVar(&o.shmSize, "shm-size", "", "")
 	fs.Var(&o.sysctls, "sysctl", "")
+	fs.Var(&o.ulimits, "ulimit", "")
 	fs.StringVar(&o.healthCmd, "health-cmd", "", "")
 	fs.StringVar(&o.healthInterval, "health-interval", "", "")
 	fs.StringVar(&o.healthTimeout, "health-timeout", "", "")
@@ -205,6 +207,9 @@ Flags:
       --shm-size SIZE    /dev/shm's size (default 64m)
       --sysctl NAME=VALUE  set a kernel parameter, any one, as the kernel is the
                          container's own (repeatable)
+      --ulimit NAME=SOFT[:HARD]  limit what the container's process and every exec may
+                         use, nofile or core say, as setrlimit does; -1 is no limit
+                         (repeatable)
       --health-cmd CMD   check the container's health by running CMD in it with /bin/sh,
                          over the image's HEALTHCHECK; healthy if it exits 0
       --health-interval D  time between checks (default 30s); and --health-timeout D
@@ -432,6 +437,7 @@ type runSpec struct {
 	readOnly bool
 	shmSize  int64 // 0: the default
 	sysctls  map[string]string
+	ulimits  []container.Ulimit
 	groupAdd []string // names or gids
 	// exclusiveVolumes gives the container its volumes' disks, and never
 	// shares them: the BuildKit builder's overlayfs cannot have its upper
@@ -511,6 +517,9 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 		return s, err
 	}
 	if s.sysctls, err = parseSysctls(o.sysctls); err != nil {
+		return s, err
+	}
+	if s.ulimits, err = container.ParseUlimits(o.ulimits); err != nil {
 		return s, err
 	}
 	if o.stopTimeout != "" {
@@ -625,7 +634,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	if !s.privileged {
 		cfg.MaskedPaths, cfg.ReadonlyPaths = s.maskedPaths, s.readonlyPaths
 	}
-	cfg.ReadOnly, cfg.ShmSize, cfg.Sysctls = s.readOnly, s.shmSize, s.sysctls
+	cfg.ReadOnly, cfg.ShmSize, cfg.Sysctls, cfg.Ulimits = s.readOnly, s.shmSize, s.sysctls, s.ulimits
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
 	cfg.Entrypoint, cfg.Cmd = process.Entrypoint, process.Cmd
 	cfg.GroupAdd = s.groupAdd

@@ -145,6 +145,9 @@ type Spec struct {
 	// Sysctls are kernel parameters to set, by name, before the process
 	// starts. Init fails if it cannot.
 	Sysctls map[string]string `json:"sysctls,omitempty"`
+	// Rlimits are --ulimit's limits on the container's process and on every
+	// exec, over init's own.
+	Rlimits []Rlimit `json:"rlimits,omitempty"`
 	// ClockSync says the host sends its time as init opens the control
 	// port: init sets the clock from it before it starts the process, which
 	// would otherwise see the CMOS stub's whole seconds.
@@ -226,6 +229,14 @@ type Spec struct {
 // ServeLayers is Spec.Serve for a guest that serves image layers' files,
 // for runwhp save.
 const ServeLayers = "layers"
+
+// Rlimit is one of Linux's resource limits, by its number, RLIMIT_NOFILE's
+// say. The largest uint64 is no limit.
+type Rlimit struct {
+	Type int    `json:"type"`
+	Soft uint64 `json:"soft"`
+	Hard uint64 `json:"hard"`
+}
 
 // Reclaim has init reclaim the guest's page cache once the guest has kept
 // its processors idle for IdleSeconds, a step every IntervalSeconds, so

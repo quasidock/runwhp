@@ -499,6 +499,9 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 		Runtime:         "runwhp",
 		Isolation:       "",
 	}
+	for _, u := range cfg.Ulimits {
+		hc.Ulimits = append(hc.Ulimits, &dcontainer.Ulimit{Name: u.Name, Soft: u.Soft, Hard: u.Hard})
+	}
 	if hc.RestartPolicy.Name == "" {
 		hc.RestartPolicy.Name = "no"
 	}
