@@ -146,3 +146,65 @@ func TestDefaultLimits(t *testing.T) {
 	}
 	expect(t, run(t, "-u", "1000", "--cap-drop", "ALL", alpine, "sh", "-c", "ulimit -n 65536 && ulimit -Sn"), "65536\n", 0)
 }
+
+// TestReadOnly checks that --read-only makes the root, and the files runwhp
+// binds in it, read-only, and leaves what is mounted there writable, and
+// that cp goes into the latter only, the container running or stopped.
+func TestReadOnly(t *testing.T) {
+	parallel(t)
+	name := newName(t)
+	detached(t, "--name", name, "--read-only", "-w", "/made/here", "--tmpfs", "/run", "-v", "/vol", alpine, "sleep", "300")
+	const script = `
+for f in /x /etc/hosts /etc/resolv.conf /etc/hostname /made/here/x /run/x /vol/x /dev/shm/x /dev/x; do
+	echo hi 2>/dev/null >> $f && echo $f
+done; pwd`
+	r := execIn(t, name, "sh", "-c", "("+script+") 2>/dev/null")
+	expect(t, r, "/run/x\n/vol/x\n/dev/shm/x\n/dev/x\n/made/here\n", 0)
+	dir := buildDir(t, map[string]string{"f": "hi"})
+	copyIn := func() {
+		t.Helper()
+		if r := cli(t, "cp", dir+`\f`, name+":/f"); r.code == 0 || !strings.Contains(r.stderr, "container rootfs is marked read-only") {
+			t.Errorf("cp to the root: %+v", r)
+		}
+		if r := cli(t, "cp", dir+`\f`, name+":/vol/f"); r.code != 0 {
+			t.Errorf("cp to a volume: %+v", r)
+		}
+		if r := cli(t, "cp", name+":/etc/alpine-release", dir+`\out`); r.code != 0 {
+			t.Errorf("cp out: %+v", r)
+		}
+	}
+	copyIn()
+	if r := cli(t, "stop", "-t", "0", name); r.code != 0 {
+		t.Fatalf("stop: %+v", r)
+	}
+	copyIn()
+	if r := cli(t, "start", name); r.code != 0 {
+		t.Fatalf("start: %+v", r)
+	}
+	expect(t, execIn(t, name, "sh", "-c", "cat /vol/f; touch /y 2>/dev/null || echo read-only"), "hiread-only\n", 0)
+	tag := strings.ToLower(newName(t))
+	if r := cli(t, "commit", name, tag); r.code != 0 {
+		t.Errorf("commit: %+v", r)
+	}
+	t.Cleanup(func() { cli(t, "rmi", "-f", tag) })
+}
+
+// TestShmSize checks /dev/shm's size, Docker's 64 MiB by default.
+func TestShmSize(t *testing.T) {
+	parallel(t)
+	const show = "df -k /dev/shm | awk 'END {print $2}'"
+	expect(t, run(t, alpine, "sh", "-c", show), "65536\n", 0)
+	expect(t, run(t, "--shm-size", "200m", alpine, "sh", "-c", show), "204800\n", 0)
+}
+
+// TestSysctl sets a parameter of the network's and one of the kernel's, and
+// checks that one that does not exist fails the start.
+func TestSysctl(t *testing.T) {
+	parallel(t)
+	r := run(t, "--sysctl", "net.core.somaxconn=1234", "--sysctl", "vm.max_map_count=262144", "--sysctl", "net.ipv4.ip_unprivileged_port_start=1000",
+		alpine, "cat", "/proc/sys/net/core/somaxconn", "/proc/sys/vm/max_map_count", "/proc/sys/net/ipv4/ip_unprivileged_port_start")
+	expect(t, r, "1234\n262144\n1000\n", 0)
+	if r := run(t, "--sysctl", "net.core.nope=1", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "--sysctl net.core.nope") {
+		t.Errorf("no such parameter: %+v", r)
+	}
+}

@@ -162,6 +162,11 @@ type Config struct {
 	// read-only to it.
 	MaskedPaths   []string `json:"maskedPaths,omitempty"`
 	ReadonlyPaths []string `json:"readonlyPaths,omitempty"`
+	// ReadOnly is --read-only, ShmSize --shm-size's bytes, 0 for the
+	// default, and Sysctls --sysctl's kernel parameters, by name.
+	ReadOnly bool              `json:"readOnly,omitempty"`
+	ShmSize  int64             `json:"shmSize,omitempty"`
+	Sysctls  map[string]string `json:"sysctls,omitempty"`
 
 	// AutoRemove removes the container when it stops, as --rm asks.
 	AutoRemove bool `json:"autoRemove,omitempty"`

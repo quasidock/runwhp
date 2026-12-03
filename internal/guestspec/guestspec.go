@@ -136,6 +136,15 @@ type Spec struct {
 	// read-only, those that exist.
 	MaskedPaths   []string `json:"maskedPaths,omitempty"`
 	ReadonlyPaths []string `json:"readonlyPaths,omitempty"`
+	// ReadOnly makes the container's root read-only, /etc/hosts and the
+	// like included, as its process starts, and refuses to copy files into
+	// it. What is mounted in it is as it was.
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// ShmSize is /dev/shm's size in bytes; 0 means 64 MiB.
+	ShmSize int64 `json:"shmSize,omitempty"`
+	// Sysctls are kernel parameters to set, by name, before the process
+	// starts. Init fails if it cannot.
+	Sysctls map[string]string `json:"sysctls,omitempty"`
 	// ClockSync says the host sends its time as init opens the control
 	// port: init sets the clock from it before it starts the process, which
 	// would otherwise see the CMOS stub's whole seconds.

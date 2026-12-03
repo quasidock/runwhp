@@ -259,6 +259,9 @@ func (s *rootServer) put(conn io.Writer, r io.Reader, req guestspec.RootRequest)
 	case !fi.IsDir():
 		return s.reply(conn, guestspec.RootReply{Error: "extraction point is not a directory"})
 	}
+	if s.spec.ReadOnly && s.onRoot(resolved) {
+		return s.reply(conn, guestspec.RootReply{Error: "container rootfs is marked read-only"})
+	}
 	var sfs unix.Statfs_t
 	if unix.Statfs(resolved, &sfs) == nil && sfs.Flags&unix.ST_RDONLY != 0 {
 		return s.reply(conn, guestspec.RootReply{Error: "mounted volume is marked read-only"})
@@ -277,6 +280,13 @@ func (s *rootServer) put(conn io.Writer, r io.Reader, req guestspec.RootRequest)
 		return s.reply(conn, guestspec.RootReply{Error: err.Error()})
 	}
 	return s.reply(conn, guestspec.RootReply{})
+}
+
+// onRoot reports whether the directory dir is on the container's root,
+// rather than on something mounted in it.
+func (s *rootServer) onRoot(dir string) bool {
+	var d, r unix.Stat_t
+	return unix.Stat(dir, &d) == nil && unix.Stat("/", &r) == nil && d.Dev == r.Dev
 }
 
 // export sends a tar of the container's root file system without what is

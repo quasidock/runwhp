@@ -46,3 +46,28 @@ func TestConfine(t *testing.T) {
 		t.Errorf("--cap-drop nope: %v", err)
 	}
 }
+
+func TestParseSysctls(t *testing.T) {
+	m, err := parseSysctls([]string{"net.core.somaxconn = 1024", "net/ipv4/conf/eth0.5/forwarding=1", "kernel.domainname="})
+	if err != nil || len(m) != 3 || m["net.core.somaxconn"] != "1024" || m["net/ipv4/conf/eth0.5/forwarding"] != "1" {
+		t.Errorf("%v, %v", m, err)
+	}
+	for _, s := range []string{"net.core.somaxconn", "=1", "net=1", "../../etc/passwd=1", "net..core=1", "/net/core=1", "net/../../x=1"} {
+		if m, err := parseSysctls([]string{s}); err == nil {
+			t.Errorf("%s: %v", s, m)
+		}
+	}
+}
+
+func TestParseShmSize(t *testing.T) {
+	for s, want := range map[string]int64{"": 0, "0": 0, "1g": 1 << 30, "1000": 1000} {
+		if got, err := parseShmSize(s); err != nil || got != want {
+			t.Errorf("%q: %d, %v", s, got, err)
+		}
+	}
+	for _, s := range []string{"-1", "x"} {
+		if n, err := parseShmSize(s); err == nil {
+			t.Errorf("%q: %d", s, n)
+		}
+	}
+}

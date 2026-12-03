@@ -5,9 +5,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -158,6 +160,29 @@ func remountReadOnly(p string) error {
 	return syscall.Mount("", p, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY|flags, "")
 }
 
+// makeRootReadOnly makes the container's root read-only, and with it, as
+// Docker does, the files bindEtc bound in it.
+func makeRootReadOnly(spec *guestspec.Spec) error {
+	for _, name := range etcFiles {
+		target := "/etc/" + name
+		if mountedOver(spec, target) {
+			continue
+		}
+		p, err := resolveIn(target)
+		if err == nil {
+			err = remountReadOnly(p)
+		}
+		// EINVAL says nothing is mounted there: bindEtc had no such file.
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.EINVAL) {
+			return fmt.Errorf("making %s read-only: %w", target, err)
+		}
+	}
+	if err := remountReadOnly(root); err != nil {
+		return fmt.Errorf("making the root file system read-only: %w", err)
+	}
+	return nil
+}
+
 // networkSysctls sets what Docker sets in a container's network: users
 // other than root may bind ports below 1024, and ping.
 func networkSysctls() {
@@ -171,9 +196,24 @@ func networkSysctls() {
 	}
 }
 
-// writeSysctl sets the kernel parameter name, as sysctl names it.
+// containerSysctls sets those the container asked for.
+func containerSysctls(spec *guestspec.Spec) error {
+	for _, name := range slices.Sorted(maps.Keys(spec.Sysctls)) {
+		if err := writeSysctl(name, spec.Sysctls[name]); err != nil {
+			return fail(guestspec.ExitRuntime, "--sysctl %s: %v", name, err)
+		}
+	}
+	return nil
+}
+
+// writeSysctl sets the kernel parameter name, as sysctl names it: its parts
+// separated by dots, or by slashes if the first separator is one, so that
+// an interface's name can have a dot in it.
 func writeSysctl(name, value string) error {
-	p := filepath.Join(root, "proc/sys", strings.ReplaceAll(name, ".", "/"))
+	if i := strings.IndexAny(name, "./"); i >= 0 && name[i] == '.' {
+		name = strings.ReplaceAll(name, ".", "/")
+	}
+	p := filepath.Join(root, "proc/sys", name)
 	f, err := os.OpenFile(p, os.O_WRONLY, 0)
 	if err != nil {
 		return err

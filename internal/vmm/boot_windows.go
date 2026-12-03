@@ -202,6 +202,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		WaitStart: hooks.waitStart, Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
 		Privileged: cfg.Privileged, Caps: cfg.Caps(), NoNewPrivileges: cfg.NoNewPrivileges,
 		MaskedPaths: cfg.MaskedPaths, ReadonlyPaths: cfg.ReadonlyPaths,
+		ReadOnly: cfg.ReadOnly, ShmSize: cfg.ShmSize, Sysctls: cfg.Sysctls,
 	}
 	if opts.serve == "" {
 		spec.Reclaim = reclaimPolicy(logf)

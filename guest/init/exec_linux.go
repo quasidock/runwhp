@@ -82,6 +82,13 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		return guestspec.Status{}, err
 	}
 
+	if spec.ReadOnly {
+		// Now that the working directory is there.
+		if err := makeRootReadOnly(spec); err != nil {
+			return guestspec.Status{}, err
+		}
+	}
+
 	streams, err := newStdio(spec, ports, user.UID)
 	if err != nil {
 		return guestspec.Status{}, err

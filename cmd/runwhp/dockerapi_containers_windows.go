@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -489,6 +490,9 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 		SecurityOpt:     cfg.SecurityOpt,
 		MaskedPaths:     cfg.MaskedPaths,
 		ReadonlyPaths:   cfg.ReadonlyPaths,
+		ReadonlyRootfs:  cfg.ReadOnly,
+		ShmSize:         cmp.Or(cfg.ShmSize, 64<<20),
+		Sysctls:         cfg.Sysctls,
 		GroupAdd:        cfg.GroupAdd,
 		CgroupnsMode:    "private",
 		LogConfig:       dcontainer.LogConfig{Type: cfg.LogDriver, Config: map[string]string{}},

@@ -326,7 +326,6 @@ services:
     dns: [1.1.1.1]
     dns_search: [corp.test]
     dns_opt: [ndots:2]
-    read_only: true
     expose: ["80"]
     logging: {driver: syslog}
     deploy: {resources: {reservations: {memory: 1g}}}
@@ -346,7 +345,7 @@ services:
 	if !reflect.DeepEqual(c.DNS, []string{"1.1.1.1"}) || !reflect.DeepEqual(c.DNSSearch, []string{"corp.test"}) || !reflect.DeepEqual(c.DNSOptions, []string{"ndots:2"}) {
 		t.Errorf("dns %q, dns_search %q, dns_opt %q", c.DNS, c.DNSSearch, c.DNSOptions)
 	}
-	for _, want := range []string{"cap_add cap_sys_boot is ignored", "init is ignored", "read_only is ignored",
+	for _, want := range []string{"cap_add cap_sys_boot is ignored", "init is ignored",
 		"logging driver syslog is runwhp's local log here", "deploy.resources.reservations is ignored"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no warning saying %q in:\n%s", want, all)
@@ -354,6 +353,34 @@ services:
 	}
 	if strings.Contains(all, "expose") || strings.Contains(all, "dns") {
 		t.Errorf("expose or dns warned of: %s", all)
+	}
+}
+
+// TestHardened checks that what a hardened service asks for reaches its
+// container, without a warning.
+func TestHardened(t *testing.T) {
+	p, _ := project(t, map[string]string{"compose.yaml": `
+services:
+  a:
+    image: a
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    shm_size: 128m
+    sysctls: {net.core.somaxconn: 1024}
+`}, LoadOptions{})
+	var pr Problems
+	c := Translate(p, p.Services["a"], &pr)
+	if err := pr.Err(); err != nil || len(pr.Warnings) != 0 {
+		t.Fatalf("%v, warnings %q", err, pr.Warnings)
+	}
+	if !reflect.DeepEqual(c.CapDrop, []string{"ALL"}) || !reflect.DeepEqual(c.CapAdd, []string{"CHOWN"}) ||
+		!reflect.DeepEqual(c.SecurityOpt, []string{"no-new-privileges:true"}) {
+		t.Errorf("cap_drop %q, cap_add %q, security_opt %q", c.CapDrop, c.CapAdd, c.SecurityOpt)
+	}
+	if !c.ReadOnly || c.ShmSize != 128<<20 || c.Sysctls["net.core.somaxconn"] != "1024" {
+		t.Errorf("read_only %v, shm_size %d, sysctls %v", c.ReadOnly, c.ShmSize, c.Sysctls)
 	}
 }
 

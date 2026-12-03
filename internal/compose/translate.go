@@ -60,6 +60,9 @@ type Container struct {
 	CapAdd      []string // as --cap-add takes them
 	CapDrop     []string // as --cap-drop takes them
 	SecurityOpt []string // as --security-opt takes them
+	ReadOnly    bool
+	ShmSize     int64 // bytes; 0 is the default
+	Sysctls     map[string]string
 	GroupAdd    []string // as --group-add takes them
 	StorageSize string
 	Labels      map[string]string // the service's own
@@ -199,14 +202,13 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		key string
 		set bool
 	}{
-		{"ulimits", len(s.Ulimits) > 0}, {"sysctls", len(s.Sysctls) > 0},
-		{"shm_size", s.ShmSize != 0}, {"init", s.Init != nil && *s.Init}, {"userns_mode", s.UserNSMode != ""},
+		{"ulimits", len(s.Ulimits) > 0}, {"init", s.Init != nil && *s.Init}, {"userns_mode", s.UserNSMode != ""},
 		{"oom_kill_disable", s.OomKillDisable}, {"oom_score_adj", s.OomScoreAdj != 0}, {"pids_limit", s.PidsLimit != 0},
 		{"cpu_shares", s.CPUShares != 0}, {"cpuset", s.CPUSet != ""}, {"cpu_quota", s.CPUQuota != 0}, {"cpu_period", s.CPUPeriod != 0},
 		{"cpu_count", s.CPUCount != 0}, {"cpu_percent", s.CPUPercent != 0}, {"cpu_rt_period", s.CPURTPeriod != 0}, {"cpu_rt_runtime", s.CPURTRuntime != 0},
 		{"blkio_config", s.BlkioConfig != nil}, {"mem_reservation", s.MemReservation != 0}, {"memswap_limit", s.MemSwapLimit != 0},
 		{"mem_swappiness", s.MemSwappiness != 0}, {"cgroup_parent", s.CgroupParent != ""}, {"cgroup", s.Cgroup != ""},
-		{"isolation", s.Isolation != ""}, {"read_only", s.ReadOnly},
+		{"isolation", s.Isolation != ""},
 		{"domainname", s.DomainName != ""}, {"mac_address", s.MacAddress != ""}, {"external_links", len(s.ExternalLinks) > 0},
 		{"credential_spec", s.CredentialSpec != nil}, {"runtime", s.Runtime != ""}, {"umask", s.Umask != nil},
 		{"develop", s.Develop != nil},
@@ -217,6 +219,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	}
 
 	c.CapDrop = s.CapDrop
+	c.ReadOnly, c.ShmSize, c.Sysctls = s.ReadOnly, int64(s.ShmSize), s.Sysctls
 	for _, o := range s.SecurityOpt {
 		if _, err := container.ParseSecurityOpts([]string{o}); err != nil {
 			ignore("security_opt " + o)

@@ -77,6 +77,9 @@ type runOptions struct {
 	capAdd      listFlag
 	capDrop     listFlag
 	securityOpt listFlag
+	readOnly    bool
+	shmSize     string
+	sysctls     listFlag
 	groupAdd    listFlag
 
 	healthCmd, healthInterval, healthTimeout              string
@@ -150,6 +153,9 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.Var(&o.capAdd, "cap-add", "")
 	fs.Var(&o.capDrop, "cap-drop", "")
 	fs.Var(&o.securityOpt, "security-opt", "")
+	fs.BoolVar(&o.readOnly, "read-only", false, "")
+	fs.StringVar(&o.shmSize, "shm-size", "", "")
+	fs.Var(&o.sysctls, "sysctl", "")
 	fs.StringVar(&o.healthCmd, "health-cmd", "", "")
 	fs.StringVar(&o.healthInterval, "health-interval", "", "")
 	fs.StringVar(&o.healthTimeout, "health-timeout", "", "")
@@ -194,6 +200,11 @@ Flags:
       --security-opt O   no-new-privileges keeps setuid programs from giving privileges;
                          systempaths=unconfined leaves /proc and /sys unmasked and
                          writable (repeatable)
+      --read-only        make the container's root file system read-only, but for what
+                         is mounted in it, --tmpfs and volumes say
+      --shm-size SIZE    /dev/shm's size (default 64m)
+      --sysctl NAME=VALUE  set a kernel parameter, any one, as the kernel is the
+                         container's own (repeatable)
       --health-cmd CMD   check the container's health by running CMD in it with /bin/sh,
                          over the image's HEALTHCHECK; healthy if it exits 0
       --health-interval D  time between checks (default 30s); and --health-timeout D
@@ -417,7 +428,11 @@ type runSpec struct {
 	security      container.SecurityOpts
 	maskedPaths   []string
 	readonlyPaths []string
-	groupAdd      []string // names or gids
+
+	readOnly bool
+	shmSize  int64 // 0: the default
+	sysctls  map[string]string
+	groupAdd []string // names or gids
 	// exclusiveVolumes gives the container its volumes' disks, and never
 	// shares them: the BuildKit builder's overlayfs cannot have its upper
 	// layer on a shared volume's FUSE.
@@ -489,6 +504,13 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 		return s, err
 	}
 	if err = s.confine(o.capAdd, o.capDrop, o.securityOpt); err != nil {
+		return s, err
+	}
+	s.readOnly = o.readOnly
+	if s.shmSize, err = parseShmSize(o.shmSize); err != nil {
+		return s, err
+	}
+	if s.sysctls, err = parseSysctls(o.sysctls); err != nil {
 		return s, err
 	}
 	if o.stopTimeout != "" {
@@ -603,6 +625,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	if !s.privileged {
 		cfg.MaskedPaths, cfg.ReadonlyPaths = s.maskedPaths, s.readonlyPaths
 	}
+	cfg.ReadOnly, cfg.ShmSize, cfg.Sysctls = s.readOnly, s.shmSize, s.sysctls
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
 	cfg.Entrypoint, cfg.Cmd = process.Entrypoint, process.Cmd
 	cfg.GroupAdd = s.groupAdd

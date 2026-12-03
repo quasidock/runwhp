@@ -73,6 +73,13 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if hc.ReadonlyPaths != nil {
 		s.readonlyPaths = hc.ReadonlyPaths
 	}
+	if hc.ShmSize < 0 {
+		return s, nil, badRequest("SHM size can not be less than 0")
+	}
+	if err = checkSysctls(hc.Sysctls); err != nil {
+		return s, nil, badRequest("%v", err)
+	}
+	s.readOnly, s.shmSize, s.sysctls = hc.ReadonlyRootfs, hc.ShmSize, hc.Sysctls
 	if cfg.StopTimeout != nil && *cfg.StopTimeout < 0 {
 		// Docker's -1 waits forever; runwhp's stop always ends.
 		return s, nil, badRequest("StopTimeout %d: runwhp waits a whole number of seconds, 0 or more", *cfg.StopTimeout)
@@ -150,9 +157,6 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 		warn("--init: runwhp's own init is always the container's PID 1's parent, reaping what it leaves")
 	}
 
-	if hc.ShmSize != 0 {
-		warn("--shm-size: /dev/shm is a tmpfs as large as the guest's memory allows")
-	}
 	if hc.OomScoreAdj != 0 {
 		warn("--oom-score-adj: the container is the only tenant of its VM")
 	}
@@ -167,9 +171,6 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	}
 	if hc.CgroupnsMode != "" && hc.CgroupnsMode != "private" {
 		warn("--cgroupns %s: the container's cgroup namespace is always its own", hc.CgroupnsMode)
-	}
-	if hc.ReadonlyRootfs {
-		warn("--read-only is not supported yet: the container's root file system is writable")
 	}
 	return s, warnings, nil
 }
@@ -197,7 +198,6 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 	add(hc.CpusetCpus != "" || hc.CpusetMems != "", "--cpuset-cpus and --cpuset-mems")
 	add(hc.CPUQuota != 0 || hc.CPUPeriod != 0, "--cpu-quota and --cpu-period")
 	add(hc.CPURealtimePeriod != 0 || hc.CPURealtimeRuntime != 0, "--cpu-rt-period and --cpu-rt-runtime")
-	add(len(hc.Sysctls) > 0, "--sysctl")
 
 	add(hc.Runtime != "" && hc.Runtime != "runwhp" && hc.Runtime != "runc", "--runtime "+hc.Runtime)
 

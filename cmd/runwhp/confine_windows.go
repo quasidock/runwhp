@@ -5,7 +5,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -29,6 +31,49 @@ func (s *runSpec) confine(capAdd, capDrop, securityOpt []string) error {
 		s.maskedPaths, s.readonlyPaths = guestspec.DefaultMaskedPaths, guestspec.DefaultReadonlyPaths
 	}
 	return nil
+}
+
+// parseShmSize reads --shm-size's bytes, as --memory's are read: 0, the
+// default, for none.
+func parseShmSize(s string) (int64, error) {
+	if s == "" || s == "0" {
+		return 0, nil
+	}
+	n, err := parseSize(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid --shm-size %q", s)
+	}
+	return int64(n), nil
+}
+
+var sysctlName = regexp.MustCompile(`^[A-Za-z0-9_-]+([./][A-Za-z0-9_-]+)+$`)
+
+// checkSysctls checks the names of --sysctl's kernel parameters. Any is
+// taken, where Docker takes only a namespace's, as a container has a kernel
+// of its own: vm.max_map_count, say.
+func checkSysctls(m map[string]string) error {
+	for name := range m {
+		if !sysctlName.MatchString(name) {
+			return fmt.Errorf("invalid --sysctl: %q is no kernel parameter's name", name)
+		}
+	}
+	return nil
+}
+
+// parseSysctls reads --sysctl's NAME=VALUE.
+func parseSysctls(list []string) (map[string]string, error) {
+	var m map[string]string
+	for _, kv := range list {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok {
+			return nil, fmt.Errorf("invalid --sysctl %q: give NAME=VALUE", kv)
+		}
+		if m == nil {
+			m = map[string]string{}
+		}
+		m[strings.TrimSpace(name)] = strings.TrimSpace(value)
+	}
+	return m, checkSysctls(m)
 }
 
 // parseCapAdd checks --cap-add's capabilities, and returns them as Docker

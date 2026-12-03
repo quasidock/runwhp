@@ -72,6 +72,10 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 	if err = s.confine(c.CapAdd, c.CapDrop, c.SecurityOpt); err != nil {
 		return s, err
 	}
+	if err = checkSysctls(c.Sysctls); err != nil {
+		return s, err
+	}
+	s.readOnly, s.shmSize, s.sysctls = c.ReadOnly, c.ShmSize, c.Sysctls
 	if h := c.Health; h != nil {
 		s.health = healthOverrides{test: h.Test, interval: h.Interval, timeout: h.Timeout, startPeriod: h.StartPeriod,
 			startInterval: h.StartInterval, retries: h.Retries, disable: h.Disable}

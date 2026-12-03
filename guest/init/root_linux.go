@@ -216,12 +216,16 @@ func prepareRoot(spec *guestspec.Spec) error {
 	if spec.Privileged {
 		sysFlags &^= syscall.MS_RDONLY
 	}
+	shm := "mode=1777,size=65536k"
+	if spec.ShmSize > 0 {
+		shm = fmt.Sprintf("mode=1777,size=%d", spec.ShmSize)
+	}
 	mounts := []mount{
 		{"proc", "/proc", "proc", nosuid | nodev | noexec, ""},
 		{"sysfs", "/sys", "sysfs", sysFlags, ""},
 		{"tmpfs", "/dev", "tmpfs", nosuid, "mode=755,size=65536k"},
 		{"devpts", "/dev/pts", "devpts", nosuid | noexec, "newinstance,ptmxmode=0666,mode=0620,gid=5"},
-		{"tmpfs", "/dev/shm", "tmpfs", nosuid | nodev | noexec, "mode=1777,size=65536k"},
+		{"tmpfs", "/dev/shm", "tmpfs", nosuid | nodev | noexec, shm},
 	}
 	for _, m := range mounts {
 		if err := os.MkdirAll(in(m.target), 0o755); err != nil {
@@ -271,6 +275,9 @@ func prepareRoot(spec *guestspec.Spec) error {
 	}
 	if spec.Serve == "" {
 		networkSysctls()
+		if err := containerSysctls(spec); err != nil {
+			return err
+		}
 	}
 	if r := spec.Resolv; r != nil {
 		writeEtc("resolv.conf", resolvFile(r, <-embedded))
