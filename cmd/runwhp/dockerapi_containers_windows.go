@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	dcontainer "github.com/moby/moby/api/types/container"
@@ -997,23 +998,13 @@ const (
 
 // lockedWriter serialises writes from several streams.
 type lockedWriter struct {
-	mu chanMutex
+	mu sync.Mutex
 	w  io.Writer
 }
 
-type chanMutex struct{ ch chan struct{} }
-
-func (m *chanMutex) lock() {
-	if m.ch == nil {
-		m.ch = make(chan struct{}, 1)
-	}
-	m.ch <- struct{}{}
-}
-func (m *chanMutex) unlock() { <-m.ch }
-
 func (l *lockedWriter) Write(p []byte) (int, error) {
-	l.mu.lock()
-	defer l.mu.unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	return l.w.Write(p)
 }
 
