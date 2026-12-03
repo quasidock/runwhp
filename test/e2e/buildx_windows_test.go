@@ -3,6 +3,10 @@
 package e2e
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,12 +20,23 @@ import (
 // image from Docker Hub.
 func buildxAPI(t *testing.T) *dockerAPI {
 	t.Helper()
+	return slowBuildxAPI(t, 0)
+}
+
+// slowBuildxAPI is buildxAPI with a registry that holds the builder's image
+// back for delay.
+func slowBuildxAPI(t *testing.T, delay time.Duration) *dockerAPI {
+	t.Helper()
 	plugin := os.Getenv("RUNWHP_E2E_BUILDX")
 	if plugin == "" {
 		runwhp(t)
 		t.Skip("set RUNWHP_E2E_BUILDX to buildx's docker-buildx.exe to run BuildKit's tests")
 	}
-	setEnv(t, "RUNWHP_BUILDKIT_IMAGE", mirrored(t, "moby/buildkit:v0.35.0"))
+	builder := mirrored(t, "moby/buildkit:v0.35.0")
+	if delay > 0 {
+		builder = slowly(t, builder, delay)
+	}
+	setEnv(t, "RUNWHP_BUILDKIT_IMAGE", builder)
 	d := newDockerAPI(t)
 	installPlugin(t, d, plugin, "docker-buildx.exe")
 	d.image(alpine)
@@ -254,11 +269,7 @@ services:
 		err := cmd.Run()
 		return result{stdout.String(), stderr.String(), exitCode(err)}
 	}
-	// The builder first: compose's gRPC gives up on a builder that takes
-	// over 20 s to start, as it can beside other tests.
-	waitFor(t, time.Minute, func() bool {
-		return strings.Contains(d.docker1("buildx", "ls").stdout, "v0.35.0")
-	})
+
 	// base first, then app FROM it: bake builds them at once otherwise.
 	if r := compose("build", "base"); r.code != 0 {
 		t.Fatalf("compose build base: %+v", r)
@@ -273,6 +284,67 @@ services:
 	waitFor(t, time.Minute, func() bool {
 		return strings.Contains(compose("logs", "app").stdout, "base\n") && strings.Contains(compose("logs", "app").stdout, "app\n")
 	})
+}
+
+// TestBuildxSlowBuilder makes the first build with a builder whose image
+// takes longer to pull than gRPC's client waits for a server's handshake,
+// 20 s: docker compose build, and then buildx.
+func TestBuildxSlowBuilder(t *testing.T) {
+	parallel(t)
+	var tests []subtest
+	for _, tool := range []string{"compose", "buildx"} {
+		tests = append(tests, subtest{tool, func(t *testing.T) {
+			plugin := os.Getenv("RUNWHP_E2E_COMPOSE_PLUGIN")
+			if plugin == "" && tool == "compose" {
+				t.Skip("set RUNWHP_E2E_COMPOSE_PLUGIN to Docker Compose's docker-compose.exe")
+			}
+			d := slowBuildxAPI(t, builderDelay)
+			dir := buildDir(t, map[string]string{
+				"compose.yaml": "name: bxslow\nservices:\n  a:\n    build: .\n    image: bxslow:1\n",
+				"Dockerfile":   "FROM alpine:3.20\nRUN echo slow > /slow\nCMD [\"cat\", \"/slow\"]\n",
+			})
+			args := []string{"buildx", "build", "-t", "bxslow:1", dir}
+			if tool == "compose" {
+				installPlugin(t, d, plugin, "docker-compose.exe")
+				args = []string{"compose", "--project-directory", dir, "build"}
+			}
+			start := time.Now()
+			r := d.docker1(args...)
+			took := time.Since(start)
+			if r.code != 0 {
+				t.Fatalf("after %v: %+v", took, r)
+			}
+			if took < builderDelay {
+				t.Errorf("the build took %v, and the builder was to take %v to start", took, builderDelay)
+			}
+			if out := d.dok("run", "--rm", "bxslow:1"); out != "slow\n" {
+				t.Errorf("run: %q", out)
+			}
+		}})
+	}
+	concurrently(t, tests...)
+}
+
+// builderDelay is past the 20 s gRPC's client gives a server.
+const builderDelay = 25 * time.Second
+
+// slowly is ref, in a registry that answers no request for a blob for the
+// first delay.
+func slowly(t *testing.T, ref string, delay time.Duration) string {
+	t.Helper()
+	host, name, _ := strings.Cut(ref, "/")
+	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: host})
+	var once sync.Once
+	var ready time.Time
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { ready = time.Now().Add(delay) })
+		if strings.Contains(r.URL.Path, "/blobs/") {
+			time.Sleep(time.Until(ready))
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return strings.Replace(strings.TrimPrefix(srv.URL, "http://"), "127.0.0.1", "localhost", 1) + "/" + name
 }
 
 // TestBuildxContainerDriver creates a builder of buildx's own, with the

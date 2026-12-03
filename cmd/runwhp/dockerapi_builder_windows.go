@@ -407,6 +407,10 @@ func sessionHeaders(h http.Header) map[string][]string {
 	return out
 }
 
+// emptySettings is HTTP/2's SETTINGS frame, with no settings: a length of
+// 0, the type 4, no flags and stream 0.
+var emptySettings = []byte{0, 0, 0, 4, 0, 0, 0, 0, 0}
+
 func (s *apiServer) carryToBuilder(w http.ResponseWriter, r *http.Request, hello guestspec.BuildKitHello) error {
 	proto := r.Header.Get("Upgrade")
 	if !strings.EqualFold(proto, "h2c") {
@@ -418,11 +422,21 @@ func (s *apiServer) carryToBuilder(w http.ResponseWriter, r *http.Request, hello
 	}
 	// The upgrade is answered at once, the builder started behind it if
 	// it has to be: buildx takes the docker driver only if a probe of
-	// /grpc is answered quickly, and gives up on the first build's gRPC
-	// handshake only after 20 s, retrying.
+	// /grpc is answered quickly.
 	conn, brw, err := upgrade(w, proto)
 	if err != nil {
 		return err
+	}
+	if hello.Kind == guestspec.BuildKitGRPC {
+		// gRPC's client gives up on a server whose first SETTINGS frame
+		// takes over 20 s, as a builder's does whose image is still being
+		// pulled. This one, empty, changes nothing the builder's own does
+		// not set after it, and gRPC's server passes over the client's
+		// acknowledgement of it.
+		if _, err := conn.Write(emptySettings); err != nil {
+			conn.Close()
+			return nil
+		}
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
 	err = s.ensureBuilder(ctx)
