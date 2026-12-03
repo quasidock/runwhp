@@ -6,6 +6,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/volume"
 )
 
 // testSupervisor runs no VM: boots are begun and ended by the test, which
@@ -286,6 +287,30 @@ func TestStartClearsByHand(t *testing.T) {
 	defer again.finish()
 	if again.state.ManuallyStopped {
 		t.Error("starting again keeps the stop by hand")
+	}
+}
+
+// TestFinishRemovedAlready ends a --rm container that a runwhp listing the
+// containers removed as soon as its lock was given up: the anonymous volumes
+// go all the same.
+func TestFinishRemovedAlready(t *testing.T) {
+	s := testSupervisor(t, "no")
+	s.rec.Config.AutoRemove = true
+	s.rec.Config.Volumes = []container.Volume{{Name: "anon", Anonymous: true}}
+	vs := volume.Open(s.root)
+	if _, err := vs.Create("anon", 64<<20); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range s.files {
+		f.Close()
+	}
+	s.lock.Close()
+	if err := s.store.Remove(s.rec); err != nil {
+		t.Fatal(err)
+	}
+	s.finish()
+	if left, err := vs.List(); err != nil || len(left) != 0 {
+		t.Errorf("volumes left: %+v, %v", left, err)
 	}
 }
 
