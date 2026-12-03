@@ -47,6 +47,8 @@ package guestspec
 import (
 	"fmt"
 	"time"
+
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // SpecPath is where the Spec sits in the initramfs, without a leading slash.
@@ -132,6 +134,12 @@ type Spec struct {
 	// NoNewPrivileges sets no_new_privs on the container's process and on
 	// every exec, privileged or not.
 	NoNewPrivileges bool `json:"noNewPrivileges,omitempty"`
+	// Seccomp is the seccomp profile of the container's process and of
+	// every exec; nil is none.
+	Seccomp *Seccomp `json:"seccomp,omitempty"`
+	// Devices are the rules of the container's device cgroup, which init
+	// holds its processes to, as runc does; nil is none, every device.
+	Devices []specs.LinuxDeviceCgroup `json:"devices,omitempty"`
 	// MaskedPaths are hidden from the container, and ReadonlyPaths made
 	// read-only, those that exist.
 	MaskedPaths   []string `json:"maskedPaths,omitempty"`

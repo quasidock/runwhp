@@ -355,6 +355,35 @@ services:
 	}
 }
 
+// TestSeccompProfile checks that a profile named by file is read in the
+// project's directory, as Docker Compose reads it, and sent as its JSON.
+func TestSeccompProfile(t *testing.T) {
+	p, _ := project(t, map[string]string{
+		"compose.yaml": `
+services:
+  a:
+    image: a
+    security_opt: ["seccomp:./p.json", "seccomp=unconfined"]
+  b:
+    image: b
+    security_opt: ["seccomp=missing.json"]
+`,
+		"p.json": "{\n  \"defaultAction\": \"SCMP_ACT_ALLOW\"\n}\n",
+	}, LoadOptions{})
+	var pr Problems
+	c := Translate(p, p.Services["a"], &pr)
+	if err := pr.Err(); err != nil || len(pr.Warnings) != 0 {
+		t.Fatalf("%v, warnings %q", err, pr.Warnings)
+	}
+	if want := []string{`seccomp={"defaultAction":"SCMP_ACT_ALLOW"}`, "seccomp=unconfined"}; !reflect.DeepEqual(c.SecurityOpt, want) {
+		t.Errorf("security_opt %q, want %q", c.SecurityOpt, want)
+	}
+	Translate(p, p.Services["b"], &pr)
+	if err := pr.Err(); err == nil || !strings.Contains(err.Error(), "missing.json") {
+		t.Errorf("a missing profile: %v", err)
+	}
+}
+
 // TestHardened checks that what a hardened service asks for reaches its
 // container, without a warning.
 func TestHardened(t *testing.T) {

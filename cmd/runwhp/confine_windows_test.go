@@ -28,22 +28,28 @@ func TestParseCapAdd(t *testing.T) {
 // TestConfine checks what run's flags make of a container's confinement.
 func TestConfine(t *testing.T) {
 	var s runSpec
-	if err := s.confine(nil, nil, nil); err != nil {
+	if err := s.confine(nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.maskedPaths) != len(guestspec.DefaultMaskedPaths) || len(s.readonlyPaths) != len(guestspec.DefaultReadonlyPaths) {
 		t.Errorf("by default: %q, %q", s.maskedPaths, s.readonlyPaths)
 	}
 	s = runSpec{}
-	if err := s.confine([]string{"chown"}, []string{"all", "sys_boot"}, []string{"systempaths=unconfined", "no-new-privileges"}); err != nil {
+	if err := s.confine([]string{"chown"}, []string{"all", "sys_boot"}, []string{"systempaths=unconfined", "no-new-privileges"}, []string{"b 7:* rw"}); err != nil {
 		t.Fatal(err)
 	}
 	if s.maskedPaths != nil || s.readonlyPaths != nil || !s.security.NoNewPrivileges ||
-		strings.Join(s.capAdd, " ") != "CAP_CHOWN" || strings.Join(s.capDrop, " ") != "ALL CAP_SYS_BOOT" {
+		strings.Join(s.capAdd, " ") != "CAP_CHOWN" || strings.Join(s.capDrop, " ") != "ALL CAP_SYS_BOOT" ||
+		strings.Join(s.deviceCgroupRules, ",") != "b 7:* rw" {
 		t.Errorf("%+v", s)
 	}
-	if err := s.confine(nil, []string{"nope"}, nil); err == nil || !strings.Contains(err.Error(), `invalid --cap-drop: unknown capability: "CAP_NOPE"`) {
+	if err := s.confine(nil, []string{"nope"}, nil, nil); err == nil || !strings.Contains(err.Error(), `invalid --cap-drop: unknown capability: "CAP_NOPE"`) {
 		t.Errorf("--cap-drop nope: %v", err)
+	}
+	for _, r := range []string{"x 1:1 r", "c 1 r", "c 1:1 rx", "c a:1 r", "c 1:1"} {
+		if err := s.confine(nil, nil, nil, []string{r}); err == nil || !strings.Contains(err.Error(), "invalid device cgroup rule") {
+			t.Errorf("--device-cgroup-rule %q: %v", r, err)
+		}
 	}
 }
 

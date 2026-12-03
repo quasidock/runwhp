@@ -87,6 +87,9 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 			return guestspec.Status{}, fail(guestspec.ExitRuntime, "limiting the container: %v", err)
 		}
 	}
+	if err := waitConfinement(); err != nil {
+		return guestspec.Status{}, fail(guestspec.ExitRuntime, "%v", err)
+	}
 	if spec.ReadOnly {
 		// Now that the working directory is there.
 		if err := makeRootReadOnly(spec); err != nil {

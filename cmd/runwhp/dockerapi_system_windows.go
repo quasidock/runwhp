@@ -87,7 +87,7 @@ func (s *apiServer) getInfo(w http.ResponseWriter, _ *http.Request) error {
 		Swarm:              swarm.Info{LocalNodeState: swarm.LocalNodeStateInactive},
 		Isolation:          "",
 		InitBinary:         "runwhp-init",
-		SecurityOptions:    []string{"name=vm"},
+		SecurityOptions:    []string{"name=seccomp,profile=builtin", "name=cgroupns", "name=vm"},
 		Labels:             []string{},
 		CDISpecDirs:        []string{},
 		Warnings: []string{

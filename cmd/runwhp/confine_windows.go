@@ -13,10 +13,11 @@ import (
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
-// confine reads --cap-add, --cap-drop and --security-opt into s. Without
-// them, a container has Docker's default capabilities, and Docker's masked
+// confine reads --cap-add, --cap-drop, --security-opt and
+// --device-cgroup-rule into s. Without them, a container has Docker's
+// default capabilities, seccomp profile and devices, and Docker's masked
 // and read-only paths.
-func (s *runSpec) confine(capAdd, capDrop, securityOpt []string) error {
+func (s *runSpec) confine(capAdd, capDrop, securityOpt, deviceCgroupRules []string) error {
 	var err error
 	if s.capAdd, err = parseCapAdd(capAdd); err != nil {
 		return err
@@ -27,6 +28,12 @@ func (s *runSpec) confine(capAdd, capDrop, securityOpt []string) error {
 	if s.security, err = container.ParseSecurityOpts(securityOpt); err != nil {
 		return err
 	}
+	for _, r := range deviceCgroupRules {
+		if _, err := guestspec.ParseDeviceCgroupRule(r); err != nil {
+			return err
+		}
+	}
+	s.deviceCgroupRules = deviceCgroupRules
 	if !s.security.SystemPathsUnconfined {
 		s.maskedPaths, s.readonlyPaths = guestspec.DefaultMaskedPaths, guestspec.DefaultReadonlyPaths
 	}

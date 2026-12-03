@@ -107,6 +107,8 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	}
 	if spec.Serve != "" {
 		want = want[:1] // no process, so no output
+	} else {
+		startConfinement(&spec) // while the host connects
 	}
 	ports, err := openPorts(want, 5*time.Second)
 	if p := ports[guestspec.PortControl]; p != nil {

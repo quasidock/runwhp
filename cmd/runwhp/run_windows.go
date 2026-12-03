@@ -82,6 +82,7 @@ type runOptions struct {
 	capAdd      listFlag
 	capDrop     listFlag
 	securityOpt listFlag
+	deviceRules listFlag
 	readOnly    bool
 	shmSize     string
 	sysctls     listFlag
@@ -162,6 +163,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.Var(&o.capAdd, "cap-add", "")
 	fs.Var(&o.capDrop, "cap-drop", "")
 	fs.Var(&o.securityOpt, "security-opt", "")
+	fs.Var(&o.deviceRules, "device-cgroup-rule", "")
 	fs.BoolVar(&o.readOnly, "read-only", false, "")
 	fs.StringVar(&o.shmSize, "shm-size", "", "")
 	fs.Var(&o.sysctls, "sysctl", "")
@@ -212,8 +214,11 @@ Flags:
                          SYS_PTRACE or NET_ADMIN say, or ALL (repeatable); not SYS_BOOT
       --cap-drop CAP     take a default capability away, or ALL (repeatable)
       --security-opt O   no-new-privileges keeps setuid programs from giving privileges;
-                         systempaths=unconfined leaves /proc and /sys unmasked and
-                         writable (repeatable)
+                         seccomp=FILE gives a seccomp profile of Docker's format,
+                         seccomp=unconfined none; systempaths=unconfined leaves /proc
+                         and /sys unmasked and writable (repeatable)
+      --device-cgroup-rule RULE  let the container make and open the devices RULE names,
+                         as "c 10:229 rwm" or "b 7:* rw" (repeatable)
       --read-only        make the container's root file system read-only, but for what
                          is mounted in it, --tmpfs and volumes say
       --shm-size SIZE    /dev/shm's size (default 64m)
@@ -442,11 +447,13 @@ type runSpec struct {
 	health      healthOverrides
 	privileged  bool
 	// What confines the container, unless it is privileged: see confine.
-	capAdd        []string
-	capDrop       []string
-	security      container.SecurityOpts
-	maskedPaths   []string
-	readonlyPaths []string
+	capAdd   []string
+	capDrop  []string
+	security container.SecurityOpts
+	// deviceCgroupRules are --device-cgroup-rule's, as given.
+	deviceCgroupRules []string
+	maskedPaths       []string
+	readonlyPaths     []string
 
 	readOnly bool
 	shmSize  int64 // 0: the default
@@ -528,7 +535,11 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 	if s.stopSignal, err = parseStopSignal(o.stopSignal); err != nil {
 		return s, err
 	}
-	if err = s.confine(o.capAdd, o.capDrop, o.securityOpt); err != nil {
+	securityOpt, err := container.ReadSeccompProfiles(o.securityOpt, "")
+	if err != nil {
+		return s, err
+	}
+	if err = s.confine(o.capAdd, o.capDrop, securityOpt, o.deviceRules); err != nil {
 		return s, err
 	}
 	s.readOnly = o.readOnly
@@ -650,6 +661,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	cfg.StopTimeout = s.stopTimeout
 	cfg.Privileged, cfg.Confined, cfg.CapAdd, cfg.CapDrop = s.privileged, true, s.capAdd, s.capDrop
 	cfg.SecurityOpt, cfg.NoNewPrivileges = s.security.Given, s.security.NoNewPrivileges
+	cfg.DeviceCgroupRules = s.deviceCgroupRules
 	if !s.privileged {
 		cfg.MaskedPaths, cfg.ReadonlyPaths = s.maskedPaths, s.readonlyPaths
 	}

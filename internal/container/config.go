@@ -154,6 +154,10 @@ type Config struct {
 	// Docker keeps them: CAP_NET_ADMIN, say, or ALL.
 	CapAdd  []string `json:"capAdd,omitempty"`
 	CapDrop []string `json:"capDrop,omitempty"`
+	// DeviceCgroupRules are --device-cgroup-rule's, "c 1:3 rwm" say: what
+	// the container may open beyond Docker's devices.
+	DeviceCgroupRules []string `json:"deviceCgroupRules,omitempty"`
+
 	// SecurityOpt are --security-opt's options, and NoNewPrivileges what
 	// they say of it.
 	SecurityOpt     []string `json:"securityOpt,omitempty"`

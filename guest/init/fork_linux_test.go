@@ -9,10 +9,11 @@ import (
 	"syscall"
 	"testing"
 
-	"golang.org/x/net/bpf"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/seccomp"
 )
 
 // forkSh runs script with sh through c's forkExec and returns its output
@@ -111,24 +112,20 @@ func TestForkExecConfined(t *testing.T) {
 	}
 }
 
-// denyUname is a seccomp filter that has uname fail with EPERM.
+// denyUname is a seccomp filter that has uname fail with EPERM, and logs
+// what it refuses: a flag the child passes on.
 func denyUname(t *testing.T) *seccompFilter {
 	t.Helper()
-	prog, err := bpf.Assemble([]bpf.Instruction{
-		bpf.LoadAbsolute{Off: 0, Size: 4}, // nr
-		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.SYS_UNAME, SkipFalse: 1},
-		bpf.RetConstant{Val: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)},
-		bpf.RetConstant{Val: unix.SECCOMP_RET_ALLOW},
+	f, err := seccomp.Compile(&specs.LinuxSeccomp{
+		DefaultAction: specs.ActAllow,
+		Architectures: []specs.Arch{specs.ArchX86_64, specs.ArchX86, specs.ArchX32},
+		Flags:         []specs.LinuxSeccompFlag{specs.LinuxSeccompFlagLog},
+		Syscalls:      []specs.LinuxSyscall{{Names: []string{"uname"}, Action: specs.ActErrno}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &seccompFilter{insns: make([]unix.SockFilter, len(prog))}
-	for i, in := range prog {
-		f.insns[i] = unix.SockFilter{Code: in.Op, Jt: in.Jt, Jf: in.Jf, K: in.K}
-	}
-	f.prog = unix.SockFprog{Len: uint16(len(f.insns)), Filter: &f.insns[0]}
-	return f
+	return newSeccompFilter(f)
 }
 
 func TestForkExecSeccomp(t *testing.T) {

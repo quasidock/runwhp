@@ -261,7 +261,11 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 		edit func(*dcontainer.CreateRequest)
 		want string
 	}{
-		{"seccomp profile", func(r *dcontainer.CreateRequest) { r.HostConfig.SecurityOpt = []string{"seccomp=/p.json"} }, "--security-opt seccomp=/p.json"},
+		// The docker CLI sends a profile's JSON, never its file's name.
+		{"seccomp file", func(r *dcontainer.CreateRequest) { r.HostConfig.SecurityOpt = []string{"seccomp=/p.json"} }, "--security-opt seccomp=/p.json"},
+		{"seccomp NOTIFY", func(r *dcontainer.CreateRequest) {
+			r.HostConfig.SecurityOpt = []string{`seccomp={"defaultAction":"SCMP_ACT_NOTIFY"}`}
+		}, "SCMP_ACT_NOTIFY is not supported"},
 		{"cap-add", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NET_ADMIN", "SYS_BOOT"} }, "--cap-add SYS_BOOT"},
 		{"an unknown capability", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NOPE"} }, `unknown capability: "CAP_NOPE"`},
 		{"host network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "host" }, "--network host"},

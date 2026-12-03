@@ -511,6 +511,7 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 	}
 	hc.Memory = int64(cfg.Memory)
 	hc.NanoCPUs = cfg.AllNanoCPUs()
+	hc.DeviceCgroupRules = cfg.DeviceCgroupRules
 	if cfg.PidsLimit > 0 {
 		hc.PidsLimit = &cfg.PidsLimit
 	}

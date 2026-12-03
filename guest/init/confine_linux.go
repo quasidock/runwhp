@@ -34,7 +34,7 @@ type confinement struct {
 }
 
 func confinementOf(spec *guestspec.Spec) confinement {
-	return confinement{caps: spec.Caps, noNewPrivileges: spec.NoNewPrivileges, rlimits: spec.Rlimits}
+	return confinement{caps: spec.Caps, noNewPrivileges: spec.NoNewPrivileges, rlimits: spec.Rlimits, filter: containerSeccomp}
 }
 
 // forkExec starts a process, as syscall.ForkExec does.

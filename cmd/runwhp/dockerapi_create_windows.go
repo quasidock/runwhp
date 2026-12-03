@@ -61,7 +61,7 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.stopSignal, err = parseStopSignal(cfg.StopSignal); err != nil {
 		return s, nil, badRequest("%v", err)
 	}
-	if err = s.confine(hc.CapAdd, hc.CapDrop, hc.SecurityOpt); err != nil {
+	if err = s.confine(hc.CapAdd, hc.CapDrop, hc.SecurityOpt, hc.DeviceCgroupRules); err != nil {
 		return s, nil, badRequest("%v", err)
 	}
 	// Null means Docker's defaults. The docker CLI sends two empty lists
@@ -186,7 +186,7 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 
 	add(len(hc.Devices) > 0, "--device")
 	add(len(hc.DeviceRequests) > 0, "--gpus")
-	add(len(hc.DeviceCgroupRules) > 0, "--device-cgroup-rule")
+
 	add(hc.PidMode != "" && hc.PidMode != "private", "--pid "+string(hc.PidMode))
 	add(hc.IpcMode != "" && hc.IpcMode != "private" && hc.IpcMode != "shareable", "--ipc "+string(hc.IpcMode))
 	add(hc.UTSMode != "", "--uts "+string(hc.UTSMode))

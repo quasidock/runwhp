@@ -68,6 +68,17 @@ func NamedCaps(names []string) Caps {
 	return c
 }
 
+// Names are the capabilities' names, with CAP_, in the kernel's order.
+func (c Caps) Names() []string {
+	var out []string
+	for i, n := range capNames {
+		if c>>i&1 != 0 {
+			out = append(out, "CAP_"+n)
+		}
+	}
+	return out
+}
+
 // ContainerCaps are the capabilities of a container that asked for add and
 // drop, as ParseCaps returns them, combined as Docker does: what is added
 // wins over what is dropped, unless ALL is added.

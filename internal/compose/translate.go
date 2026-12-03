@@ -63,18 +63,20 @@ type Container struct {
 	CapAdd      []string // as --cap-add takes them
 	CapDrop     []string // as --cap-drop takes them
 	SecurityOpt []string // as --security-opt takes them
-	ReadOnly    bool
-	ShmSize     int64 // bytes; 0 is the default
-	Sysctls     map[string]string
-	Ulimits     []string // as --ulimit takes them
-	GroupAdd    []string // as --group-add takes them
-	StorageSize string
-	Labels      map[string]string // the service's own
-	LogDriver   string            // local or none
-	LogOpts     []string          // KEY=VALUE, as --log-opt takes them
-	PullPolicy  string            // missing, always, never or build
-	Replicas    int
-	Attach      bool // up follows its output
+	// DeviceCgroupRules are as --device-cgroup-rule takes them.
+	DeviceCgroupRules []string
+	ReadOnly          bool
+	ShmSize           int64 // bytes; 0 is the default
+	Sysctls           map[string]string
+	Ulimits           []string // as --ulimit takes them
+	GroupAdd          []string // as --group-add takes them
+	StorageSize       string
+	Labels            map[string]string // the service's own
+	LogDriver         string            // local or none
+	LogOpts           []string          // KEY=VALUE, as --log-opt takes them
+	PullPolicy        string            // missing, always, never or build
+	Replicas          int
+	Attach            bool // up follows its output
 }
 
 // Attachment is a network a container joins: its name in the store, and
@@ -170,9 +172,10 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	default:
 		refuse("network_mode "+m, "every container has a VM, and a network, of its own")
 	}
-	if len(s.Devices) > 0 || len(s.DeviceCgroupRules) > 0 {
+	if len(s.Devices) > 0 {
 		refuse("devices", "a container's VM has no devices of the host's")
 	}
+	c.DeviceCgroupRules = s.DeviceCgroupRules
 	if len(s.Gpus) > 0 {
 		refuse("gpus", "a container's VM has no GPU")
 	}
@@ -233,6 +236,12 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	c.CapDrop = s.CapDrop
 	c.ReadOnly, c.ShmSize, c.Sysctls = s.ReadOnly, int64(s.ShmSize), s.Sysctls
 	for _, o := range s.SecurityOpt {
+		read, err := container.ReadSeccompProfiles([]string{o}, p.WorkingDir)
+		if err != nil {
+			pr.refuse("service %q: security_opt: %v", s.Name, err)
+			continue
+		}
+		o = read[0]
 		if _, err := container.ParseSecurityOpts([]string{o}); err != nil {
 			ignore("security_opt " + o)
 			continue

@@ -66,7 +66,7 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 	}
 	s.stopTimeout = c.StopTimeout
 	s.privileged, s.groupAdd = c.Privileged, c.GroupAdd
-	if err = s.confine(c.CapAdd, c.CapDrop, c.SecurityOpt); err != nil {
+	if err = s.confine(c.CapAdd, c.CapDrop, c.SecurityOpt, c.DeviceCgroupRules); err != nil {
 		return s, err
 	}
 	if err = checkSysctls(c.Sysctls); err != nil {
