@@ -204,6 +204,9 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		MaskedPaths: cfg.MaskedPaths, ReadonlyPaths: cfg.ReadonlyPaths,
 		ReadOnly: cfg.ReadOnly, ShmSize: cfg.ShmSize, Sysctls: cfg.Sysctls, Rlimits: container.Rlimits(cfg.Ulimits),
 	}
+	if l := cfg.Limits(cfg.CPUs); opts.serve == "" && l != (guestspec.Limits{}) {
+		spec.Limits = &l
+	}
 	if opts.serve == "" {
 		spec.Reclaim = reclaimPolicy(logf)
 		spec.ClockSync = clockPeriod(logf) > 0

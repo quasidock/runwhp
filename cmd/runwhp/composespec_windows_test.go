@@ -19,7 +19,7 @@ func TestSpecOf(t *testing.T) {
 	c := compose.Container{
 		Image: "alpine:3.20", Command: []string{"sh"}, Entrypoint: []string{"/bin/sh", "-c"}, EntrypointSet: true,
 		Env: []string{"A=1"}, WorkingDir: "/w", User: "1000", Hostname: "h", TTY: true, StdinOpen: true,
-		Memory: 512 << 20, CPUs: 2,
+		Memory: 512 << 20, NanoCPUs: 2e9,
 		Networks:   []compose.Attachment{{Name: "p_back", Aliases: []string{"db"}, IPv4: "172.30.0.9"}},
 		Ports:      []compose.Port{{HostPort: 8080, Target: 80}, {HostIP: "0.0.0.0", HostPort: 8443, Target: 443, Protocol: "tcp"}, {HostPort: 5353, Target: 53, Protocol: "udp"}},
 		ExtraHosts: []string{"h:host-gateway"},
@@ -39,7 +39,7 @@ func TestSpecOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.image != "alpine:3.20" || !s.entrypointSet || !reflect.DeepEqual(s.entrypoint, []string{"/bin/sh", "-c"}) || !s.tty || !s.interactive ||
-		s.memory != 512<<20 || s.cpus != 2 || s.restart.String() != "on-failure:3" || s.stopSignal != "SIGUSR1" || s.stopTimeout == nil ||
+		s.memory != 512<<20 || s.nanoCPUs != 2e9 || s.restart.String() != "on-failure:3" || s.stopSignal != "SIGUSR1" || s.stopTimeout == nil ||
 		s.storageSize != 8<<30 || s.logs.maxSize != 10<<20 || s.labels["tier"] != "front" || s.labels["com.docker.compose.project"] != "p" {
 		t.Errorf("spec %+v", s)
 	}
@@ -65,7 +65,7 @@ func TestSpecOf(t *testing.T) {
 
 	// The default network, none, and run's defaults.
 	s, err = specOf(compose.Container{Image: "a", DefaultNetwork: true, Restart: "no"}, nil)
-	if err != nil || len(s.network.attach) != 0 || s.memory == 0 || s.cpus == 0 || s.storageSize == 0 {
+	if err != nil || len(s.network.attach) != 0 || s.memory == 0 || s.nanoCPUs != 0 || s.storageSize == 0 {
 		t.Errorf("defaults: %+v, %v", s, err)
 	}
 	if s, _ := specOf(compose.Container{Image: "a", NoNetwork: true, Restart: "no"}, nil); len(s.network.attach) != 1 || s.network.attach[0].name != "none" {

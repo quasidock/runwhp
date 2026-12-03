@@ -4,7 +4,6 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"path"
 	"runtime"
 	"sort"
@@ -110,19 +109,15 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.memory, err = parseMemory(memory); err != nil {
 		return s, nil, badRequest("%v", err)
 	}
-	cpus := ""
-	switch {
-	case hc.NanoCPUs > 0:
-		n := int(math.Ceil(float64(hc.NanoCPUs) / 1e9))
-		if float64(n)*1e9 != float64(hc.NanoCPUs) {
-			warn("--cpus %g rounded up to %d: runwhp gives a container whole vCPUs", float64(hc.NanoCPUs)/1e9, n)
-		}
-		cpus = strconv.Itoa(n)
-	case hc.CPUCount > 0:
-		cpus = strconv.FormatInt(hc.CPUCount, 10)
+	nano := hc.NanoCPUs
+	if nano == 0 && hc.CPUCount > 0 {
+		nano = min(hc.CPUCount, 1e6) * 1e9
 	}
-	if s.cpus, err = parseCPUs(cpus, runtime.NumCPU()); err != nil {
+	if s.nanoCPUs, err = cpuTime(nano, hc.CPUQuota, hc.CPUPeriod, runtime.NumCPU()); err != nil {
 		return s, nil, badRequest("%v", err)
+	}
+	if hc.PidsLimit != nil {
+		s.pidsLimit = max(*hc.PidsLimit, 0)
 	}
 
 	if s.network, err = networkFromCreate(cfg, hc, req.NetworkingConfig); err != nil {
@@ -200,13 +195,11 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 	add(len(hc.VolumesFrom) > 0, "--volumes-from")
 	add(hc.VolumeDriver != "" && hc.VolumeDriver != "local", "--volume-driver "+hc.VolumeDriver)
 	add(hc.CpusetCpus != "" || hc.CpusetMems != "", "--cpuset-cpus and --cpuset-mems")
-	add(hc.CPUQuota != 0 || hc.CPUPeriod != 0, "--cpu-quota and --cpu-period")
 	add(hc.CPURealtimePeriod != 0 || hc.CPURealtimeRuntime != 0, "--cpu-rt-period and --cpu-rt-runtime")
 
 	add(hc.Runtime != "" && hc.Runtime != "runwhp" && hc.Runtime != "runc", "--runtime "+hc.Runtime)
 
 	add(hc.CgroupParent != "", "--cgroup-parent")
-	add(hc.PidsLimit != nil && *hc.PidsLimit > 0, "--pids-limit")
 	add(hc.Isolation != "" && hc.Isolation != "default", "--isolation "+string(hc.Isolation))
 	add(cfg.Domainname != "", "--domainname")
 	if len(refused) == 0 {

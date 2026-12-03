@@ -58,9 +58,9 @@ cat /sys/devices/system/cpu/cpu0/topology/package_cpus_list /sys/devices/system/
 func TestCPUFlag(t *testing.T) {
 	parallel(t)
 	for in, msg := range map[string]string{
-		"0":   "between 1 and",
-		"1.5": "whole number",
-		"65":  "between 1 and",
+		"0.001": "between 0.01 and",
+		"x":     "invalid --cpus",
+		"65":    "between 0.01 and",
 	} {
 		r := run(t, "--cpus", in, alpine, "true")
 		if r.code != 125 || !strings.Contains(r.stderr, msg) {
@@ -244,5 +244,50 @@ func TestMmioFastPath(t *testing.T) {
 	}
 	if fast < 1000 || emulated*20 > fast+emulated {
 		t.Errorf("%d device accesses served by the VMM, %d by the emulator; want under 5%% emulated", fast, emulated)
+	}
+}
+
+// cpuUse is a shell script that prints how much CPU time a busy loop gets in
+// 2 s, in hundredths of a CPU.
+const cpuUse = `use() { awk '/^usage_usec/ {print $2}' /sys/fs/cgroup/cpu.stat; }
+a=$(use); timeout 2 sh -c 'while :; do :; done'; b=$(use); echo $(((b - a) / 20000))`
+
+// cpuShare runs cpuUse in a container, and checks that it gets between least
+// and most hundredths of a CPU.
+func cpuShare(t *testing.T, name string, least, most int) {
+	t.Helper()
+	r := execIn(t, name, "sh", "-c", cpuUse)
+	if n, err := strconv.Atoi(strings.TrimSpace(r.stdout)); err != nil || n < least || n > most {
+		t.Errorf("a busy loop got %q hundredths of a CPU, want %d to %d (stderr %q)", r.stdout, least, most, r.stderr)
+	}
+}
+
+// TestCPUQuota checks fractional --cpus: the vCPUs, the quota and that it
+// holds; and that --cpu-quota sets the same.
+func TestCPUQuota(t *testing.T) {
+	parallel(t)
+	const show = "nproc; cat /sys/fs/cgroup/cpu.max"
+	expect(t, run(t, "--cpus", "0.5", alpine, "sh", "-c", show), "1\n50000 100000\n", 0)
+	expect(t, run(t, "--cpu-quota", "75000", "--cpu-period", "50000", alpine, "sh", "-c", show), "2\n150000 100000\n", 0)
+	// A whole number needs no quota, nor the controller.
+	expect(t, run(t, "--cpus", "1", alpine, "sh", "-c", "nproc; ls /sys/fs/cgroup | grep -c '^cpu.max$'"), "1\n0\n", 1)
+	cpuShare(t, running(t, "--cpus", "0.5"), 20, 60)
+}
+
+// TestPidsLimit checks that a container has no more processes than
+// --pids-limit says, its execs included, and any number by default.
+func TestPidsLimit(t *testing.T) {
+	parallel(t)
+	const script = "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 100 & done 2>/dev/null; ls -d /proc/[0-9]* | wc -l"
+	name := running(t, "--pids-limit", "8")
+	expect(t, execIn(t, name, "cat", "/sys/fs/cgroup/pids.max"), "8\n", 0)
+	// The shell gives up when it cannot fork.
+	if r := execIn(t, name, "sh", "-c", script); r.code != 2 || r.stdout != "" {
+		t.Errorf("12 processes: %+v", r)
+	}
+	for _, n := range []string{"0", "-1"} {
+		if r := run(t, "--pids-limit", n, alpine, "sh", "-c", script); r.code != 0 {
+			t.Errorf("--pids-limit %s: %+v", n, r)
+		}
 	}
 }

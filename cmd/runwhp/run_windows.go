@@ -3,12 +3,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -45,6 +47,9 @@ type runOptions struct {
 	user        string
 	memory      string
 	cpus        string
+	cpuQuota    int64
+	cpuPeriod   int64
+	pidsLimit   int64
 	hostname    string
 	pull        string
 	kernel      string
@@ -115,6 +120,9 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.StringVar(&o.memory, "m", "", "")
 	fs.StringVar(&o.memory, "memory", "", "")
 	fs.StringVar(&o.cpus, "cpus", "", "")
+	fs.Int64Var(&o.cpuQuota, "cpu-quota", 0, "")
+	fs.Int64Var(&o.cpuPeriod, "cpu-period", 0, "")
+	fs.Int64Var(&o.pidsLimit, "pids-limit", 0, "")
 	fs.StringVar(&o.hostname, "hostname", "", "")
 	fs.StringVar(&o.pull, "pull", "missing", "")
 	fs.StringVar(&o.kernel, "kernel", "", "")
@@ -181,7 +189,11 @@ Flags:
       --group-add GROUP  another group for the container's process and every exec, by name
                          or gid (repeatable)
   -m, --memory SIZE      guest memory, such as 512m or 16g (default: half this machine's)
-      --cpus N           virtual processors (default: this machine's, up to 4)
+      --cpus N           CPUs' worth of processor time, 1.5 say, on so many virtual
+                         processors, rounded up (default: this machine's, up to 4);
+                         --cpu-quota and --cpu-period give it in microseconds
+      --pids-limit N     how many processes and threads the container may have at once
+                         (default, 0 and -1: no limit)
   -d, --detach           run the container in the background and print its ID; its output
                          goes to files stdout and stderr are redirected to, else to its log
       --name NAME        name the container, as well as its ID
@@ -410,10 +422,12 @@ type runSpec struct {
 	interactive bool
 	tty         bool
 
-	memory  uint64
-	cpus    int
-	network networkRequest
-	mounts  []mountSpec
+	memory uint64
+	// nanoCPUs is --cpus in billionths of a CPU; 0 is the default.
+	nanoCPUs  int64
+	pidsLimit int64 // 0: none
+	network   networkRequest
+	mounts    []mountSpec
 	// apiPipe is the Engine API's pipe, which Docker's socket in mounts
 	// reaches: the server's own, for the API's containers; empty, the
 	// store's, for run's and compose's.
@@ -481,9 +495,14 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 	if s.memory, err = parseMemory(o.memory); err != nil {
 		return s, err
 	}
-	if s.cpus, err = parseCPUs(o.cpus, runtime.NumCPU()); err != nil {
+	nano, err := parseNanoCPUs(o.cpus)
+	if err != nil {
 		return s, err
 	}
+	if s.nanoCPUs, err = cpuTime(nano, o.cpuQuota, o.cpuPeriod, runtime.NumCPU()); err != nil {
+		return s, err
+	}
+	s.pidsLimit = max(o.pidsLimit, 0)
 	if s.network, err = parseNetworkRequest(networkFlags{modes: o.networks, aliases: o.aliases, ip: o.ip, publish: o.publish, addHosts: o.addHosts, expose: o.expose, publishAll: o.publishAll,
 		dns: o.dns, dnsSearch: o.dnsSearch, dnsOptions: o.dnsOptions}); err != nil {
 		return s, err
@@ -562,7 +581,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		Hosts: network.hosts, Network: network.enabled, NetworkMode: network.mode, Networks: network.networks, Publish: network.publish, HostGateway: network.hostGateway,
 		DNS: network.dns.servers, DNSSearch: network.dns.search, DNSOptions: network.dns.options,
 		Shares: plan.shares,
-		Memory: s.memory, CPUs: s.cpus, StorageSize: s.storageSize, Debug: s.debug,
+		Memory: s.memory, StorageSize: s.storageSize, Debug: s.debug,
 		LogDriver: s.logs.driver, LogMaxSize: s.logs.maxSize, LogMaxFiles: s.logs.maxFiles,
 		Restart: s.restart, AutoRemove: s.rm,
 	}
@@ -635,6 +654,8 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		cfg.MaskedPaths, cfg.ReadonlyPaths = s.maskedPaths, s.readonlyPaths
 	}
 	cfg.ReadOnly, cfg.ShmSize, cfg.Sysctls, cfg.Ulimits = s.readOnly, s.shmSize, s.sysctls, s.ulimits
+	cfg.SetNanoCPUs(cmp.Or(s.nanoCPUs, int64(defaultCPUs(runtime.NumCPU()))*1e9))
+	cfg.PidsLimit = s.pidsLimit
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
 	cfg.Entrypoint, cfg.Cmd = process.Entrypoint, process.Cmd
 	cfg.GroupAdd = s.groupAdd
@@ -748,21 +769,68 @@ func parseMemory(s string) (uint64, error) {
 	return size, nil
 }
 
-// parseCPUs reads --cpus: a whole number of vCPUs, from 1 to the host's
-// logical processors. Docker's --cpus is a CPU-time quota and takes
-// fractions; runwhp's counts processors, so a fraction is refused rather
-// than quietly meaning something else. Empty means the host's count, up to
-// defaultCPUs.
+// defaultCPUs is how many vCPUs a container has on a host with so many
+// logical processors, unless it is told.
+func defaultCPUs(host int) int {
+	return min(host, vm.MaxCPUs, vmm.DefaultCPUs)
+}
+
+// parseNanoCPUs reads --cpus, a number of CPUs, in billionths of one. None,
+// and 0, are 0.
+func parseNanoCPUs(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(n) || math.Abs(n) > 1e6 {
+		return 0, fmt.Errorf("invalid --cpus %q", s)
+	}
+	return int64(math.Round(n * 1e9)), nil
+}
+
+// cpuTime checks the CPU time a container is to have against a host with so
+// many logical processors, given as --cpus gives it, or as --cpu-quota and
+// --cpu-period do, and returns it in billionths of a CPU: 0 if it is not
+// limited.
+func cpuTime(nano, quota, period int64, host int) (int64, error) {
+	// Docker's words.
+	if nano > 0 && quota > 0 {
+		return 0, errors.New("conflicting options: Nano CPUs and CPU Quota cannot both be set")
+	}
+	if nano > 0 && period > 0 {
+		return 0, errors.New("conflicting options: Nano CPUs and CPU Period cannot both be set")
+	}
+	if nano == 0 {
+		var err error
+		if nano, err = container.QuotaNanoCPUs(quota, period); err != nil || nano == 0 {
+			return 0, err
+		}
+		// A quota is a limit, and may be above what there is.
+		nano = min(max(nano, 1e7), int64(min(host, vm.MaxCPUs))*1e9)
+	}
+	most := min(host, vm.MaxCPUs)
+	switch {
+	case nano >= 1e7 && nano <= int64(most)*1e9:
+		return nano, nil
+	case most < host:
+		return 0, fmt.Errorf("--cpus must be between 0.01 and %d", most)
+	}
+	return 0, fmt.Errorf("--cpus must be between 0.01 and %d, the logical processors on this machine", most)
+}
+
+// parseCPUs reads build's --cpus: a whole number of vCPUs for each RUN
+// step, from 1 to the host's logical processors. Empty means defaultCPUs.
 func parseCPUs(s string, host int) (int, error) {
 	most := min(host, vm.MaxCPUs)
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return min(most, vmm.DefaultCPUs), nil
+		return defaultCPUs(host), nil
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
 		if _, ferr := strconv.ParseFloat(s, 64); ferr == nil {
-			return 0, fmt.Errorf("--cpus counts vCPUs in runwhp; give a whole number, not %s", s)
+			return 0, fmt.Errorf("--cpus counts a RUN step's vCPUs; give a whole number, not %s", s)
 		}
 		return 0, fmt.Errorf("invalid --cpus %q", s)
 	}

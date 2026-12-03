@@ -145,6 +145,9 @@ type Spec struct {
 	// Sysctls are kernel parameters to set, by name, before the process
 	// starts. Init fails if it cannot.
 	Sysctls map[string]string `json:"sysctls,omitempty"`
+	// Limits are what the container's processes may use together, if
+	// anything is limited.
+	Limits *Limits `json:"limits,omitempty"`
 	// Rlimits are --ulimit's limits on the container's process and on every
 	// exec, over init's own.
 	Rlimits []Rlimit `json:"rlimits,omitempty"`
@@ -229,6 +232,15 @@ type Spec struct {
 // ServeLayers is Spec.Serve for a guest that serves image layers' files,
 // for runwhp save.
 const ServeLayers = "layers"
+
+// Limits are limits on the container's cgroup.
+type Limits struct {
+	// NanoCPUs is the CPU time the container may use, in billionths of a
+	// CPU, and PidsLimit how many processes and threads it may have. 0 is
+	// no limit.
+	NanoCPUs  int64 `json:"nanoCPUs,omitempty"`
+	PidsLimit int64 `json:"pidsLimit,omitempty"`
+}
 
 // Rlimit is one of Linux's resource limits, by its number, RLIMIT_NOFILE's
 // say. The largest uint64 is no limit.

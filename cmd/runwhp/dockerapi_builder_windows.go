@@ -262,7 +262,7 @@ func (s *apiServer) createBuilder(ctx context.Context) (*container.Container, er
 		},
 		privileged:       true,
 		exclusiveVolumes: true,
-		cpus:             min(runtime.NumCPU(), 64),
+		nanoCPUs:         int64(min(runtime.NumCPU(), 64)) * 1e9,
 		mounts:           mounts,
 		apiPipe:          s.pipe,
 		network:          networkRequest{hosts: []string{gwLine}, hostGateway: true},

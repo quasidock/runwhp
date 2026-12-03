@@ -509,7 +509,10 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 		hc.LogConfig.Type = container.LogDriverLocal
 	}
 	hc.Memory = int64(cfg.Memory)
-	hc.NanoCPUs = int64(cfg.CPUs) * 1e9
+	hc.NanoCPUs = cfg.AllNanoCPUs()
+	if cfg.PidsLimit > 0 {
+		hc.PidsLimit = &cfg.PidsLimit
+	}
 	for _, sh := range cfg.Shares {
 		b := sh.Path + ":" + sh.Target
 		if sh.ReadOnly {

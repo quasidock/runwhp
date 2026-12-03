@@ -34,13 +34,10 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 	if s.memory, err = parseMemory(memory); err != nil {
 		return s, err
 	}
-	cpus := ""
-	if c.CPUs > 0 {
-		cpus = strconv.Itoa(c.CPUs)
-	}
-	if s.cpus, err = parseCPUs(cpus, numCPU()); err != nil {
+	if s.nanoCPUs, err = cpuTime(c.NanoCPUs, c.CPUQuota, c.CPUPeriod, numCPU()); err != nil {
 		return s, err
 	}
+	s.pidsLimit = max(c.PidsLimit, 0)
 	if s.network, err = networkOf(c); err != nil {
 		return s, err
 	}

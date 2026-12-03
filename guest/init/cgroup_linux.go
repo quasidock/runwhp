@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -26,7 +27,10 @@ type containerCgroup struct {
 	dir    *os.File // the cgroup's directory, for CLONE_INTO_CGROUP
 	freeze *os.File // cgroup.freeze
 	events *os.File // cgroup.events
-	mu     sync.Mutex
+	// control is the root cgroup's cgroup.subtree_control, which gives the
+	// container's its controllers.
+	control *os.File
+	mu      sync.Mutex
 }
 
 // cgroup is the container's cgroup, or nil if init could not make it; the
@@ -44,6 +48,9 @@ func makeContainerCgroup() {
 	if err != nil {
 		logf("making the container's cgroup: %v", err)
 		return
+	}
+	if g.control, err = os.OpenFile(cgroupDir+"/cgroup.subtree_control", os.O_WRONLY, 0); err != nil {
+		logf("opening cgroup.subtree_control: %v", err)
 	}
 	cgroup = g
 }
@@ -218,6 +225,84 @@ func unifiedPath(data []byte) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// cpuPeriod is the period of a container's CPU quota, in microseconds, as
+// Docker's is.
+const cpuPeriod = 100000
+
+// setLimits limits the container's processes as l says, all that it does
+// not limit being without one. It changes nothing if the kernel lacks a
+// controller it needs.
+func (g *containerCgroup) setLimits(l guestspec.Limits) error {
+	if g == nil {
+		return errors.New("the container has no cgroup of its own, so its processes cannot be limited")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cpu, pids := "max", "max"
+	if l.NanoCPUs > 0 {
+		cpu = strconv.FormatInt(max(l.NanoCPUs/(1e9/cpuPeriod), 1000), 10)
+	}
+	if l.PidsLimit > 0 {
+		pids = strconv.FormatInt(l.PidsLimit, 10)
+	}
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
+	settings := []struct {
+		controller, file, value string
+		limited                 bool
+	}{
+		{"cpu", "cpu.max", fmt.Sprintf("%s %d", cpu, cpuPeriod), l.NanoCPUs > 0},
+		{"pids", "pids.max", pids, l.PidsLimit > 0},
+	}
+	var values []string
+	for _, s := range settings {
+		f, err := g.open(s.controller, s.file, s.limited)
+		if err != nil {
+			return err
+		}
+		if f != nil {
+			files, values = append(files, f), append(values, s.value)
+		}
+	}
+	for i, f := range files {
+		if _, err := f.WriteString(values[i]); err != nil {
+			return fmt.Errorf("writing %s to %s: %w", values[i], f.Name(), err)
+		}
+	}
+	return nil
+}
+
+// open opens the container's cgroup's file for writing, and enables the
+// controller the file is of first, if it must. Without enable, the file is
+// nil if the controller is not there: there is no limit to take away.
+func (g *containerCgroup) open(controller, file string, enable bool) (*os.File, error) {
+	open := func() (*os.File, error) {
+		fd, err := unix.Openat(int(g.dir.Fd()), file, unix.O_WRONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, err
+		}
+		return os.NewFile(uintptr(fd), file), nil
+	}
+	f, err := open()
+	if !errors.Is(err, os.ErrNotExist) || !enable {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return f, err
+	}
+	if g.control == nil {
+		return nil, fmt.Errorf("the guest's cgroups cannot have the %s controller", controller)
+	}
+	if _, err := g.control.Write([]byte("+" + controller)); err != nil {
+		return nil, fmt.Errorf("enabling the %s controller, which the guest's kernel may lack: %w", controller, err)
+	}
+	return open()
 }
 
 // freezeTimeout bounds how long init waits for the kernel to freeze or

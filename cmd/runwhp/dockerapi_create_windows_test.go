@@ -99,8 +99,8 @@ func TestSpecFromCreate(t *testing.T) {
 	if !s.entrypointSet || s.entrypoint != nil {
 		t.Errorf("entrypoint %q set %v: want it reset", s.entrypoint, s.entrypointSet)
 	}
-	if s.cpus != 2 || s.memory != 512<<20 || s.restart.String() != "on-failure:3" {
-		t.Errorf("cpus %d, memory %d, restart %v", s.cpus, s.memory, s.restart)
+	if s.nanoCPUs != 15e8 || s.memory != 512<<20 || s.restart.String() != "on-failure:3" {
+		t.Errorf("cpus %d, memory %d, restart %v", s.nanoCPUs, s.memory, s.restart)
 	}
 	if s.stopSignal != "SIGINT" || s.stopTimeout == nil || *s.stopTimeout != 3 {
 		t.Errorf("stop %q %v", s.stopSignal, s.stopTimeout)
@@ -142,7 +142,7 @@ func TestSpecFromCreate(t *testing.T) {
 	if s.logs.driver != "json-file" || s.logs.maxSize != 1<<20 {
 		t.Errorf("logs %+v", s.logs)
 	}
-	for _, w := range []string{"rounded up to 2", "--init"} {
+	for _, w := range []string{"--init"} {
 		if !strings.Contains(joined, w) {
 			t.Errorf("no warning of %s in %q", w, warnings)
 		}

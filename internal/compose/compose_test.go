@@ -151,7 +151,7 @@ func TestTranslate(t *testing.T) {
 		Entrypoint: []string{"/bin/sh", "-c"}, EntrypointSet: true, Command: []string{"sh", "-c", "echo ${GREETING}"},
 		Env:        []string{"FROM_FILE=1", "GREETING=hello"},
 		WorkingDir: "/app", User: "1000:1000", Hostname: "web-host", TTY: true, StdinOpen: true,
-		Memory: 512 << 20, CPUs: 2,
+		Memory: 512 << 20, NanoCPUs: 15e8,
 		Networks: []Attachment{{Name: "myapp_x_back", Aliases: []string{"web", "frontend"}, IPv4: "172.30.0.9"},
 			{Name: "myapp_x_front", Aliases: []string{"web", "www", "frontend"}}},
 		Ports:      []Port{{HostPort: 8080, Target: 80, Protocol: "tcp"}, {HostIP: "127.0.0.2", HostPort: 8443, Target: 443, Protocol: "tcp"}, {Target: 9000, Protocol: "tcp"}, {HostPort: 5353, Target: 53, Protocol: "udp"}},
@@ -180,13 +180,12 @@ func TestTranslate(t *testing.T) {
 	if !reflect.DeepEqual(web, want) {
 		t.Errorf("web:\n got %+v\nwant %+v", web, want)
 	}
-	if !slices.ContainsFunc(pr.Warnings, func(w string) bool { return strings.Contains(w, "cpus 1.5 is 2 here") }) ||
-		!slices.ContainsFunc(pr.Warnings, func(w string) bool { return strings.Contains(w, "log option compress is ignored") }) {
+	if !slices.ContainsFunc(pr.Warnings, func(w string) bool { return strings.Contains(w, "log option compress is ignored") }) {
 		t.Errorf("warnings: %q", pr.Warnings)
 	}
 
 	db := Translate(p, p.Services["db"], &pr)
-	if db.Memory != 1<<30 || db.CPUs != 2 || db.Restart != "on-failure:3" || db.Image != "postgres:17" ||
+	if db.Memory != 1<<30 || db.NanoCPUs != 2e9 || db.Restart != "on-failure:3" || db.Image != "postgres:17" ||
 		len(db.Networks) != 1 || !reflect.DeepEqual(db.Networks[0].Aliases, []string{"db"}) {
 		t.Errorf("db: %+v", db)
 	}
@@ -369,6 +368,9 @@ services:
     read_only: true
     shm_size: 128m
     sysctls: {net.core.somaxconn: 1024}
+    pids_limit: 50
+    cpu_quota: 50000
+    cpu_period: 100000
     ulimits: {nproc: 65535, nofile: {soft: 20000, hard: 40000}, core: 0}
 `}, LoadOptions{})
 	var pr Problems
@@ -385,6 +387,18 @@ services:
 	}
 	if want := []string{"core=0:0", "nofile=20000:40000", "nproc=65535:65535"}; !reflect.DeepEqual(c.Ulimits, want) {
 		t.Errorf("ulimits %q, want %q", c.Ulimits, want)
+	}
+	if c.PidsLimit != 50 || c.CPUQuota != 50000 || c.CPUPeriod != 100000 {
+		t.Errorf("pids_limit %d, cpu_quota %d, cpu_period %d", c.PidsLimit, c.CPUQuota, c.CPUPeriod)
+	}
+	// A float32 is not what it was written as.
+	p, _ = project(t, map[string]string{"compose.yaml": `
+services:
+  a: {image: a, cpus: 0.1}
+  b: {image: b, deploy: {resources: {limits: {cpus: "0.7", pids: 9}}}}
+`}, LoadOptions{})
+	if a, b := Translate(p, p.Services["a"], &pr), Translate(p, p.Services["b"], &pr); a.NanoCPUs != 1e8 || b.NanoCPUs != 7e8 || b.PidsLimit != 9 {
+		t.Errorf("cpus 0.1 is %d, deploy's 0.7 %d, its pids %d", a.NanoCPUs, b.NanoCPUs, b.PidsLimit)
 	}
 }
 

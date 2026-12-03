@@ -167,6 +167,12 @@ type Config struct {
 	ReadOnly bool              `json:"readOnly,omitempty"`
 	ShmSize  int64             `json:"shmSize,omitempty"`
 	Sysctls  map[string]string `json:"sysctls,omitempty"`
+	// NanoCPUs is --cpus in billionths of a CPU, unless it is the whole
+	// number CPUs: the quota the container's processes have of their VM's
+	// vCPUs. PidsLimit is how many processes and threads they may be; 0
+	// is no limit.
+	NanoCPUs  int64 `json:"nanoCPUs,omitempty"`
+	PidsLimit int64 `json:"pidsLimit,omitempty"`
 	// Ulimits are --ulimit's.
 	Ulimits []Ulimit `json:"ulimits,omitempty"`
 

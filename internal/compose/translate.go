@@ -36,7 +36,10 @@ type Container struct {
 	StdinOpen     bool
 
 	Memory int64 // bytes; 0 is runwhp's default
-	CPUs   int   // 0 is runwhp's default
+	// NanoCPUs is cpus, in billionths of a CPU, or CPUQuota and CPUPeriod
+	// say it in microseconds; 0 is runwhp's default.
+	NanoCPUs, CPUQuota, CPUPeriod int64
+	PidsLimit                     int64 // 0 and -1 are none
 
 	// NoNetwork is network_mode: none; DefaultNetwork network_mode:
 	// bridge, runwhp's default network. Otherwise the container is on
@@ -204,8 +207,8 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		set bool
 	}{
 		{"init", s.Init != nil && *s.Init}, {"userns_mode", s.UserNSMode != ""},
-		{"oom_kill_disable", s.OomKillDisable}, {"oom_score_adj", s.OomScoreAdj != 0}, {"pids_limit", s.PidsLimit != 0},
-		{"cpu_shares", s.CPUShares != 0}, {"cpuset", s.CPUSet != ""}, {"cpu_quota", s.CPUQuota != 0}, {"cpu_period", s.CPUPeriod != 0},
+		{"oom_kill_disable", s.OomKillDisable}, {"oom_score_adj", s.OomScoreAdj != 0},
+		{"cpu_shares", s.CPUShares != 0}, {"cpuset", s.CPUSet != ""},
 		{"cpu_count", s.CPUCount != 0}, {"cpu_percent", s.CPUPercent != 0}, {"cpu_rt_period", s.CPURTPeriod != 0}, {"cpu_rt_runtime", s.CPURTRuntime != 0},
 		{"blkio_config", s.BlkioConfig != nil}, {"mem_reservation", s.MemReservation != 0}, {"memswap_limit", s.MemSwapLimit != 0},
 		{"mem_swappiness", s.MemSwappiness != 0}, {"cgroup_parent", s.CgroupParent != ""}, {"cgroup", s.Cgroup != ""},
@@ -246,6 +249,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 
 	c.Memory = int64(s.MemLimit)
 	cpus := float64(s.CPUS)
+	c.CPUQuota, c.CPUPeriod, c.PidsLimit = s.CPUQuota, s.CPUPeriod, s.PidsLimit
 	if d := s.Deploy; d != nil {
 		if d.Resources.Limits != nil {
 			if c.Memory == 0 {
@@ -253,6 +257,9 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 			}
 			if cpus == 0 {
 				cpus = float64(d.Resources.Limits.NanoCPUs)
+			}
+			if c.PidsLimit == 0 {
+				c.PidsLimit = d.Resources.Limits.Pids
 			}
 		}
 		if d.Resources.Reservations != nil {
@@ -263,10 +270,9 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		}
 	}
 	if cpus > 0 {
-		c.CPUs = int(math.Ceil(cpus))
-		if float64(c.CPUs) != cpus {
-			pr.warn("service %q: cpus %g is %d here: runwhp gives a container whole vCPUs", s.Name, cpus, c.CPUs)
-		}
+		// compose-go reads it as a float32, whose digits beyond the fifth
+		// are no one's.
+		c.NanoCPUs = int64(math.Round(cpus*1e5)) * 1e4
 	}
 	if size, ok := s.StorageOpt["size"]; ok {
 		c.StorageSize = size

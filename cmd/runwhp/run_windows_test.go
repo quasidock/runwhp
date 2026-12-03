@@ -72,6 +72,30 @@ func TestParseCPUs(t *testing.T) {
 	}
 }
 
+func TestCPUTime(t *testing.T) {
+	for _, c := range []struct {
+		cpus          string
+		quota, period int64
+		want          int64
+		msg           string
+	}{
+		{"", 0, 0, 0, ""}, {"0", 0, 0, 0, ""}, {"0.5", 0, 0, 5e8, ""}, {" 1.5 ", 0, 0, 15e8, ""}, {"16", 0, 0, 16e9, ""}, {"0.01", 0, 0, 1e7, ""},
+		{"", 50000, 0, 5e8, ""}, {"", 150000, 50000, 3e9, ""}, {"", -1, 0, 0, ""}, {"", 9000000, 0, 16e9, ""},
+		{"1", 50000, 0, 0, "conflicting options: Nano CPUs and CPU Quota"},
+		{"1", 0, 50000, 0, "conflicting options: Nano CPUs and CPU Period"},
+		{"0.001", 0, 0, 0, "between 0.01 and 16, the logical"}, {"-1", 0, 0, 0, "between 0.01 and 16"}, {"16.5", 0, 0, 0, "between 0.01 and 16"},
+		{"x", 0, 0, 0, "invalid --cpus"}, {"NaN", 0, 0, 0, "invalid --cpus"}, {"", 10, 0, 0, "cfs quota"},
+	} {
+		nano, err := parseNanoCPUs(c.cpus)
+		if err == nil {
+			nano, err = cpuTime(nano, c.quota, c.period, 16)
+		}
+		if c.msg == "" && (err != nil || nano != c.want) || c.msg != "" && (err == nil || !strings.Contains(err.Error(), c.msg)) {
+			t.Errorf("--cpus %q, %d of %d: %d, %v; want %d %s", c.cpus, c.quota, c.period, nano, err, c.want, c.msg)
+		}
+	}
+}
+
 func TestInteractiveFlags(t *testing.T) {
 	for _, args := range [][]string{{"-it"}, {"-ti"}, {"-i", "-t"}, {"--interactive", "--tty"}} {
 		var o runOptions
@@ -283,7 +307,7 @@ func TestParseRunOptions(t *testing.T) {
 	if s, err := parse("--entrypoint", "", "alpine"); err != nil || !s.entrypointSet || s.entrypoint != nil {
 		t.Errorf("empty entrypoint: %+v, %v", s, err)
 	}
-	if s, err := parse("alpine"); err != nil || s.entrypointSet || s.memory == 0 || s.cpus == 0 || s.storageSize == 0 || len(s.network.attach) != 0 {
+	if s, err := parse("alpine"); err != nil || s.entrypointSet || s.memory == 0 || s.nanoCPUs != 0 || s.storageSize == 0 || len(s.network.attach) != 0 {
 		t.Errorf("defaults: %+v, %v", s, err)
 	}
 	if s, err := parse("--layer", "a.ext4", "sh", "-c", "x"); err != nil || s.image != "" || !reflect.DeepEqual(s.command, []string{"sh", "-c", "x"}) {
