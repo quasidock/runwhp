@@ -267,8 +267,9 @@ func cpuShare(t *testing.T, name string, least, most int) {
 func TestCPUQuota(t *testing.T) {
 	parallel(t)
 	const show = "nproc; cat /sys/fs/cgroup/cpu.max"
+	// --cpus 0 is none, over matrix.sh's.
 	expect(t, run(t, "--cpus", "0.5", alpine, "sh", "-c", show), "1\n50000 100000\n", 0)
-	expect(t, run(t, "--cpu-quota", "75000", "--cpu-period", "50000", alpine, "sh", "-c", show), "2\n150000 100000\n", 0)
+	expect(t, run(t, "--cpus", "0", "--cpu-quota", "75000", "--cpu-period", "50000", alpine, "sh", "-c", show), "2\n150000 100000\n", 0)
 	// A whole number needs no quota, nor the controller.
 	expect(t, run(t, "--cpus", "1", alpine, "sh", "-c", "nproc; ls /sys/fs/cgroup | grep -c '^cpu.max$'"), "1\n0\n", 1)
 	cpuShare(t, running(t, "--cpus", "0.5"), 20, 60)
