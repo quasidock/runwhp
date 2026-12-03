@@ -1,0 +1,145 @@
+{
+  "defaultAction": "SCMP_ACT_ALLOW",
+  "architectures": [
+    "SCMP_ARCH_X86_64",
+    "SCMP_ARCH_X86",
+    "SCMP_ARCH_X32"
+  ],
+  "syscalls": [
+    {
+      "names": [
+        "personality"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 22,
+      "args": [
+        {
+          "index": 0,
+          "value": 8,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 0,
+          "value": 131072,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "mmap",
+        "mmap2"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 12,
+      "args": [
+        {
+          "index": 5,
+          "value": 4294967296,
+          "op": "SCMP_CMP_GE"
+        },
+        {
+          "index": 1,
+          "value": 4096,
+          "op": "SCMP_CMP_LT"
+        }
+      ]
+    },
+    {
+      "names": [
+        "prctl"
+      ],
+      "action": "SCMP_ACT_KILL_PROCESS",
+      "args": [
+        {
+          "index": 0,
+          "value": 89,
+          "valueTwo": 255,
+          "op": "SCMP_CMP_MASKED_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "acct"
+      ],
+      "action": "SCMP_ACT_TRAP"
+    },
+    {
+      "names": [
+        "syslog"
+      ],
+      "action": "SCMP_ACT_LOG"
+    },
+    {
+      "names": [
+        "swapon"
+      ],
+      "action": "SCMP_ACT_TRACE",
+      "errnoRet": 5
+    },
+    {
+      "names": [
+        "sethostname"
+      ],
+      "action": "SCMP_ACT_KILL"
+    },
+    {
+      "names": [
+        "vhangup"
+      ],
+      "action": "SCMP_ACT_KILL_THREAD"
+    },
+    {
+      "names": [
+        "fadvise64",
+        "fadvise64_64"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "args": [
+        {
+          "index": 1,
+          "value": 21505,
+          "op": "SCMP_CMP_NE"
+        },
+        {
+          "index": 2,
+          "value": 0,
+          "op": "SCMP_CMP_GT"
+        },
+        {
+          "index": 3,
+          "value": 18446744073709551615,
+          "op": "SCMP_CMP_LE"
+        }
+      ]
+    },
+    {
+      "names": [
+        "socketcall",
+        "nosuchcall"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 1
+    },
+    {
+      "names": [
+        "kcmp"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 3,
+      "args": [
+        {
+          "index": 2,
+          "value": 7,
+          "op": "SCMP_CMP_LT"
+        },
+        {
+          "index": 2,
+          "value": 2,
+          "op": "SCMP_CMP_GT"
+        }
+      ]
+    }
+  ]
+}
