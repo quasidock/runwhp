@@ -114,7 +114,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	attr.Sys.Unshareflags = cgroup.unshareFlags()
 	debugf("exec %q as %d:%d in %s (stdin %v, tty %v)", spec.Args, user.UID, user.GID, cwd, spec.Stdin, spec.TTY)
 	pid, done, err := children.start(func() (int, error) {
-		return confinementOf(spec).start(syscall.ForkExec, exe, spec.Args, attr)
+		return confinementOf(spec).forkExec(exe, spec.Args, attr)
 	})
 	streams.started()
 	if err != nil {

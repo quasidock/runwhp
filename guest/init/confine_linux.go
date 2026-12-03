@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -19,84 +18,27 @@ import (
 )
 
 // confinement is what a process of the container is held to, whoever its
-// user and whatever it runs.
+// user and whatever it runs. Its forkExec starts the process so: in
+// fork_linux.go.
+//
+// What the process execs as root has the capabilities of its bounding set
+// and no others; as another user, none.
 type confinement struct {
 	// caps bounds its capabilities; nil leaves it every one that init's
 	// children may have: see protectInit.
 	caps            *guestspec.Caps
 	noNewPrivileges bool
 	rlimits         []guestspec.Rlimit
+	// filter is its seccomp filter, or nil for none.
+	filter *seccompFilter
 }
 
 func confinementOf(spec *guestspec.Spec) confinement {
-	return confinement{spec.Caps, spec.NoNewPrivileges, spec.Rlimits}
+	return confinement{caps: spec.Caps, noNewPrivileges: spec.NoNewPrivileges, rlimits: spec.Rlimits}
 }
 
 // forkExec starts a process, as syscall.ForkExec does.
 type forkExec func(exe string, args []string, attr *syscall.ProcAttr) (int, error)
-
-// start starts a process that is held to c with fork, on a thread that is.
-//
-// A process gets the bounding set and no_new_privs of the thread that
-// forks it. What it execs as root has the capabilities of the bounding set
-// and no others; as another user, none. The thread itself keeps init's
-// capabilities, which the fork needs for the process's user, cgroup and
-// namespace, and ends once it has forked, since neither can be undone.
-func (c confinement) start(fork forkExec, exe string, args []string, attr *syscall.ProcAttr) (pid int, err error) {
-	if len(c.rlimits) > 0 {
-		fork = limited(fork, c.rlimits)
-	}
-	if c.caps == nil && !c.noNewPrivileges {
-		return fork(exe, args, attr)
-	}
-	onThreadOfItsOwn(func() {
-		if err = c.apply(); err == nil {
-			pid, err = fork(exe, args, attr)
-		}
-	})
-	return pid, err
-}
-
-func (c confinement) apply() error {
-	if c.caps != nil {
-		for n := range 64 {
-			if *c.caps>>n&1 != 0 {
-				continue
-			}
-			err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(n), 0, 0, 0)
-			if errors.Is(err, unix.EINVAL) {
-				break // past the kernel's last
-			}
-			if err != nil {
-				return fmt.Errorf("dropping capability %d: %w", n, err)
-			}
-		}
-	}
-	if c.noNewPrivileges {
-		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-			return fmt.Errorf("setting no_new_privs: %w", err)
-		}
-	}
-	return nil
-}
-
-// onThreadOfItsOwn runs f on a thread that nothing else runs on, and that
-// ends with f. It is never the process's first: that one cannot end, and is
-// the one /proc/1 shows.
-func onThreadOfItsOwn(f func()) {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runtime.LockOSThread() // and never unlocked, so the thread ends
-		if unix.Gettid() == os.Getpid() {
-			onThreadOfItsOwn(f) // on another, while this one is taken
-			runtime.UnlockOSThread()
-			return
-		}
-		f()
-	}()
-	<-done
-}
 
 // confinePaths hides the spec's MaskedPaths from the container and makes
 // its ReadonlyPaths read-only, as runc does: those that exist. It is called

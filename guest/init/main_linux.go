@@ -57,9 +57,6 @@ func fail(code int, format string, a ...any) *failure {
 }
 
 func main() {
-	if os.Args[0] == limitedArg0 {
-		runLimited()
-	}
 	if os.Getpid() != 1 {
 		fmt.Fprintln(os.Stderr, "runwhp-init must run as PID 1 inside a runwhp guest")
 		os.Exit(1)

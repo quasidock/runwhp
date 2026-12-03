@@ -73,7 +73,7 @@ func (r *reaper) collect() bool {
 func (r *reaper) start(fork func() (int, error)) (int, <-chan syscall.WaitStatus, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	pid, err := withOpenFiles(fork)
+	pid, err := fork()
 	if err != nil {
 		return 0, nil, err
 	}

@@ -158,16 +158,17 @@ func (g *containerCgroup) unshareFlags() uintptr {
 // forkExec starts an exec's process in the container: in its cgroup, or,
 // once the container has cgroups of its own below it, as docker:dind makes
 // them, in its main process's, as runc does, since a cgroup that delegates
-// controllers takes no processes; and in its cgroup namespace.
-func (g *containerCgroup) forkExec(exe string, args []string, attr *syscall.ProcAttr) (int, error) {
+// controllers takes no processes; and in its cgroup namespace. fork starts
+// it.
+func (g *containerCgroup) forkExec(fork forkExec, exe string, args []string, attr *syscall.ProcAttr) (int, error) {
 	g.procAttr(attr.Sys)
 	main := mainPid.Load()
 	if g == nil || initCgroupNS == nil || main == 0 {
-		return syscall.ForkExec(exe, args, attr)
+		return fork(exe, args, attr)
 	}
 	ns, err := os.Open(fmt.Sprintf("/proc/%d/ns/cgroup", main))
 	if err != nil {
-		return syscall.ForkExec(exe, args, attr)
+		return fork(exe, args, attr)
 	}
 	defer ns.Close()
 	// The namespace is the thread's: it goes back to init's before the
@@ -176,13 +177,13 @@ func (g *containerCgroup) forkExec(exe string, args []string, attr *syscall.Proc
 	if err := unix.Setns(int(ns.Fd()), unix.CLONE_NEWCGROUP); err != nil {
 		runtime.UnlockOSThread()
 		logf("entering the container's cgroup namespace: %v", err)
-		return syscall.ForkExec(exe, args, attr)
+		return fork(exe, args, attr)
 	}
-	pid, err := syscall.ForkExec(exe, args, attr)
+	pid, err := fork(exe, args, attr)
 	if errors.Is(err, syscall.EBUSY) {
 		if dir, derr := g.processDir(main); derr == nil {
 			attr.Sys.CgroupFD = int(dir.Fd())
-			pid, err = syscall.ForkExec(exe, args, attr)
+			pid, err = fork(exe, args, attr)
 			dir.Close()
 		} else {
 			logf("finding the container process's cgroup: %v", derr)
