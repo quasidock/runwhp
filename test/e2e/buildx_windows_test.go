@@ -254,6 +254,11 @@ services:
 		err := cmd.Run()
 		return result{stdout.String(), stderr.String(), exitCode(err)}
 	}
+	// The builder first: compose's gRPC gives up on a builder that takes
+	// over 20 s to start, as it can beside other tests.
+	waitFor(t, time.Minute, func() bool {
+		return strings.Contains(d.docker1("buildx", "ls").stdout, "v0.35.0")
+	})
 	// base first, then app FROM it: bake builds them at once otherwise.
 	if r := compose("build", "base"); r.code != 0 {
 		t.Fatalf("compose build base: %+v", r)
