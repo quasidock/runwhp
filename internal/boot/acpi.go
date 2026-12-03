@@ -10,12 +10,11 @@ import (
 // 0's configuration space, at ECAMBase.
 const PCIRoot = "PNP0A03"
 
-// Device is one device declared in the DSDT. Exactly one of IOLen and
-// MMIOLen is non-zero. For a PCIRoot, the memory is what its functions'
-// registers lie in, and there is no interrupt.
+// Device is one device declared in the DSDT: one with I/O ports and an
+// interrupt, or a PCIRoot, with the memory its functions' registers lie in.
 type Device struct {
 	Name     string // four-character ACPI name segment, such as "COM1"
-	HID      string // _HID: an EISA id such as "PNP0501", or a string id such as "LNRO0005"
+	HID      string // _HID: an EISA id such as "PNP0501", or a string id
 	UID      int
 	IOBase   uint16
 	IOLen    uint8
@@ -194,8 +193,6 @@ func pkgLength(n int) ([]byte, error) {
 //
 //	Scope (\_SB) {
 //	    Device (COM1) { _HID PNP0501; _UID 0; _CRS { IO 0x3f8/8; Interrupt 4 } }
-//	    Device (VR00) { _HID "LNRO0005"; _UID 0; _CRS { Memory32Fixed; Interrupt 5 } }
-//	    ...
 //	    Device (PCI0) { _HID PNP0A03; _UID 0; _CRS { bus 0; DWordMemory } }
 //	    Device (MRES) { _HID PNP0C02; _UID 0; _CRS { Memory32Fixed } }
 //	}
@@ -268,10 +265,8 @@ func dsdtAML(devices []Device) ([]byte, error) {
 		case d.IOLen != 0:
 			io := []byte{0x47, 1, byte(d.IOBase), byte(d.IOBase >> 8), byte(d.IOBase), byte(d.IOBase >> 8), 1, d.IOLen}
 			body = append(body, device(d.Name, hid, d.UID, io, interrupt(d.GSI)))
-		case d.MMIOLen != 0:
-			body = append(body, device(d.Name, hid, d.UID, memory32(d.MMIOBase, d.MMIOLen), interrupt(d.GSI)))
 		default:
-			return nil, fmt.Errorf("ACPI device %s has no I/O or memory window", d.Name)
+			return nil, fmt.Errorf("ACPI device %s has no I/O ports", d.Name)
 		}
 	}
 	out := pkg([]byte{0x10}, cat(body...))

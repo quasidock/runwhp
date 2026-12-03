@@ -1,5 +1,5 @@
-// Package virtio implements virtio 1.x devices over the virtio-mmio transport
-// with split virtqueues. Devices reach guest memory through the Memory
+// Package virtio implements virtio 1.x devices as PCI functions with split
+// virtqueues. Devices reach guest memory through the Memory
 // interface and signal the guest through a callback, so nothing here depends
 // on the hypervisor and everything can be tested against a byte slice.
 //
@@ -18,7 +18,6 @@ package virtio
 import (
 	"encoding/binary"
 	"sync"
-	"sync/atomic"
 )
 
 var le = binary.LittleEndian
@@ -67,11 +66,8 @@ const (
 // the device up.
 const statusDriverOK = 4
 
-// WindowSize is the size of one device's MMIO register window.
-const WindowSize = 0x1000
-
-// Transport is the device's half of a virtio transport, and, for now, a
-// virtio-mmio register window.
+// Transport is a device's half of a virtio transport: its features, status and
+// queues. PCI has its registers.
 type Transport struct {
 	mu     sync.Mutex
 	closed bool
@@ -89,7 +85,6 @@ type Transport struct {
 	devFeatureSel uint32
 	drvFeatureSel uint32
 	drvFeatures   uint64
-	intStatus     atomic.Uint32
 	queueSel      uint32
 	queues        []Queue
 }
@@ -118,8 +113,8 @@ type Attacher interface {
 	Attach(t *Transport)
 }
 
-// NewTransport attaches dev to an MMIO window. raise interrupts the guest for
-// queue q, with the lock held.
+// NewTransport makes dev's transport. raise interrupts the guest for queue q,
+// with the lock held.
 func NewTransport(dev Device, mem Memory, raise func(q int)) *Transport {
 	t := &Transport{dev: dev, mem: mem, raise: raise, queues: make([]Queue, dev.NumQueues())}
 	if _, ok := dev.(ParallelDevice); ok {
@@ -211,7 +206,6 @@ func (t *Transport) Interrupt(q int) {
 	if qu := t.Queue(q); qu != nil && !qu.needInterrupt(t.mem) {
 		return
 	}
-	t.intStatus.Or(1)
 	t.raise(q)
 }
 
@@ -275,38 +269,6 @@ func (t *Transport) setStatus(v uint32) {
 	}
 }
 
-// MMIO register offsets (virtio-mmio version 2).
-const (
-	regMagic         = 0x000
-	regVersion       = 0x004
-	regDeviceID      = 0x008
-	regVendorID      = 0x00c
-	regDevFeatures   = 0x010
-	regDevFeatSel    = 0x014
-	regDrvFeatures   = 0x020
-	regDrvFeatSel    = 0x024
-	regQueueSel      = 0x030
-	regQueueNumMax   = 0x034
-	regQueueNum      = 0x038
-	regQueueReady    = 0x044
-	regQueueNotify   = 0x050
-	regIntStatus     = 0x060
-	regIntAck        = 0x064
-	regStatus        = 0x070
-	regQueueDescLo   = 0x080
-	regQueueDescHi   = 0x084
-	regQueueDriverLo = 0x090
-	regQueueDriverHi = 0x094
-	regQueueDeviceLo = 0x0a0
-	regQueueDeviceHi = 0x0a4
-	regSHMLenLo      = 0x0b0
-	regSHMLenHi      = 0x0b4
-	regSHMBaseLo     = 0x0b8
-	regSHMBaseHi     = 0x0bc
-	regConfigGen     = 0x0fc
-	regConfig        = 0x100
-)
-
 // configBytes is size bytes of cfg at off, as a little-endian number.
 func configBytes(cfg []byte, off uint64, size int) (val uint64) {
 	for i := 0; i < size && off+uint64(i) < uint64(len(cfg)); i++ {
@@ -322,104 +284,8 @@ func (t *Transport) selected() *Queue {
 	return nil
 }
 
-// Read serves a guest read of size bytes at offset off in the window.
-func (t *Transport) Read(off uint64, size int) uint64 {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if off >= regConfig {
-		return configBytes(t.dev.Config(), off-regConfig, size)
-	}
-	switch off {
-	case regMagic:
-		return 0x74726976 // "virt"
-	case regVersion:
-		return 2
-	case regDeviceID:
-		return uint64(t.dev.DeviceID())
-	case regVendorID:
-		return 0x57485052 // "RPHW"
-	case regDevFeatures:
-		return t.offered()
-	case regQueueNumMax:
-		if t.selected() != nil {
-			return MaxQueueSize
-		}
-	case regQueueReady:
-		if q := t.selected(); q != nil && q.Ready {
-			return 1
-		}
-	case regIntStatus:
-		return uint64(t.intStatus.Load())
-	case regStatus:
-		return uint64(t.status)
-	case regSHMLenLo, regSHMLenHi, regSHMBaseLo, regSHMBaseHi:
-		// No device has shared memory regions. A missing region reads as
-		// length -1; with 0, a kernel built with FUSE_DAX tries to reserve
-		// it, fails, and gives up on the virtio-fs device.
-		return 0xffffffff
-	case regConfigGen:
-		return 0
-	}
-	return 0
-}
-
-// Write serves a guest write of size bytes at offset off in the window.
-func (t *Transport) Write(off uint64, size int, val uint64) {
-	if off == regQueueNotify {
-		if after := t.notify(int(uint32(val))); after != nil {
-			after()
-		}
-		return
-	}
-	t.lock()
-	defer t.unlock()
-	v32 := uint32(val)
-	setLow := func(p *uint64) { *p = *p&^0xffffffff | uint64(v32) }
-	setHigh := func(p *uint64) { *p = *p&0xffffffff | uint64(v32)<<32 }
-	q := t.selected()
-	switch off {
-	case regDevFeatSel:
-		t.devFeatureSel = v32
-	case regDrvFeatures:
-		t.accept(v32)
-	case regDrvFeatSel:
-		t.drvFeatureSel = v32
-	case regQueueSel:
-		t.queueSel = v32
-	case regQueueNum:
-		if q != nil {
-			q.Size = v32
-		}
-	case regQueueReady:
-		if q != nil {
-			t.enable(q, v32&1 != 0)
-		}
-	case regIntAck:
-		t.intStatus.And(^v32)
-	case regStatus:
-		t.setStatus(v32)
-	case regQueueDescLo, regQueueDescHi, regQueueDriverLo, regQueueDriverHi, regQueueDeviceLo, regQueueDeviceHi:
-		if q == nil {
-			return
-		}
-		p := &q.Desc
-		switch off &^ 4 {
-		case regQueueDriverLo:
-			p = &q.Avail
-		case regQueueDeviceLo:
-			p = &q.Used
-		}
-		if off&4 == 0 {
-			setLow(p)
-		} else {
-			setHigh(p)
-		}
-	}
-}
-
 func (t *Transport) reset() {
 	t.devFeatureSel, t.drvFeatureSel, t.drvFeatures = 0, 0, 0
-	t.intStatus.Store(0)
 	t.queueSel = 0
 	clear(t.queues)
 	t.dev.Reset()

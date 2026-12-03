@@ -171,11 +171,11 @@ func e820(zp []byte) [][3]uint64 {
 	return entries
 }
 
-func testDevices(virtio int) []Device {
+// testDevices is COM1 and others more like it.
+func testDevices(others int) []Device {
 	devs := []Device{{Name: "COM1", HID: "PNP0501", IOBase: 0x3f8, IOLen: 8, GSI: 4}}
-	for i := 0; i < virtio; i++ {
-		devs = append(devs, Device{Name: fmt.Sprintf("VR%02d", i), HID: "LNRO0005", UID: i,
-			MMIOBase: 0xd0000000 + uint32(i)<<12, MMIOLen: 0x1000, GSI: 5 + i})
+	for i := 0; i < others; i++ {
+		devs = append(devs, Device{Name: fmt.Sprintf("DV%02d", i), HID: "TEST0005", UID: i, IOBase: uint16(0x1000 + 8*i), IOLen: 8, GSI: 5 + i})
 	}
 	return devs
 }
@@ -311,9 +311,10 @@ func TestMADT(t *testing.T) {
 	}
 }
 
-// spikeDSDT is the encoder from spike/boot_windows.go, kept verbatim as a
-// reference: it is known to boot the WSL kernel.
-func spikeDSDT(virtioDevices int) []byte {
+// spikeDSDT is the encoder from spike/boot_windows.go, which booted the WSL
+// kernel, kept as a reference, with devices on I/O ports in place of its
+// virtio-mmio ones.
+func spikeDSDT(others int) []byte {
 	cat := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 	pkg := func(op []byte, body []byte) []byte {
 		if n := len(body) + 1; n < 64 {
@@ -341,14 +342,13 @@ func spikeDSDT(virtioDevices int) []byte {
 			[]byte{0x47, 1, 0xf8, 0x03, 0xf8, 0x03, 1, 8},
 			interrupt(4), endTag))),
 	)}
-	for i := 0; i < virtioDevices; i++ {
-		window := []byte{0x86, 9, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}
-		le.PutUint32(window[4:], 0xd0000000+uint32(i)<<12)
-		le.PutUint32(window[8:], 0x1000)
-		devices = append(devices, device(fmt.Sprintf("VR%02d", i),
-			name("_HID", cat([]byte{0x0d}, []byte("LNRO0005"), []byte{0})),
+	for i := 0; i < others; i++ {
+		at := 0x1000 + 8*i
+		ports := []byte{0x47, 1, byte(at), byte(at >> 8), byte(at), byte(at >> 8), 1, 8}
+		devices = append(devices, device(fmt.Sprintf("DV%02d", i),
+			name("_HID", cat([]byte{0x0d}, []byte("TEST0005"), []byte{0})),
 			name("_UID", integer(i)),
-			name("_CRS", buffer(cat(window, interrupt(5+i), endTag))),
+			name("_CRS", buffer(cat(ports, interrupt(5+i), endTag))),
 		))
 	}
 	return pkg([]byte{0x10}, cat(append([][]byte{[]byte(`\_SB_`)}, devices...)...))
@@ -361,7 +361,7 @@ func TestDSDTMatchesSpike(t *testing.T) {
 			t.Fatal(err)
 		}
 		if want := spikeDSDT(n); !bytes.Equal(got, want) {
-			t.Errorf("%d virtio devices: DSDT differs from the spike's\n got % x\nwant % x", n, got, want)
+			t.Errorf("%d devices besides COM1: DSDT differs from the spike's\n got % x\nwant % x", n, got, want)
 		}
 	}
 }
@@ -472,9 +472,9 @@ func TestHID(t *testing.T) {
 	if !bytes.Equal(got, []byte{0x0c, 0x41, 0xd0, 0x05, 0x01}) {
 		t.Errorf("PNP0501 = % x", got)
 	}
-	got, _ = hidValue("LNRO0005")
-	if !bytes.Equal(got, append([]byte{0x0d}, "LNRO0005\x00"...)) {
-		t.Errorf("LNRO0005 = % x", got)
+	got, _ = hidValue("TEST0005")
+	if !bytes.Equal(got, append([]byte{0x0d}, "TEST0005\x00"...)) {
+		t.Errorf("TEST0005 = % x", got)
 	}
 }
 

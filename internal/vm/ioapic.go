@@ -2,9 +2,10 @@ package vm
 
 import "sync"
 
-// IOAPICPins is the number of interrupt lines the emulated I/O APIC has.
-// Line 4 is the serial port; virtio devices use lines 5 and up.
-const IOAPICPins = 64
+// ioapicPins is the number of interrupt lines the emulated I/O APIC has.
+// Line 4 is the serial port, the only device that has one: the others are on
+// the PCI bus, and interrupt by MSI-X.
+const ioapicPins = 24
 
 // ioapic routes device interrupt lines to local APIC vectors as programmed by
 // the guest. Only edge-triggered delivery is implemented. Devices pulse lines
@@ -16,8 +17,8 @@ type ioapic struct {
 	logf      func(format string, a ...any)
 	sel       uint32
 	id        uint32
-	redir     [IOAPICPins]uint64
-	pending   [IOAPICPins]bool
+	redir     [ioapicPins]uint64
+	pending   [ioapicPins]bool
 	delivered int
 }
 
