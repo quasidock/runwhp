@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -435,7 +436,9 @@ func e2eLayer(t *testing.T, name, body string) v1.Layer {
 }
 
 // TestSavePrune prunes everything, over and over, while an image is
-// saved: the prunes wait for the save, which keeps the image's layers.
+// saved: the prunes wait for the save, which keeps the image's layers. They
+// start once the save writes its archive, as one before the save holds the
+// store may remove the image.
 func TestSavePrune(t *testing.T) {
 	parallel(t)
 	s := newOwnStore(t)
@@ -464,6 +467,10 @@ func TestSavePrune(t *testing.T) {
 			checkArchive(t, out, map[string]string{python: configDigest(t, python)})
 			return
 		default:
+			if files, _ := filepath.Glob(out + "*"); len(files) == 0 {
+				time.Sleep(5 * time.Millisecond)
+				continue
+			}
 			s.cli("", "system", "prune", "-a", "-f")
 			prunes++
 		}
