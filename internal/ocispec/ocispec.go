@@ -113,7 +113,26 @@ func Config(t Task) (*container.Config, error) {
 	if err := mounts(cfg, s); err != nil {
 		return nil, err
 	}
+	confine(cfg, p)
 	return cfg, nil
+}
+
+// confine gives the container the spec's capabilities, or, if it says
+// nothing of them, Docker's default ones, and the paths Docker confines.
+// containerd's default spec sets noNewPrivileges whether or not it was
+// asked for, so that is left out.
+func confine(cfg *container.Config, p *specs.Process) {
+	cfg.Confine()
+	if p.Capabilities == nil {
+		return
+	}
+	var add []string
+	for _, c := range p.Capabilities.Bounding {
+		if c != "CAP_SYS_BOOT" {
+			add = append(add, c)
+		}
+	}
+	cfg.CapDrop, cfg.CapAdd = []string{"ALL"}, add
 }
 
 // args is the process's arguments: Args, or a Windows image's CommandLine,

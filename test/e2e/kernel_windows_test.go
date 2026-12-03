@@ -127,7 +127,7 @@ func TestClockResync(t *testing.T) {
 		return guestClock(t, r).Sub(before.Add(after.Sub(before) / 2))
 	}
 	setEnv(t, "RUNWHP_CLOCK_SYNC", "1")
-	name := running(t)
+	name := running(t, "--cap-add", "SYS_TIME")
 	if r := execIn(t, name, "date", "-s", "2020-01-01 00:00:00"); r.code != 0 {
 		t.Fatalf("date -s: %+v", r)
 	}
@@ -142,7 +142,7 @@ func TestClockResync(t *testing.T) {
 	}
 
 	setEnv(t, "RUNWHP_CLOCK_SYNC", "0")
-	name = running(t)
+	name = running(t, "--cap-add", "SYS_TIME")
 	execIn(t, name, "date", "-s", "2020-01-01 00:00:00")
 	time.Sleep(2 * time.Second)
 	if d := offset(name); d > -24*time.Hour {

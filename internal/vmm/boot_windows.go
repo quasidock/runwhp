@@ -200,7 +200,8 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs,
 		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
 		WaitStart: hooks.waitStart, Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
-		Privileged: cfg.Privileged,
+		Privileged: cfg.Privileged, Caps: cfg.Caps(), NoNewPrivileges: cfg.NoNewPrivileges,
+		MaskedPaths: cfg.MaskedPaths, ReadonlyPaths: cfg.ReadonlyPaths,
 	}
 	if opts.serve == "" {
 		spec.Reclaim = reclaimPolicy(logf)

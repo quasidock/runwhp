@@ -225,21 +225,33 @@ func TestSpecFromCreateVolumeLabels(t *testing.T) {
 	}
 }
 
-// TestSpecFromCreateCaps takes --cap-add, for what containers have
-// already, and --group-add, and says it leaves --cap-drop out.
+// TestSpecFromCreateCaps takes --cap-add, --cap-drop, --security-opt and
+// --group-add, and the empty lists of paths the docker CLI sends for
+// systempaths=unconfined.
 func TestSpecFromCreateCaps(t *testing.T) {
 	req := createRun(t)
 	req.HostConfig.GroupAdd = []string{"0", "audio"}
-	req.HostConfig.CapAdd, req.HostConfig.CapDrop = []string{"sys_ptrace", "CAP_NET_ADMIN"}, []string{"ALL"}
+	req.HostConfig.CapAdd, req.HostConfig.CapDrop = []string{"sys_ptrace", "CAP_NET_ADMIN"}, []string{"all"}
+	req.HostConfig.SecurityOpt = []string{"no-new-privileges", "label=disable"}
 	s, warnings, err := specFromCreate(req)
-	if err != nil || strings.Join(s.capAdd, " ") != "CAP_NET_ADMIN CAP_SYS_PTRACE" {
-		t.Errorf("%q, %v", s.capAdd, err)
+	if err != nil || strings.Join(s.capAdd, " ") != "CAP_NET_ADMIN CAP_SYS_PTRACE" || strings.Join(s.capDrop, " ") != "ALL" {
+		t.Errorf("%q, %q, %v", s.capAdd, s.capDrop, err)
 	}
 	if strings.Join(s.groupAdd, " ") != "0 audio" {
 		t.Errorf("groups %q", s.groupAdd)
 	}
-	if !strings.Contains(strings.Join(warnings, "\n"), "--cap-drop is ignored") {
+	if !s.security.NoNewPrivileges || len(s.security.Given) != 2 {
+		t.Errorf("security options %+v", s.security)
+	}
+	if len(warnings) != 0 {
 		t.Errorf("warnings %q", warnings)
+	}
+	if len(s.maskedPaths) == 0 || len(s.readonlyPaths) == 0 {
+		t.Errorf("no paths confined: %q, %q", s.maskedPaths, s.readonlyPaths)
+	}
+	req.HostConfig.MaskedPaths, req.HostConfig.ReadonlyPaths = []string{}, []string{}
+	if s, _, err = specFromCreate(req); err != nil || len(s.maskedPaths) != 0 || len(s.readonlyPaths) != 0 {
+		t.Errorf("systempaths=unconfined: %q, %q, %v", s.maskedPaths, s.readonlyPaths, err)
 	}
 }
 
@@ -266,9 +278,9 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 		}, "--restart and --rm"},
 		{"no image", func(r *dcontainer.CreateRequest) { r.Config.Image = "" }, "no image"},
 		{"unconfined and other", func(r *dcontainer.CreateRequest) {
-			r.HostConfig.SecurityOpt = []string{"label=disable", "seccomp=unconfined", "apparmor:unconfined", "systempaths=unconfined"}
+			r.HostConfig.SecurityOpt = []string{"label=disable", "seccomp=unconfined", "apparmor:unconfined", "apparmor=docker-default"}
 		},
-			"--security-opt systempaths=unconfined is"},
+			"--security-opt apparmor=docker-default is"},
 	} {
 		req := createRun(t)
 		tc.edit(&req)

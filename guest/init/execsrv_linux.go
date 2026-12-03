@@ -250,7 +250,13 @@ func (s *execServer) run(ctl *os.File, ex *guestspec.Exec) {
 		},
 	}
 	debugf("runwhp exec %s: %q as %d:%d in %s", e.id, ex.Args, p.user.UID, p.user.GID, p.cwd)
-	pid, done, err := children.start(func() (int, error) { return cgroup.forkExec(p.exe, ex.Args, attr) })
+	held := confinementOf(s.spec)
+	if ex.Privileged {
+		held.caps = nil
+	}
+	pid, done, err := children.start(func() (int, error) {
+		return held.start(func() (int, error) { return cgroup.forkExec(p.exe, ex.Args, attr) })
+	})
 	streams.started()
 	if err != nil {
 		failed(execFailure(ex.Args[0], err))

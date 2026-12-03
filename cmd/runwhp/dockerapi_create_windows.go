@@ -62,8 +62,16 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.stopSignal, err = parseStopSignal(cfg.StopSignal); err != nil {
 		return s, nil, badRequest("%v", err)
 	}
-	if s.capAdd, err = parseCapAdd(hc.CapAdd); err != nil {
+	if err = s.confine(hc.CapAdd, hc.CapDrop, hc.SecurityOpt); err != nil {
 		return s, nil, badRequest("%v", err)
+	}
+	// Null means Docker's defaults. The docker CLI sends two empty lists
+	// for --security-opt systempaths=unconfined.
+	if hc.MaskedPaths != nil {
+		s.maskedPaths = hc.MaskedPaths
+	}
+	if hc.ReadonlyPaths != nil {
+		s.readonlyPaths = hc.ReadonlyPaths
 	}
 	if cfg.StopTimeout != nil && *cfg.StopTimeout < 0 {
 		// Docker's -1 waits forever; runwhp's stop always ends.
@@ -141,9 +149,7 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if hc.Init != nil && *hc.Init {
 		warn("--init: runwhp's own init is always the container's PID 1's parent, reaping what it leaves")
 	}
-	if len(hc.CapDrop) > 0 {
-		warn("--cap-drop is ignored: the container keeps every capability but CAP_SYS_BOOT, in a VM of its own")
-	}
+
 	if hc.ShmSize != 0 {
 		warn("--shm-size: /dev/shm is a tmpfs as large as the guest's memory allows")
 	}
@@ -166,20 +172,6 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 		warn("--read-only is not supported yet: the container's root file system is writable")
 	}
 	return s, warnings, nil
-}
-
-// unconfinedSecurityOpt reports whether a --security-opt asks for nothing
-// runwhp's containers do not have already: SELinux labels, and no seccomp
-// profile, AppArmor profile or no_new_privileges.
-func unconfinedSecurityOpt(o string) bool {
-	if strings.HasPrefix(o, "label=") || strings.HasPrefix(o, "label:") {
-		return true
-	}
-	switch strings.ReplaceAll(o, ":", "=") {
-	case "seccomp=unconfined", "apparmor=unconfined", "no-new-privileges=false":
-		return true
-	}
-	return false
 }
 
 // refuseUnsupported refuses settings runwhp cannot honour, each named as
@@ -206,16 +198,7 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 	add(hc.CPUQuota != 0 || hc.CPUPeriod != 0, "--cpu-quota and --cpu-period")
 	add(hc.CPURealtimePeriod != 0 || hc.CPURealtimeRuntime != 0, "--cpu-rt-period and --cpu-rt-runtime")
 	add(len(hc.Sysctls) > 0, "--sysctl")
-	for _, o := range hc.SecurityOpt {
-		// SELinux labels, as Dev Containers' docker-outside-of-docker
-		// asks label=disable: the guest has no SELinux, and Docker on a
-		// host without it takes them and does nothing. Nor has the
-		// container a seccomp profile or AppArmor, which tools that run
-		// containers in containers ask be unconfined.
-		if !unconfinedSecurityOpt(o) {
-			add(true, "--security-opt "+o)
-		}
-	}
+
 	add(hc.Runtime != "" && hc.Runtime != "runwhp" && hc.Runtime != "runc", "--runtime "+hc.Runtime)
 
 	add(hc.CgroupParent != "", "--cgroup-parent")

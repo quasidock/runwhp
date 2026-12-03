@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+
+	"github.com/quasidock/runwhp/internal/container"
 )
 
 // Container is what runwhp makes for one of a service's containers, in
@@ -56,6 +58,8 @@ type Container struct {
 	StopTimeout *int // seconds
 	Privileged  bool
 	CapAdd      []string // as --cap-add takes them
+	CapDrop     []string // as --cap-drop takes them
+	SecurityOpt []string // as --security-opt takes them
 	GroupAdd    []string // as --group-add takes them
 	StorageSize string
 	Labels      map[string]string // the service's own
@@ -195,8 +199,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		key string
 		set bool
 	}{
-		{"cap_drop", len(s.CapDrop) > 0},
-		{"security_opt", len(s.SecurityOpt) > 0}, {"ulimits", len(s.Ulimits) > 0}, {"sysctls", len(s.Sysctls) > 0},
+		{"ulimits", len(s.Ulimits) > 0}, {"sysctls", len(s.Sysctls) > 0},
 		{"shm_size", s.ShmSize != 0}, {"init", s.Init != nil && *s.Init}, {"userns_mode", s.UserNSMode != ""},
 		{"oom_kill_disable", s.OomKillDisable}, {"oom_score_adj", s.OomScoreAdj != 0}, {"pids_limit", s.PidsLimit != 0},
 		{"cpu_shares", s.CPUShares != 0}, {"cpuset", s.CPUSet != ""}, {"cpu_quota", s.CPUQuota != 0}, {"cpu_period", s.CPUPeriod != 0},
@@ -213,6 +216,14 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		}
 	}
 
+	c.CapDrop = s.CapDrop
+	for _, o := range s.SecurityOpt {
+		if _, err := container.ParseSecurityOpts([]string{o}); err != nil {
+			ignore("security_opt " + o)
+			continue
+		}
+		c.SecurityOpt = append(c.SecurityOpt, o)
+	}
 	for _, name := range s.CapAdd {
 		if strings.TrimPrefix(strings.ToUpper(name), "CAP_") == "SYS_BOOT" {
 			pr.warn("service %q: cap_add %s is ignored: the container could end its VM under runwhp", s.Name, name)

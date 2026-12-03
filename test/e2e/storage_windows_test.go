@@ -78,8 +78,8 @@ func TestWritableLayerBeyondMemory(t *testing.T) {
 		h.Write(zeros)
 	}
 	want := hex.EncodeToString(h.Sum(nil))
-	r := run(t, "-m", "256m", alpine, "sh", "-c",
-		"dd if=/dev/zero of=/big bs=1M count=1024 2>/dev/null && sync /big && echo 3 > /proc/sys/vm/drop_caches; sha256sum /big | cut -d' ' -f1")
+	r := run(t, "--security-opt", "systempaths=unconfined", "-m", "256m", alpine, "sh", "-c",
+		"dd if=/dev/zero of=/big bs=1M count=1024 2>/dev/null && sync /big && echo 3 > /proc/sys/vm/drop_caches && sha256sum /big | cut -d' ' -f1")
 	expect(t, r, want+"\n", 0)
 }
 

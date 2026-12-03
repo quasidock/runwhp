@@ -67,6 +67,7 @@ func main() {
 	syscall.Mount("sysfs", "/sys", "sysfs", 0, "")
 	console, _ = os.OpenFile("/dev/console", os.O_WRONLY, 0)
 	protectInit() // before init starts anything
+	raiseLimits()
 
 	ctl := newController(false)
 	status, err := start(begin, ctl)
@@ -153,6 +154,9 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	mem := openMemFiles()
 	ctl.mem.Store(mem)
 	bindCgroup(&spec)
+	if err := confinePaths(&spec); err != nil {
+		return none, err
+	}
 	if err := enterRoot(); err != nil {
 		return none, err
 	}

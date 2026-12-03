@@ -269,6 +269,9 @@ func prepareRoot(spec *guestspec.Spec) error {
 			return err
 		}
 	}
+	if spec.Serve == "" {
+		networkSysctls()
+	}
 	if r := spec.Resolv; r != nil {
 		writeEtc("resolv.conf", resolvFile(r, <-embedded))
 	}

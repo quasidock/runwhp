@@ -9,8 +9,9 @@ import (
 )
 
 // protectInit keeps the container from ending its VM behind init's back.
-// The container runs in init's PID namespace, as root with every
-// capability, so it can reach init and the kernel's reboot call.
+// The container runs in init's PID namespace, as root, and with every
+// capability if it is privileged, so it can reach init and the kernel's
+// reboot call.
 //
 // CAP_SYS_BOOT leaves init's bounding set, on every thread, so no process
 // init starts gets it back when it execs: reboot -f, halt -f and poweroff

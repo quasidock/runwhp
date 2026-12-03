@@ -26,21 +26,6 @@ func TestCgroupView(t *testing.T) {
 	}
 }
 
-// TestCapAdd takes --cap-add for a capability the container has already,
-// and refuses the one it never has.
-func TestCapAdd(t *testing.T) {
-	parallel(t)
-	const bounding = "awk '/CapBnd/ {print $2}' /proc/self/status"
-	plain := run(t, alpine, "sh", "-c", bounding)
-	if plain.code != 0 || plain.stdout == "" {
-		t.Fatalf("the bounding set: %+v", plain)
-	}
-	expect(t, run(t, "--cap-add", "SYS_PTRACE", "--cap-add", "all", alpine, "sh", "-c", bounding), plain.stdout, 0)
-	if r := run(t, "--cap-add", "SYS_BOOT", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "SYS_BOOT is not supported") {
-		t.Errorf("SYS_BOOT: %+v", r)
-	}
-}
-
 // TestPrivileged checks --privileged: the cgroup read-write with the
 // controllers to delegate, /sys read-write, FUSE, TUN and kmsg; and, once
 // the container has moved its processes below its cgroup, as docker:dind

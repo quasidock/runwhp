@@ -145,9 +145,23 @@ type Config struct {
 	// Privileged is --privileged: the container's cgroup read-write, with
 	// controllers to delegate, /sys read-write, and more devices.
 	Privileged bool `json:"privileged,omitempty"`
-	// CapAdd are --cap-add's capabilities, which the container has without
-	// asking, as Docker keeps them: CAP_NET_ADMIN, say, or ALL.
-	CapAdd []string `json:"capAdd,omitempty"`
+	// Confined says the container has Docker's default capabilities, with
+	// CapAdd's and without CapDrop's, unless it is Privileged. One made
+	// before iteration 33 is not, and has every capability but
+	// CAP_SYS_BOOT.
+	Confined bool `json:"confined,omitempty"`
+	// CapAdd and CapDrop are --cap-add's and --cap-drop's capabilities, as
+	// Docker keeps them: CAP_NET_ADMIN, say, or ALL.
+	CapAdd  []string `json:"capAdd,omitempty"`
+	CapDrop []string `json:"capDrop,omitempty"`
+	// SecurityOpt are --security-opt's options, and NoNewPrivileges what
+	// they say of it.
+	SecurityOpt     []string `json:"securityOpt,omitempty"`
+	NoNewPrivileges bool     `json:"noNewPrivileges,omitempty"`
+	// MaskedPaths are hidden from the container, and ReadonlyPaths
+	// read-only to it.
+	MaskedPaths   []string `json:"maskedPaths,omitempty"`
+	ReadonlyPaths []string `json:"readonlyPaths,omitempty"`
 
 	// AutoRemove removes the container when it stops, as --rm asks.
 	AutoRemove bool `json:"autoRemove,omitempty"`
@@ -172,6 +186,23 @@ type Attachment struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// IPv4 is the address --ip asked for; empty means any.
 	IPv4 string `json:"ipv4,omitempty"`
+}
+
+// Confine gives the container Docker's default confinement, as one that
+// asks for nothing has it.
+func (c *Config) Confine() {
+	c.Confined = true
+	c.MaskedPaths, c.ReadonlyPaths = guestspec.DefaultMaskedPaths, guestspec.DefaultReadonlyPaths
+}
+
+// Caps bounds the capabilities of the container's processes; nil means
+// every one but CAP_SYS_BOOT.
+func (c *Config) Caps() *guestspec.Caps {
+	if !c.Confined || c.Privileged {
+		return nil
+	}
+	caps := guestspec.ContainerCaps(c.CapAdd, c.CapDrop)
+	return &caps
 }
 
 // Mode is the container's network mode, as NetworkMode keeps it.

@@ -125,6 +125,17 @@ type Spec struct {
 	// devices of FUSE, TUN and the kernel log. CAP_SYS_BOOT stays dropped:
 	// a reboot would end the VM.
 	Privileged bool `json:"privileged,omitempty"`
+	// Caps bounds the capabilities of the container's process and of every
+	// exec that is not privileged. nil leaves them all but CAP_SYS_BOOT, as
+	// a privileged container's, and one's made before iteration 33.
+	Caps *Caps `json:"caps,omitempty"`
+	// NoNewPrivileges sets no_new_privs on the container's process and on
+	// every exec, privileged or not.
+	NoNewPrivileges bool `json:"noNewPrivileges,omitempty"`
+	// MaskedPaths are hidden from the container, and ReadonlyPaths made
+	// read-only, those that exist.
+	MaskedPaths   []string `json:"maskedPaths,omitempty"`
+	ReadonlyPaths []string `json:"readonlyPaths,omitempty"`
 	// ClockSync says the host sends its time as init opens the control
 	// port: init sets the clock from it before it starts the process, which
 	// would otherwise see the CMOS stub's whole seconds.
@@ -474,6 +485,9 @@ type Exec struct {
 	Rows   uint16 `json:"rows,omitempty"`
 	Cols   uint16 `json:"cols,omitempty"`
 	Detach bool   `json:"detach,omitempty"`
+	// Privileged gives the command every capability but CAP_SYS_BOOT,
+	// whatever the container's are.
+	Privileged bool `json:"privileged,omitempty"`
 }
 
 // ExecHello is the first line on each runwhp exec connection.

@@ -75,6 +75,8 @@ type runOptions struct {
 	stopTimeout string
 	privileged  bool
 	capAdd      listFlag
+	capDrop     listFlag
+	securityOpt listFlag
 	groupAdd    listFlag
 
 	healthCmd, healthInterval, healthTimeout              string
@@ -146,6 +148,8 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.StringVar(&o.stopTimeout, "stop-timeout", "", "")
 	fs.BoolVar(&o.privileged, "privileged", false, "")
 	fs.Var(&o.capAdd, "cap-add", "")
+	fs.Var(&o.capDrop, "cap-drop", "")
+	fs.Var(&o.securityOpt, "security-opt", "")
 	fs.StringVar(&o.healthCmd, "health-cmd", "", "")
 	fs.StringVar(&o.healthInterval, "health-interval", "", "")
 	fs.StringVar(&o.healthTimeout, "health-timeout", "", "")
@@ -184,8 +188,12 @@ Flags:
       --stop-timeout N   seconds stop waits before SIGKILL, unless told (default 10)
       --privileged       give the container its cgroup read-write, with controllers to
                          delegate, /sys read-write, and the FUSE, TUN and kmsg devices
-      --cap-add CAP      a capability the container needs (repeatable): it has all but
-                         SYS_BOOT without asking, which is refused
+      --cap-add CAP      give the container a capability Docker's default ones lack,
+                         SYS_PTRACE or NET_ADMIN say, or ALL (repeatable); not SYS_BOOT
+      --cap-drop CAP     take a default capability away, or ALL (repeatable)
+      --security-opt O   no-new-privileges keeps setuid programs from giving privileges;
+                         systempaths=unconfined leaves /proc and /sys unmasked and
+                         writable (repeatable)
       --health-cmd CMD   check the container's health by running CMD in it with /bin/sh,
                          over the image's HEALTHCHECK; healthy if it exits 0
       --health-interval D  time between checks (default 30s); and --health-timeout D
@@ -403,8 +411,13 @@ type runSpec struct {
 	stopTimeout *int
 	health      healthOverrides
 	privileged  bool
-	capAdd      []string // as parseCapAdd returns them
-	groupAdd    []string // names or gids
+	// What confines the container, unless it is privileged: see confine.
+	capAdd        []string
+	capDrop       []string
+	security      container.SecurityOpts
+	maskedPaths   []string
+	readonlyPaths []string
+	groupAdd      []string // names or gids
 	// exclusiveVolumes gives the container its volumes' disks, and never
 	// shares them: the BuildKit builder's overlayfs cannot have its upper
 	// layer on a shared volume's FUSE.
@@ -475,7 +488,7 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 	if s.stopSignal, err = parseStopSignal(o.stopSignal); err != nil {
 		return s, err
 	}
-	if s.capAdd, err = parseCapAdd(o.capAdd); err != nil {
+	if err = s.confine(o.capAdd, o.capDrop, o.securityOpt); err != nil {
 		return s, err
 	}
 	if o.stopTimeout != "" {
@@ -585,7 +598,11 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		cfg.StopSignal = s.stopSignal
 	}
 	cfg.StopTimeout = s.stopTimeout
-	cfg.Privileged, cfg.CapAdd = s.privileged, s.capAdd
+	cfg.Privileged, cfg.Confined, cfg.CapAdd, cfg.CapDrop = s.privileged, true, s.capAdd, s.capDrop
+	cfg.SecurityOpt, cfg.NoNewPrivileges = s.security.Given, s.security.NoNewPrivileges
+	if !s.privileged {
+		cfg.MaskedPaths, cfg.ReadonlyPaths = s.maskedPaths, s.readonlyPaths
+	}
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
 	cfg.Entrypoint, cfg.Cmd = process.Entrypoint, process.Cmd
 	cfg.GroupAdd = s.groupAdd

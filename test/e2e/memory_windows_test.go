@@ -49,7 +49,8 @@ echo before $(normal)
 head -c %d /dev/urandom | tee /t/f | md5sum
 md5sum </t/f
 echo after $(normal)`, size)
-	r := run(t, "-m", "6g", "--tmpfs", "/t:size=1g", alpine, "sh", "-c", script)
+	// /proc/iomem shows its addresses to CAP_SYS_ADMIN alone.
+	r := run(t, "--cap-add", "SYS_ADMIN", "-m", "6g", "--tmpfs", "/t:size=1g", alpine, "sh", "-c", script)
 	if r.code != 0 {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}

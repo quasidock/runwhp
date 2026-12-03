@@ -190,6 +190,7 @@ func (v *VM) process(cfg *container.Config, p *Process) error {
 	}
 	cfg.Network = p.Network
 	cfg.HideMountPoints = true
+	cfg.Confine() // as BuildKit runs a step
 	for _, h := range p.Hosts {
 		line, gateway, err := netstack.HostsLine(h)
 		if err != nil {

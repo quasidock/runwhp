@@ -346,7 +346,7 @@ services:
 	if !reflect.DeepEqual(c.DNS, []string{"1.1.1.1"}) || !reflect.DeepEqual(c.DNSSearch, []string{"corp.test"}) || !reflect.DeepEqual(c.DNSOptions, []string{"ndots:2"}) {
 		t.Errorf("dns %q, dns_search %q, dns_opt %q", c.DNS, c.DNSSearch, c.DNSOptions)
 	}
-	for _, want := range []string{"cap_add cap_sys_boot is ignored", "cap_drop is ignored", "init is ignored", "read_only is ignored",
+	for _, want := range []string{"cap_add cap_sys_boot is ignored", "init is ignored", "read_only is ignored",
 		"logging driver syslog is runwhp's local log here", "deploy.resources.reservations is ignored"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no warning saying %q in:\n%s", want, all)

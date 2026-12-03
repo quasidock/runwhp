@@ -198,11 +198,7 @@ func TestDockerRun(t *testing.T) {
 	if out := d.dok("run", "--rm", "--dns", "192.0.2.53", "--dns-search", "corp.test", "--dns-option", "timeout:1", img, "cat", "/etc/resolv.conf"); out != "nameserver 192.0.2.53\nsearch corp.test\noptions timeout:1\n" {
 		t.Errorf("resolv.conf: %q", out)
 	}
-	// A capability the container has anyway, and one it does not give up,
-	// which the API says.
-	if r := d.docker1("run", "--rm", "--cap-add", "SYS_PTRACE", "--cap-drop", "CHOWN", img, "true"); r.code != 0 || !strings.Contains(r.stderr, "--cap-drop is ignored") {
-		t.Errorf("--cap-add SYS_PTRACE: %+v", r)
-	}
+
 	before := d.dok("ps", "-aq")
 	for _, tc := range []struct {
 		args []string

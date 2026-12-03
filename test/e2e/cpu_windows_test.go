@@ -103,14 +103,14 @@ echo $before $after`
 
 // TestCPUExit checks the container's exit code, from the last CPU, and a
 // reset requested from a CPU other than the first: init's, once the
-// container has moved every thread of init there. The container cannot
-// reset the machine itself (TestNoReboot).
+// container has moved every thread of init there, which takes CAP_SYS_NICE.
+// The container cannot reset the machine itself (TestNoReboot).
 func TestCPUExit(t *testing.T) {
 	parallel(t)
 	expect(t, run(t, "--cpus", cpus(t, 4), debian, "taskset", "-c", "3", "sh", "-c", "echo out; exit 3"), "out\n", 3)
 
 	start := time.Now()
-	r := run(t, "--cpus", "4", debian, "sh", "-c", "taskset -a -p -c 2 1 >/dev/null && echo moved; exit 5")
+	r := run(t, "--cap-add", "SYS_NICE", "--cpus", "4", debian, "sh", "-c", "taskset -a -p -c 2 1 >/dev/null && echo moved; exit 5")
 	expect(t, r, "moved\n", 5)
 	if d := time.Since(start); d > 15*time.Second {
 		t.Errorf("the run took %v", d)
@@ -167,8 +167,7 @@ func tail(s string, n int) string {
 // INIT and SIPI again.
 func TestCPUHotplug(t *testing.T) {
 	parallel(t)
-	r := run(t, "--cpus", cpus(t, 4), alpine, "sh", "-c", `mount -o remount,rw /sys
-echo 0 > /sys/devices/system/cpu/cpu2/online; cat /sys/devices/system/cpu/online
+	r := run(t, "--privileged", "--cpus", cpus(t, 4), alpine, "sh", "-c", `echo 0 > /sys/devices/system/cpu/cpu2/online; cat /sys/devices/system/cpu/online
 echo 1 > /sys/devices/system/cpu/cpu2/online; cat /sys/devices/system/cpu/online`)
 	expect(t, r, "0-1,3\n0-3\n", 0)
 }
