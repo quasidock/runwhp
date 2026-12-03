@@ -1148,3 +1148,32 @@
 - **Who removes a `--rm` container is a race** between the runwhp that ran it
   and any that lists the containers, once the lock is given up. Whoever finds
   it gone has to finish what it would have done after removing it.
+- **Dropping capabilities does not hold root back by itself.** With none, uid
+  0 can still write `/proc/sys/kernel/core_pattern`, whose owner it is, and have
+  the kernel run a program with every capability. Docker's masked and
+  read-only paths are half of the confinement, not an extra.
+- **The bounding set is enough to take capabilities away, and is a thread's.**
+  A process gets that of the thread that forks it. What it executes as root has
+  no more than the set, and as another user none. Go's `ForkExec` cannot set it,
+  so init forks from a locked goroutine, whose thread ends with it. It must not
+  be init's first thread, whose state `/proc/1/status` shows.
+- **Docker, recorded with 29.10.1:** an added capability wins over a dropped
+  one; `--privileged` ignores both flags, but `no-new-privileges` holds for
+  privileged containers and `exec --privileged` all the same.
+  `systempaths=unconfined` reaches the API not in `SecurityOpt`, but as empty,
+  non-null `MaskedPaths` and `ReadonlyPaths`. `--read-only` covers `/etc/hosts`
+  and its like. `update --cpus 0` changes nothing, and `--pids-limit -1` is no
+  limit.
+- **A limit on open files set on a process of Go's as it starts is undone by
+  it:** Go raises its soft limit to the hard one in `os`'s initialisation. Init
+  waits for the process to say it is up before it sets the limits, and the
+  process then executes the command by a raw `execve`, since `syscall.Exec`
+  puts back the limit it started with.
+- **An empty SETTINGS frame, sent at once, satisfies gRPC's 20 s.** The server
+  behind it sends its own later, and gRPC's server passes over the
+  acknowledgement of one it did not send. Neither Compose nor buildx had another
+  deadline within 90 s.
+- **A container's CAP_MKNOD reaches its VM's disks.** Docker's default set has
+  it, and its device cgroup is what stops it there; runwhp has none. A
+  block node for a layer's disk, made in a container, was read. The disks are
+  the VM's own, and the host opens layers read-only.

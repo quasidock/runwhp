@@ -19,7 +19,8 @@ network of the user's reach each other by name, as on Docker's user-defined
 networks, with no daemon between them. Containers are kept
 after they stop, can run in the background, and can be started again,
 stopped, signalled, attached to and run more commands in, and started
-again by Docker's restart policies, which `update` changes; runwhp's
+again by Docker's restart policies, which `update` changes; they have
+Docker's capabilities, and its flags for those and for limits. runwhp's
 daemon, which Windows starts at boot and logon, starts them as Docker's
 daemon does, and runs them in a logon of its own that outlives the
 user's. As Windows signs out or shuts down, they are stopped, not killed.
@@ -197,7 +198,12 @@ A container's files:
 | `--stop-signal` | the image's, else SIGTERM | The signal `stop` sends first |
 | `--stop-timeout` | `10` | Seconds `stop` and `restart` wait before SIGKILL, unless `-t` says |
 | `--privileged` | off | What Docker's `--privileged` gives that a guest of the container's own can: its cgroup at `/sys/fs/cgroup` read-write, with the cpu, cpuset, io, memory and pids controllers to delegate, as docker:dind and BuildKit use them; `/sys` read-write; and `/dev/fuse`, `/dev/net/tun` and `/dev/kmsg`. Not the guest's other devices, which are runwhp's, nor CAP_SYS_BOOT: a reboot would end the VM. See **Cgroups** under [Containers](#containers) |
-| `--cap-add` | all but SYS_BOOT | A capability the container needs, `SYS_PTRACE` or `ALL` say; repeatable. It has every one but CAP_SYS_BOOT without asking, its VM being its own, so this changes nothing but what `docker inspect` shows. `SYS_BOOT` is refused: the container could end its VM under runwhp |
+| `--cap-add`, `--cap-drop` | Docker's 14 capabilities | Add a capability to the container's, or take one away: `NET_ADMIN` or `ALL`, say; repeatable. See [Capabilities and limits](#capabilities-and-limits) |
+| `--security-opt` | | `no-new-privileges[:true\|false]` keeps setuid programs from giving privileges; `systempaths=unconfined` leaves `/proc` and `/sys` unmasked and writable; repeatable |
+| `--read-only` | off | Make the container's root file system read-only, but for what is mounted in it |
+| `--shm-size` | `64m` | `/dev/shm`'s size |
+| `--sysctl` | | `NAME=VALUE`: set a kernel parameter, any one; repeatable |
+| `--ulimit` | | `NAME=SOFT[:HARD]`: a resource limit of the container's process and every `exec`, `nofile` say; `-1` is none; repeatable |
 | `-i`, `--interactive` | off | Pass stdin to the container. Without it, the container reads `/dev/null`. In the background, without a file or pipe for stdin, the container's input is open to `attach` |
 | `-t`, `--tty` | off | Run the container on a pseudo-terminal of the console's size, with stderr merged into stdout. With `-i`, stdin must be a console, and keys go to the container raw. `-it` works as a shorthand |
 | `--entrypoint` | image's | Replace the entrypoint; `""` removes it. Also drops the image's command, as in Docker |
@@ -206,7 +212,8 @@ A container's files:
 | `-u`, `--user` | image's, else root | `name`, `uid`, `name:group` or `uid:gid`, resolved against the image's `/etc/passwd` and `/etc/group` |
 | `--group-add` | none | Another group for the container's process and every `exec`, whoever its user, by name or gid; repeatable |
 | `-m`, `--memory` | half this machine's memory | Guest RAM, from `128m` up to this machine's memory. A guest takes only the memory it touches; see [Memory](#memory) |
-| `--cpus` | the host's, up to 4 | vCPUs, a whole number up to the host's logical processors, at most 64. Unlike Docker's `--cpus`, it counts processors rather than setting a quota, so `1.5` is refused |
+| `--cpus` | the host's, up to 4 | CPUs' worth of processor time, from `0.01` to the host's logical processors, at most 64: that many vCPUs, rounded up, and for a fraction a quota too. `--cpu-quota` and `--cpu-period` say it in microseconds |
+| `--pids-limit` | none | How many processes and threads the container may have at once; `0` and `-1` are no limit |
 | `--hostname` | the ID's first 12 digits | Hostname, also in `/etc/hostname` and `/etc/hosts` |
 | `--network`, `--net` | `user` | `user` gives the container a network of its own through runwhp; `none` leaves it only loopback; a network's name puts it on that network, with the containers there, as `name=NAME,alias=ALIAS,ip=ADDRESS` does with an alias and an address; repeatable for networks of the user's. See **User-defined networks** under [Networking](#networking) |
 | `--network-alias` | | Another name for the container on its first network; repeatable |
@@ -276,7 +283,7 @@ its ID, its name, or any unique prefix of its ID.
 | `restart [-t SECONDS] CONTAINER...` | `stop`, then `start` |
 | `pause CONTAINER...`, `unpause CONTAINER...` | Freeze every process in a running container, and thaw them; see **Pausing** below |
 | `kill [-a] CONTAINER [SIGNAL]` | Send a signal, by name or number, to the container's process, or with `-a` to every process in it. The default is SIGTERM, as with runc; Docker's `kill` sends SIGKILL. A created container ends without starting |
-| `exec [-i] [-t] [-d] [-e] [-w] [-u] CONTAINER COMMAND...` | Run another command in a running container |
+| `exec [-i] [-t] [-d] [-e] [-w] [-u] [--privileged] CONTAINER COMMAND...` | Run another command in a running container, held to the container's capabilities and limits; `--privileged` gives it every capability but SYS_BOOT |
 | `logs [-f] [-t] [-n N] [--since TIME] [--until TIME] CONTAINER` | Print a container's output as its log holds it: `-t` with the time each line was written, `-n` the last N lines, `--since` and `--until` the lines written in a window, given as a date and time, Unix seconds, or a duration before now such as `10m` |
 | `list [-q] [-f FILTER]... [--format table\|json]` | List containers, newest first, or those that match Docker's filters; see **Labels and filters** below |
 | `state CONTAINER` | Describe a container as JSON: runc's fields (`ociVersion`, `id`, `status`, `pid`, `bundle`), then runwhp's own |
@@ -285,6 +292,7 @@ its ID, its name, or any unique prefix of its ID.
 | `port CONTAINER [PORT]` | List a running container's published ports as they were bound, or where one is |
 | `delete [-f] [-v] CONTAINER...` | Remove containers, with their writable layers and logs, and with `-v` their anonymous volumes, which otherwise stay until `volume prune`. A running one needs `-f`, which kills it first |
 | `rename CONTAINER NAME` | Rename a container |
+| `update [--restart POLICY] [--cpus N] [--pids-limit N] [-m SIZE] CONTAINER...` | Change containers' restart policy, CPUs, pids limit and memory; see **Restarting** and [Capabilities and limits](#capabilities-and-limits) |
 
 A container made without `--name` gets one, an adjective and a noun, as
 Docker's do: `brisk_heron`.
@@ -312,7 +320,7 @@ without `-f` are refused, with Docker's words, and `list` shows
 `Up 3 minutes (Paused)`. `kill` thaws the container once its signal is
 sent, so that the signal is taken, as `docker kill` does, and so `stop`,
 `restart` and `delete -f` work as on a running one. A process that leaves
-the cgroup, which a container's root can do, is not paused.
+the cgroup, which a privileged container's root can do, is not paused.
 
 **Cgroups.** The container sees that cgroup at `/sys/fs/cgroup`, as the
 root of a cgroup namespace of its own, as Docker's containers see theirs:
@@ -451,8 +459,8 @@ file or pipe goes to the first run only.
 changes containers' restart policy, as `docker update --restart` does: a
 running container goes on, and the new policy decides what follows when
 its process ends; one waiting to start again starts, or stops, by it. A
-container run with `--rm` is refused, in Docker's words. runwhp changes
-nothing else of a container once it is made.
+container run with `--rm` is refused, in Docker's words. `update` also
+changes a container's [limits](#capabilities-and-limits).
 
 **Healthchecks.** The runwhp running a container checks its health as
 Docker's daemon does: the image's `HEALTHCHECK`, or `--health-cmd` and the
@@ -498,6 +506,72 @@ every key given must match.
 and such a container cannot be started again, nor given `--restart`. Other containers stay until
 `delete`; in Git Bash, `runwhp delete $(runwhp list -q)` removes every one
 that is not running.
+
+### Capabilities and limits
+
+**What changed in iteration 33.** A container had every capability but
+SYS_BOOT. A new one has Docker's defaults, so what worked only for the others
+now fails, as it does with Docker:
+
+| What fails | What gives it back |
+| --- | --- |
+| `mount` | `--cap-add SYS_ADMIN` |
+| `ip link`, `iptables` | `--cap-add NET_ADMIN` |
+| `date -s` | `--cap-add SYS_TIME` |
+| `strace -p` on another user's process | `--cap-add SYS_PTRACE` |
+| `sysctl -w`, `drop_caches` | `--sysctl`, or `--security-opt systempaths=unconfined` |
+| any of them | `--privileged` |
+
+A container made before keeps what it had, until it is made again.
+
+**Capabilities.** The container's process, its `exec`s, its healthcheck and a
+build's `RUN` steps have Docker's 14 by default: CHOWN, DAC_OVERRIDE, FOWNER,
+FSETID, KILL, SETGID, SETUID, SETPCAP, NET_BIND_SERVICE, NET_RAW, SYS_CHROOT,
+MKNOD, AUDIT_WRITE and SETFCAP. `--cap-add` and `--cap-drop` combine as
+Docker's do: an added one wins over a dropped one, `--cap-add ALL` gives all but
+those dropped, and `--cap-drop ALL` leaves those added. A user other than root
+has none, but can use those of setuid programs and files, unless
+`--security-opt no-new-privileges`. SYS_BOOT, with which a container could end
+its VM under runwhp, is refused, and not in `ALL`. A privileged container has
+every other one, whatever these flags say.
+
+**Masked paths.** `/proc/kcore`, `/proc/keys`, `/sys/firmware` and the others
+Docker hides are hidden, and `/proc/sys`, `/proc/sysrq-trigger` and the others
+it makes read-only are read-only. Without that, root could have the kernel run
+a program with every capability, through `kernel.core_pattern`, whatever its
+own are. There are no seccomp or AppArmor profiles.
+
+**The network.** As with Docker, a user other than root can listen on ports
+below 1024, and ping.
+
+**`--read-only`** holds for `/etc/hosts`, `/etc/hostname` and
+`/etc/resolv.conf` too. `/dev`, `/dev/shm`, volumes, bind mounts and `--tmpfs`
+stay writable, and `cp` copies into those alone.
+
+**`--sysctl`** takes any parameter, `vm.max_map_count` included, where Docker
+takes only those of a namespace: the kernel is the container's own. One that
+cannot be set fails the start.
+
+**`--ulimit`.** By default a process may open 1024 files, and up to 1,048,576 if
+it asks, and there is no limit on processes. A container given `--ulimit` takes
+some 3 ms more to start, and 2 ms more for each `exec`.
+
+**CPUs and processes.** `--cpus 1.5` gives the guest 2 vCPUs, and the
+container's processes together 1.5 CPUs' worth of time, as `cpu.max` on
+their cgroup. `--pids-limit` is `pids.max` there. A kernel of yours without the
+cgroup controller for one fails the start.
+
+**Changing them.** `update --cpus` and `update --pids-limit` change a running or
+paused container at once. `update --memory`, and more CPUs than its VM has,
+change a stopped or a created one, and are refused for one that runs; then
+nothing changes, the restart policy included.
+
+```powershell
+.\out\runwhp.exe run -d --name web --cap-drop ALL --cap-add NET_BIND_SERVICE `
+    --security-opt no-new-privileges --read-only --tmpfs /tmp `
+    --pids-limit 100 --cpus 0.5 -p 8080:80 my/web
+.\out\runwhp.exe update --cpus 1 --pids-limit 200 web
+```
 
 ### The daemon
 
@@ -1539,9 +1613,9 @@ longer has are warned of, and `--remove-orphans` removes them.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `group_add`, `mem_limit`, `cpus` and `deploy.resources.limits` (`cpus` rounded up to whole vCPUs), `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`; profiles are warned of), `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
 | Refused, before anything is made | `network_mode` other than `none` or `bridge`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, `ipam`, `internal` and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `ssh`, `additional_contexts`, `cache_to`, other platforms, and git or URL contexts; lifecycle hooks, `provider`, `models` and `jobs` |
-| Ignored, with a warning | `cap_drop`, `security_opt`, `ulimits`, `sysctls`, `shm_size`, `init`, `userns_mode`, the `oom_*`, `pids_limit`, the CPU shares, sets and quotas, `blkio_config`, `mem_reservation`, `memswap_limit`, `read_only`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
+| Ignored, with a warning | seccomp and AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
 `--module`, and with half this machine's memory and up to 4 vCPUs unless a
@@ -1606,9 +1680,9 @@ prints a create's warnings:
 
 | | |
 | --- | --- |
-| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus` (rounded up to whole vCPUs, with a warning), `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt label=...` (SELinux's, which change nothing) and `seccomp=unconfined`, `apparmor=unconfined` and `no-new-privileges=false` (the container has none of them), `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host` and `container:`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--cpu-quota`, `--sysctl`, `--security-opt` other than labels and `seccomp`, `apparmor` or `no-new-privileges` unconfined, `--runtime` other than runwhp, SCTP ports, `--pids-limit`, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
-| Warned of | `--cap-drop` (the container keeps them), `--init` (runwhp's init is always there), `--shm-size`, `--oom-score-adj`, `--ulimit`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns`, `--read-only` |
+| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `label=...` (SELinux's, which change nothing), and `seccomp=unconfined` and `apparmor=unconfined` (the container has neither), `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
+| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host` and `container:`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with a seccomp or AppArmor profile, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
+| Warned of | `--init` (runwhp's init is always there), `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI
 pulls it and asks again, so `docker run` pulls as it does against Docker. A
@@ -1760,8 +1834,9 @@ PATH or given with `--containerd`. runwhp works with neither unless asked.
   memory and CPUs in its Windows section, destinations as Windows paths and
   no hostname but in an annotation; the shim reads it that way, and reads a
   Linux spec, as ctr writes one, too. `--memory` sizes the guest's RAM and
-  `--cpus` counts vCPUs, rounded up, as `runwhp run` takes them; without
-  them, runwhp's defaults apply. `-u` takes a name, or a uid with a group:
+  `--cpus` counts vCPUs, rounded up, with no quota; without
+  them, runwhp's defaults apply. Capabilities are the spec's bounding set;
+  the spec's other limits are passed over. `-u` takes a name, or a uid with a group:
   containerd resolves a uid alone through a host mount of the image, which
   fails.
 - **The network.** nerdctl's own networks need HNS, which needs an

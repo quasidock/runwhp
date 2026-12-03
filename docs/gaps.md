@@ -34,8 +34,6 @@
 - The daemon starts containers four at a time, in no order: not as their
   links or compose's `depends_on` would have them, as Docker's does with
   links.
-- `update` changes only the restart policy: `docker update`'s resources
-  are refused.
 - While the daemon runs, a container that binds a folder on a mapped
   network drive, or a drive `subst` made, is started in the session that
   asked, as without the daemon, as only that logon has the drive. A UNC
@@ -207,8 +205,8 @@
   more transfers stalled: 1,800 with three pairs of guests at once, each under
   about 6 s, and 1,018 one at a time, each under 1.2 s. Neither iteration 31's
   MSI-X nor an older bug is ruled out.
-- A `--rm` container whose runwhp died is removed when something lists the
-  containers, but its anonymous volumes stay, until `volume prune`.
+- A `--rm` container whose runwhp died is removed, with its anonymous
+  volumes, only when something lists the containers.
 - `network connect` and `disconnect` refuse a running container: its VM
   cannot take or give up a network device while it runs. A created
   container's VM is booted again for them.
@@ -226,8 +224,8 @@
 - nerdctl's containers, and build steps, cannot join a user-defined
   network.
 - DNS on a user-defined network answers at `127.0.0.11` through a table
-  of runwhp's own in nftables, which the container's root can remove, as
-  `nft flush ruleset` does; resolv.conf then names a server that does not
+  of runwhp's own in nftables, which a container's root with CAP_NET_ADMIN
+  can remove, as `nft flush ruleset` does; resolv.conf then names a server that does not
   answer. Docker's rules in a container's namespace can be removed so
   too. On a kernel without nftables' NAT, resolv.conf names the gateway,
   as before iteration 26. Answers live 60 s, not 600. A name no container
@@ -254,7 +252,7 @@
   unless an address is given, where Docker publishes them on every
   address.
 - `compose build` builds one service after another, a step at a time, where
-  BuildKit builds them at once. `cpus` is rounded up to whole vCPUs.
+  BuildKit builds them at once.
 - There is no `compose watch`, `top`, `events`, `cp`, `attach`, `stats`,
   `wait`, `scale`, `export`, `commit`, `publish` or `alpha`, and no
   animated progress: compose writes Docker Compose's plain progress lines,
@@ -336,10 +334,6 @@
   BuildKit is its daemon's. Its first build pulls `moby/buildkit` from
   Docker Hub, and boots it, a few seconds; an idle builder holds what its
   page cache keeps, until the server stops.
-- The first `docker compose build` fails if the builder takes over 20 s to
-  start, on a slow connection, say: `failed to list workers: ... error reading
-  server preface: file already closed`. The start goes on behind it, and the
-  same command then works.
 - The builder's cache limits are set from the room free on the store's
   disk as the builder starts, and do not follow it as it changes.
 - A FROM image in runwhp's store wins over its registry, as with Docker,
@@ -352,9 +346,18 @@
 - A privileged container has no CAP_SYS_BOOT, none of the guest's devices
   but FUSE, TUN and the kernel log, and no host devices or `--device`: the
   VM is the container's, not the host's.
-- There is no `--cap-drop`: a container's root, and what has file
-  capabilities in it, keep every capability but CAP_SYS_BOOT, whatever
-  `docker run --cap-drop` asks, which is warned of.
+- There is no seccomp or AppArmor profile, nor a device cgroup: CAP_MKNOD,
+  which Docker's default set has, makes nodes for the guest's own disks, so a
+  container's root can read and write its VM's, image layers being read-only.
+  `--cap-drop MKNOD` or `ALL` takes it away.
+- A container made before iteration 33 keeps every capability but CAP_SYS_BOOT,
+  and unmasked paths, until it is made again.
+- `update` cannot change a running container's memory, nor give it more CPUs
+  than its VM has.
+- nerdctl's containers have the spec's bounding set, and pass over its
+  `noNewPrivileges`, which containerd sets for every container, its rlimits,
+  sysctls, masked and read-only paths and read-only root, and its pids
+  limit and CPU quota.
 - The API reports runwhp's own log as `json-file`, Docker's default, as
   docker-py looks for it; it is not Docker's JSON-lines file, so tools
   that read Docker's log files themselves, rather than through the API,
@@ -365,7 +368,8 @@
 - `top` lists the guest's processes, with the guest's PIDs, where
   Docker's lists the host's, and takes `ps` options `-ef` and `aux`
   alone. It runs no `ps`: init reads its `/proc`.
-- The API's `update` changes only a restart policy. It has no image search,
+- The API's `update` changes a restart policy, CPUs, a pids limit and memory,
+  and refuses `--cpuset-*` and a quota of -1. The API has no image search,
   `attach/ws`, checkpoints, plugins or swarm. A classic build, as
   `docker build` makes without buildx, refuses secrets and ssh,
   `--cache-from`, `--output` and a git or URL context; with buildx,
@@ -381,7 +385,7 @@
 - The API's `system df` gives Docker 29's usage objects and the older
   lists, but not the kernels runwhp's own `system df` counts. Its stats
   give a container's memory used and cached, not the guest's other cgroup
-  figures, nor a pids limit.
+  figures, nor the pids limit.
 - The API answers every version from 1.40 to 1.56 with 1.56's shapes; a
   client of an older version may find fields it does not know.
 - A healthcheck runs through `exec`'s server, so it needs vsock in the
@@ -486,7 +490,7 @@
   CAP_SYS_BOOT, as Docker containers do, and `reboot -f` fails with EPERM.
   `--cap-add SYS_BOOT` is refused. It shares init's PID namespace,
   so it can see init and signal it, though init ignores the signals.
-- `--cpus` is a count, not Docker's quota, and there is no `--cpuset-cpus`.
+- There is no `--cpuset-cpus`.
 - Image layers, the network, the console and the vsock device have one
   virtqueue, or one each way, which every vCPU shares, and whose interrupt
   comes to one vCPU. Reads of a layer that the guest has not cached, and the
@@ -511,7 +515,8 @@
   each container holds for as long as it runs: 128 MiB with 8 GiB of
   RAM. Hot-plugging memory (virtio-mem) would avoid it.
 - The guest's clock follows the host's, but only every minute and when
-  Windows resumes: a container that sets its own clock has it put back.
+  Windows resumes: a container that sets its own clock, with CAP_SYS_TIME,
+  has it put back.
   The resume hook is untested: the test machine's Modern Standby never
   paused a container, and it has no other sleep state.
 - With `RUNWHP_CLOCK_SYNC=0`, the guest keeps the CMOS stub's whole

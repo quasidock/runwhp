@@ -1,5 +1,17 @@
 # Status
 
+- **Iteration 33** (2026-12-03): Docker's privileges and limits. A container
+  that is not privileged has Docker's 14 capabilities and masked paths, where
+  it had every capability but SYS_BOOT: `mount`, `ip link`, `iptables`,
+  `date -s` and `sysctl -w` now need what they need with Docker. A container
+  made before keeps what it had. `run`, the Engine API and compose take
+  `--cap-drop`, `--security-opt no-new-privileges`, `--read-only`,
+  `--shm-size`, `--sysctl`, `--ulimit`, fractional `--cpus` and
+  `--pids-limit`; `exec` takes `--privileged`; and `update` changes a running
+  container's CPUs and pids limit, and a stopped one's memory. The first
+  `docker compose build` waits for a builder that is slow to start. See
+  [Capabilities and limits](../README.md#capabilities-and-limits) and
+  [Iteration 33 results](#iteration-33-results).
 - **Iteration 32** (2026-12-03): bind mounts their user can write. A dev
   container's `remoteUser`, `vscode` in Microsoft's images, owns the workspace
   and can write to it, `chmod` in it and use git there, with no `sudo` and no
@@ -3152,3 +3164,67 @@ files in and out of delegated mounts, after a stop, a start and `cp`, git in a
 repository made on Windows, a watcher's created file, capabilities and groups
 through `run`, the Engine API and compose, and the Dev Containers CLI's
 workspaces with and without buildx.
+
+## Iteration 33 results
+
+Measured on the test machine from Git Bash, the store on `C:`, in turn with
+iteration 32's build, cea5af9, whose containers ran beside this one's. Medians
+of 120 runs of each, in two sets. At most 2 ms more for `run`, and 1 ms for
+`exec`, was accepted beforehand. Two sets of 25 runs, taken first, gave 2.6 and
+1.5 ms more for `run`, the first of them over.
+
+| Measurement | Iteration 32 | Iteration 33 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 148.9 and 150.7 ms | 150.7 and 151.3 ms |
+| `exec true` | 21.1 and 20.6 ms | 21.0 and 20.7 ms |
+
+`--ulimit nofile=2000` takes 2 ms more for an `exec` and 3.5 ms more for a
+`run`, medians of 60.
+
+**What broke with Docker's capabilities.** Before any of it was committed, the
+matrix ran on a build with the capabilities and masked paths. Six tests failed,
+the same six in each of the four configurations, each using or checking a
+capability on purpose: TestClockResync, TestCapAdd, TestCPUHotplug, TestCPUExit,
+TestDockerRun and TestMemoryAboveHole. Docker in Docker, BuildKit, Dev Containers,
+Testcontainers, docker-py, Docker Compose and nerdctl passed.
+
+By hand:
+
+- nginx, postgres 17 and redis 7 with `cap_drop: [ALL]`, the capabilities
+  each needs, `read_only`, `no-new-privileges`, a pids limit and ulimits, through
+  `runwhp compose`; so too nginx-unprivileged, after the fix below.
+- A container made by iteration 32's build kept its capabilities and its
+  writable `/proc/sys` when this one started it, and that build started it
+  again after. `update --cpus` of one that iteration 32's runwhp ran was
+  refused, saying so; `update --restart` worked.
+
+The whole suite passes with the default, 1 and 16 vCPUs, and on the WSL kernel
+with its vsock modules, nerdctl's tests included: two runs of the matrix in a
+row on the final code, taking 198 and 195 s by default, 201 and 198 s with one
+vCPU, 295 and 294 s with 16, and 254 and 286 s on WSL's kernel, and nerdctl's
+tests 19-23 s each time. The run before them failed TestCPUQuota with 1 and 16
+vCPUs: the test passed `--cpu-quota` beside the `--cpus` the matrix gives every
+run, which is refused.
+
+What turned up:
+
+- **A user other than root could not open its standard streams by name**,
+  `/dev/stderr` say, as their pipes were root's. nginx-unprivileged, whose
+  error.log is one, never started. The bug is older than this iteration;
+  Docker's runc gives the pipes to the user. Fixed, for execs too.
+- **A `--rm` container whose runwhp died left its anonymous volumes behind**,
+  as was known. They now go with it. The test fails without the fix.
+- **The first `docker compose build` with a slow builder** works now: an
+  image held back for 25 s, and for 90 s, built on the first try with Compose
+  and with buildx; without the fix both fail after 20 s.
+- **The kernel's hard limit of 4096 open files** was as far as root could go,
+  without CAP_SYS_RESOURCE. It is Docker's 1,048,576 now.
+
+The new tests cover the capabilities of a process, an exec, a healthcheck and a
+`RUN` step for Docker's combinations of adds and drops; what a container's root
+cannot reach; setuid programs; ports below 1024 and pings without root; the
+read-only root, `cp` and commit; `/dev/shm`, sysctls and ulimits; the CPU quota,
+the pids limit and `update` on running, paused, stopped and created containers;
+opening the standard streams; a slow builder; and a hardened service through
+`runwhp compose` and Docker Compose. They do not cover update through an older
+runwhp, checked by hand.
