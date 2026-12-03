@@ -74,6 +74,7 @@ type runOptions struct {
 	stopSignal  string
 	stopTimeout string
 	privileged  bool
+	capAdd      listFlag
 
 	healthCmd, healthInterval, healthTimeout              string
 	healthStartPeriod, healthStartInterval, healthRetries string
@@ -142,6 +143,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.StringVar(&o.stopSignal, "stop-signal", "", "")
 	fs.StringVar(&o.stopTimeout, "stop-timeout", "", "")
 	fs.BoolVar(&o.privileged, "privileged", false, "")
+	fs.Var(&o.capAdd, "cap-add", "")
 	fs.StringVar(&o.healthCmd, "health-cmd", "", "")
 	fs.StringVar(&o.healthInterval, "health-interval", "", "")
 	fs.StringVar(&o.healthTimeout, "health-timeout", "", "")
@@ -178,6 +180,8 @@ Flags:
       --stop-timeout N   seconds stop waits before SIGKILL, unless told (default 10)
       --privileged       give the container its cgroup read-write, with controllers to
                          delegate, /sys read-write, and the FUSE, TUN and kmsg devices
+      --cap-add CAP      a capability the container needs (repeatable): it has all but
+                         SYS_BOOT without asking, which is refused
       --health-cmd CMD   check the container's health by running CMD in it with /bin/sh,
                          over the image's HEALTHCHECK; healthy if it exits 0
       --health-interval D  time between checks (default 30s); and --health-timeout D
@@ -395,6 +399,7 @@ type runSpec struct {
 	stopTimeout *int
 	health      healthOverrides
 	privileged  bool
+	capAdd      []string // as parseCapAdd returns them
 	// exclusiveVolumes gives the container its volumes' disks, and never
 	// shares them: the BuildKit builder's overlayfs cannot have its upper
 	// layer on a shared volume's FUSE.
@@ -463,6 +468,9 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 		return s, err
 	}
 	if s.stopSignal, err = parseStopSignal(o.stopSignal); err != nil {
+		return s, err
+	}
+	if s.capAdd, err = parseCapAdd(o.capAdd); err != nil {
 		return s, err
 	}
 	if o.stopTimeout != "" {
@@ -572,7 +580,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		cfg.StopSignal = s.stopSignal
 	}
 	cfg.StopTimeout = s.stopTimeout
-	cfg.Privileged = s.privileged
+	cfg.Privileged, cfg.CapAdd = s.privileged, s.capAdd
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
 	cfg.Entrypoint, cfg.Cmd = process.Entrypoint, process.Cmd
 

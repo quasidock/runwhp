@@ -225,6 +225,20 @@ func TestSpecFromCreateVolumeLabels(t *testing.T) {
 	}
 }
 
+// TestSpecFromCreateCaps takes --cap-add, for what containers have
+// already, and says it leaves --cap-drop out.
+func TestSpecFromCreateCaps(t *testing.T) {
+	req := createRun(t)
+	req.HostConfig.CapAdd, req.HostConfig.CapDrop = []string{"sys_ptrace", "CAP_NET_ADMIN"}, []string{"ALL"}
+	s, warnings, err := specFromCreate(req)
+	if err != nil || strings.Join(s.capAdd, " ") != "CAP_NET_ADMIN CAP_SYS_PTRACE" {
+		t.Errorf("%q, %v", s.capAdd, err)
+	}
+	if !strings.Contains(strings.Join(warnings, "\n"), "--cap-drop is ignored") {
+		t.Errorf("warnings %q", warnings)
+	}
+}
+
 func TestSpecFromCreateRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -232,7 +246,8 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 		want string
 	}{
 		{"seccomp profile", func(r *dcontainer.CreateRequest) { r.HostConfig.SecurityOpt = []string{"seccomp=/p.json"} }, "--security-opt seccomp=/p.json"},
-		{"cap-add", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NET_ADMIN"} }, "--cap-add"},
+		{"cap-add", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NET_ADMIN", "SYS_BOOT"} }, "--cap-add SYS_BOOT"},
+		{"an unknown capability", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NOPE"} }, `unknown capability: "CAP_NOPE"`},
 		{"host network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "host" }, "--network host"},
 		{"container network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "container:x" }, "container:x"},
 		{"dns over IPv6", func(r *dcontainer.CreateRequest) {

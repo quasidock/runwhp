@@ -408,11 +408,14 @@ func TestDevcontainerCLI(t *testing.T) {
 	concurrently(t, subtests...)
 }
 
-// devcontainerFeature is a dev container from a Dockerfile with a feature,
-// which Dev Containers builds on the Dockerfile's image.
+// devcontainerFeature is a dev container from a Dockerfile with features,
+// which Dev Containers builds on the Dockerfile's image: one of its own, and
+// one that asks for a capability, as those for Go and Rust do.
 var devcontainerFeature = map[string]string{
+	".devcontainer/ptrace/devcontainer-feature.json": `{"id": "ptrace", "version": "1.0.0", "name": "ptrace", "capAdd": ["SYS_PTRACE"], "securityOpt": ["seccomp=unconfined"]}`,
+	".devcontainer/ptrace/install.sh":                "#!/bin/sh\ntrue\n",
 	".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile"},
-  "features": {"ghcr.io/devcontainers/features/common-utils:2": {"installZsh": false, "installOhMyZsh": false, "upgradePackages": false, "username": "none"}}}`,
+  "features": {"./ptrace": {}, "ghcr.io/devcontainers/features/common-utils:2": {"installZsh": false, "installOhMyZsh": false, "upgradePackages": false, "username": "none"}}}`,
 	".devcontainer/Dockerfile": "FROM alpine:3.20\nRUN echo from-dockerfile > /etc/marker\n",
 }
 
@@ -471,6 +474,11 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 	}
 	if name == "feature" && !strings.Contains(ex.stdout, "from-dockerfile") {
 		t.Errorf("the Dockerfile's image was not used: %q", ex.stdout)
+	}
+	if name == "feature" {
+		if got := d.dok("inspect", "-f", "{{.HostConfig.CapAdd}}", outcome["containerId"].(string)); strings.TrimSpace(got) != "[CAP_SYS_PTRACE]" {
+			t.Errorf("the feature's capability: %q", got)
+		}
 	}
 	if b, err := os.ReadFile(filepath.Join(ws, "written")); err != nil || string(b) != "from-the-container\n" {
 		t.Errorf("the workspace as the host sees it: %q, %v", b, err)

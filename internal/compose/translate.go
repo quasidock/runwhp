@@ -55,6 +55,7 @@ type Container struct {
 	StopSignal  string
 	StopTimeout *int // seconds
 	Privileged  bool
+	CapAdd      []string // as --cap-add takes them
 	StorageSize string
 	Labels      map[string]string // the service's own
 	LogDriver   string            // local or none
@@ -193,7 +194,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		key string
 		set bool
 	}{
-		{"cap_add", len(s.CapAdd) > 0}, {"cap_drop", len(s.CapDrop) > 0},
+		{"cap_drop", len(s.CapDrop) > 0},
 		{"security_opt", len(s.SecurityOpt) > 0}, {"ulimits", len(s.Ulimits) > 0}, {"sysctls", len(s.Sysctls) > 0},
 		{"shm_size", s.ShmSize != 0}, {"init", s.Init != nil && *s.Init}, {"userns_mode", s.UserNSMode != ""},
 		{"oom_kill_disable", s.OomKillDisable}, {"oom_score_adj", s.OomScoreAdj != 0}, {"pids_limit", s.PidsLimit != 0},
@@ -209,6 +210,14 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		if f.set {
 			ignore(f.key)
 		}
+	}
+
+	for _, name := range s.CapAdd {
+		if strings.TrimPrefix(strings.ToUpper(name), "CAP_") == "SYS_BOOT" {
+			pr.warn("service %q: cap_add %s is ignored: the container could end its VM under runwhp", s.Name, name)
+			continue
+		}
+		c.CapAdd = append(c.CapAdd, name)
 	}
 
 	c.Memory = int64(s.MemLimit)

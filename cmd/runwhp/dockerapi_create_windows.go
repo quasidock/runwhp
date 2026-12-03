@@ -62,6 +62,9 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.stopSignal, err = parseStopSignal(cfg.StopSignal); err != nil {
 		return s, nil, badRequest("%v", err)
 	}
+	if s.capAdd, err = parseCapAdd(hc.CapAdd); err != nil {
+		return s, nil, badRequest("%v", err)
+	}
 	if cfg.StopTimeout != nil && *cfg.StopTimeout < 0 {
 		// Docker's -1 waits forever; runwhp's stop always ends.
 		return s, nil, badRequest("StopTimeout %d: runwhp waits a whole number of seconds, 0 or more", *cfg.StopTimeout)
@@ -138,6 +141,9 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if hc.Init != nil && *hc.Init {
 		warn("--init: runwhp's own init is always the container's PID 1's parent, reaping what it leaves")
 	}
+	if len(hc.CapDrop) > 0 {
+		warn("--cap-drop is ignored: the container keeps every capability but CAP_SYS_BOOT, in a VM of its own")
+	}
 	if hc.ShmSize != 0 {
 		warn("--shm-size: /dev/shm is a tmpfs as large as the guest's memory allows")
 	}
@@ -185,7 +191,7 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 			refused = append(refused, what)
 		}
 	}
-	add(len(hc.CapAdd) > 0, "--cap-add")
+
 	add(len(hc.Devices) > 0, "--device")
 	add(len(hc.DeviceRequests) > 0, "--gpus")
 	add(len(hc.DeviceCgroupRules) > 0, "--device-cgroup-rule")

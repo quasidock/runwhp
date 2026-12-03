@@ -319,7 +319,8 @@ services:
   a:
     image: a
     privileged: true
-    cap_add: [NET_ADMIN]
+    cap_add: [NET_ADMIN, cap_sys_boot]
+    cap_drop: [ALL]
     init: true
     dns: [1.1.1.1]
     dns_search: [corp.test]
@@ -334,8 +335,8 @@ services:
 	if err := pr.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Privileged {
-		t.Error("privileged was not taken")
+	if !c.Privileged || !reflect.DeepEqual(c.CapAdd, []string{"NET_ADMIN"}) {
+		t.Errorf("privileged %v, cap_add %q", c.Privileged, c.CapAdd)
 	}
 	all := strings.Join(pr.Warnings, "\n")
 	if strings.Contains(all, "privileged") {
@@ -344,7 +345,7 @@ services:
 	if !reflect.DeepEqual(c.DNS, []string{"1.1.1.1"}) || !reflect.DeepEqual(c.DNSSearch, []string{"corp.test"}) || !reflect.DeepEqual(c.DNSOptions, []string{"ndots:2"}) {
 		t.Errorf("dns %q, dns_search %q, dns_opt %q", c.DNS, c.DNSSearch, c.DNSOptions)
 	}
-	for _, want := range []string{"cap_add is ignored", "init is ignored", "read_only is ignored",
+	for _, want := range []string{"cap_add cap_sys_boot is ignored", "cap_drop is ignored", "init is ignored", "read_only is ignored",
 		"logging driver syslog is runwhp's local log here", "deploy.resources.reservations is ignored"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no warning saying %q in:\n%s", want, all)

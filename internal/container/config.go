@@ -143,6 +143,9 @@ type Config struct {
 	// Privileged is --privileged: the container's cgroup read-write, with
 	// controllers to delegate, /sys read-write, and more devices.
 	Privileged bool `json:"privileged,omitempty"`
+	// CapAdd are --cap-add's capabilities, which the container has without
+	// asking, as Docker keeps them: CAP_NET_ADMIN, say, or ALL.
+	CapAdd []string `json:"capAdd,omitempty"`
 
 	// AutoRemove removes the container when it stops, as --rm asks.
 	AutoRemove bool `json:"autoRemove,omitempty"`
