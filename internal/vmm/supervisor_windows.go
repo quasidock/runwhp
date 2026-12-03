@@ -87,6 +87,8 @@ type Supervisor struct {
 	stdin *attachStdin
 	// pauseMu orders pauses, unpauses and the thaws after kills.
 	pauseMu sync.Mutex
+	// updateMu orders changes of the container's resources.
+	updateMu sync.Mutex
 }
 
 // vmBoot is one VM of the container's, from booting it until the process
@@ -948,10 +950,15 @@ func (s *Supervisor) handle(c net.Conn, answered func()) {
 		case container.OpReprepare:
 			rep = s.Reprepare()
 		case container.OpUpdate:
-			if req.Restart == nil {
-				rep = container.Reply{Error: "bad request: an update carries no restart policy"}
-			} else {
+			switch {
+			case req.Restart != nil && req.Resources != nil:
+				rep = container.Reply{Error: "bad request: an update carries both a restart policy and resources"}
+			case req.Restart != nil:
 				rep = s.Update(*req.Restart)
+			case req.Resources != nil:
+				rep = s.UpdateResources(*req.Resources)
+			default:
+				rep = container.Reply{Error: "bad request: an update carries no restart policy"}
 			}
 		case container.OpControl:
 			switch {
@@ -1000,7 +1007,7 @@ func (s *Supervisor) stats() container.Reply {
 	if h == nil {
 		return container.Reply{Error: ErrNotRunning.Error()}
 	}
-	st := &container.Stats{Time: time.Now(), CPUs: s.rec.Config.CPUs, MemLimit: s.rec.Config.Memory}
+	st := &container.Stats{Time: time.Now(), CPUs: h.cpus, MemLimit: s.rec.Config.Memory}
 	if u, ok := h.probe.Usage(); ok {
 		st.CPUTime, st.Committed = u.CPUTime, u.Committed
 	}

@@ -276,8 +276,17 @@ func TestDockerLifecycle(t *testing.T) {
 	if st := d.dok("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}", "tocker"); st != "on-failure 3\n" {
 		t.Errorf("restart policy after update: %q", st)
 	}
-	if r := d.docker1("update", "--memory", "1g", "tocker"); r.code == 0 || !strings.Contains(r.stderr, "only its restart policy") {
-		t.Errorf("update --memory: %+v", r)
+	if r := d.docker1("update", "--memory", "1g", "--restart", "always", "tocker"); r.code == 0 || !strings.Contains(r.stderr, "stop the container first") {
+		t.Errorf("update --memory of a running container: %+v", r)
+	}
+	if out := d.dok("update", "--cpus", "0.5", "--pids-limit", "50", "tocker"); out != "tocker\n" {
+		t.Errorf("update --cpus: %q", out)
+	}
+	if out := d.dok("inspect", "-f", "{{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}} {{.HostConfig.RestartPolicy.Name}}", "tocker"); out != "500000000 50 on-failure\n" {
+		t.Errorf("after update: %q", out)
+	}
+	if out := d.dok("exec", "tocker", "cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/pids.max"); out != "50000 100000\n50\n" {
+		t.Errorf("limits after update: %q", out)
 	}
 	d.dok("rm", "-f", "tocker")
 

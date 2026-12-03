@@ -1,6 +1,7 @@
 package vmm
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -343,5 +344,74 @@ func TestUpdate(t *testing.T) {
 	s.rec.Config.AutoRemove = true
 	if r := s.Update(container.RestartPolicy{Name: container.RestartAlways}); r.OK {
 		t.Error("gave a --rm container a policy")
+	}
+}
+
+// testLimiter answers each change of limits at once, or with fail, and
+// keeps the last one it took.
+func testLimiter(fail string, last *guestspec.Limits) *guestLimiter {
+	g := &guestLimiter{listening: func() bool { return true }, replies: make(chan *guestspec.NewLimits, 1)}
+	g.send = func(c guestspec.Control) bool {
+		if fail == "" {
+			*last = c.Limits.Limits
+		}
+		go g.deliver(&guestspec.NewLimits{Seq: c.Limits.Seq, Error: fail})
+		return true
+	}
+	return g
+}
+
+func TestUpdateResources(t *testing.T) {
+	s := testSupervisor(t, "no")
+	s.rec.Config.CPUs, s.rec.Config.Memory = 4, 512<<20
+	b := s.beginBoot(testProxy(t))
+	if r := s.UpdateResources(container.Resources{PidsLimit: 5}); r.OK {
+		t.Error("updated a container being created")
+	}
+	var last guestspec.Limits
+	s.mu.Lock()
+	b.vm = &vmHandles{limiter: testLimiter("", &last), cpus: 4}
+	s.mu.Unlock()
+	s.started(b, 1)
+	recorded := func() *container.Config {
+		t.Helper()
+		c, err := s.store.Get(s.rec.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Config
+	}
+	if r := s.UpdateResources(container.Resources{NanoCPUs: 15e8, PidsLimit: 5}); !r.OK || r.Status != container.Running {
+		t.Fatalf("update: %+v", r)
+	}
+	if want := (guestspec.Limits{NanoCPUs: 15e8, PidsLimit: 5}); last != want {
+		t.Errorf("init got %+v, want %+v", last, want)
+	}
+	if c := recorded(); c.CPUs != 2 || c.NanoCPUs != 15e8 || c.PidsLimit != 5 {
+		t.Errorf("recorded %+v", c)
+	}
+	// The VM has 4 vCPUs still, so 2 whole ones take a quota, and 4 none.
+	if r := s.UpdateResources(container.Resources{NanoCPUs: 2e9}); !r.OK || last.NanoCPUs != 2e9 {
+		t.Errorf("2 CPUs: %+v, %+v", r, last)
+	}
+	if r := s.UpdateResources(container.Resources{NanoCPUs: 4e9, PidsLimit: -1}); !r.OK || last != (guestspec.Limits{}) {
+		t.Errorf("4 CPUs: %+v, %+v", r, last)
+	}
+
+	// A refusal changes nothing, and so does init's.
+	before := recorded()
+	for _, r := range []container.Resources{{NanoCPUs: 5e9, PidsLimit: 9}, {Memory: 1 << 30, PidsLimit: 9}} {
+		if rep := s.UpdateResources(r); rep.OK || !strings.Contains(rep.Error, "stop the container first") {
+			t.Errorf("%+v: %+v", r, rep)
+		}
+	}
+	s.mu.Lock()
+	b.vm = &vmHandles{limiter: testLimiter("no pids controller", nil), cpus: 4}
+	s.mu.Unlock()
+	if rep := s.UpdateResources(container.Resources{PidsLimit: 9}); rep.OK || !strings.Contains(rep.Error, "no pids controller") {
+		t.Errorf("init refusing: %+v", rep)
+	}
+	if c := recorded(); c.PidsLimit != before.PidsLimit || c.Memory != before.Memory || c.CPUs != before.CPUs {
+		t.Errorf("recorded %+v, want %+v", c, before)
 	}
 }

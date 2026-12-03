@@ -291,3 +291,56 @@ func TestPidsLimit(t *testing.T) {
 		}
 	}
 }
+
+// TestUpdateLimits changes a running container's CPUs and pids limit, a
+// paused one's too, checks that what its VM cannot change is refused and
+// changes nothing, and that the record goes for the next start. A created
+// container takes everything.
+func TestUpdateLimits(t *testing.T) {
+	parallel(t)
+	update := func(args ...string) result { return cli(t, append([]string{"update"}, args...)...) }
+	limits := func(name, want string) {
+		t.Helper()
+		expect(t, execIn(t, name, "sh", "-c", "nproc; cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/pids.max; awk '/MemTotal/ {print int($2/300000)}' /proc/meminfo"), want, 0)
+	}
+	name := running(t, "--cpus", "2", "-m", "512m")
+	expect(t, update("--cpus", "0.5", "--pids-limit", "30", name), name+"\n", 0)
+	limits(name, "2\n50000 100000\n30\n1\n")
+	cpuShare(t, name, 20, 60)
+	if r := cli(t, "pause", name); r.code != 0 {
+		t.Fatalf("pause: %+v", r)
+	}
+	expect(t, update("--cpus", "1", name), name+"\n", 0)
+	if r := cli(t, "unpause", name); r.code != 0 {
+		t.Fatalf("unpause: %+v", r)
+	}
+	limits(name, "2\n100000 100000\n30\n1\n")
+	for _, flags := range [][]string{{"--cpus", "3"}, {"-m", "1g"}} {
+		if r := update(append(flags, "--pids-limit", "99", "--restart", "always", name)...); r.code != 1 || !strings.Contains(r.stderr, "stop the container first") {
+			t.Errorf("update %q: %+v", flags, r)
+		}
+	}
+	limits(name, "2\n100000 100000\n30\n1\n")
+	expect(t, update("--pids-limit", "-1", name), name+"\n", 0)
+	limits(name, "2\n100000 100000\nmax\n1\n")
+
+	if r := cli(t, "stop", "-t", "0", name); r.code != 0 {
+		t.Fatalf("stop: %+v", r)
+	}
+	expect(t, update("--cpus", "1.5", "-m", "1g", "--pids-limit", "40", name), name+"\n", 0)
+	if r := cli(t, "start", name); r.code != 0 {
+		t.Fatalf("start: %+v", r)
+	}
+	limits(name, "2\n150000 100000\n40\n3\n")
+
+	created := newName(t)
+	if r := cli(t, "create", "--name", created, "--cpus", "1", "-m", "512m", alpine, "sleep", "300"); r.code != 0 {
+		t.Fatalf("create: %+v", r)
+	}
+	t.Cleanup(func() { cli(t, "delete", "-f", created) })
+	expect(t, update("--cpus", "1.5", "-m", "1g", "--pids-limit", "40", created), created+"\n", 0)
+	if r := cli(t, "start", created); r.code != 0 {
+		t.Fatalf("start: %+v", r)
+	}
+	limits(created, "2\n150000 100000\n40\n3\n")
+}

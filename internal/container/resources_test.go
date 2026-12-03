@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -40,6 +41,29 @@ func TestNanoCPUs(t *testing.T) {
 		}
 		if got := cfg.Limits(8); got.NanoCPUs != c.nano {
 			t.Errorf("%d with 8 vCPUs: %+v", c.nano, got)
+		}
+	}
+}
+
+func TestResources(t *testing.T) {
+	c := &Config{CPUs: 4, Memory: 512 << 20, PidsLimit: 5, Restart: RestartPolicy{Name: RestartAlways}}
+	if n := c.With(Resources{}); n.CPUs != 4 || n.Memory != c.Memory || n.PidsLimit != 5 || n.Restart != c.Restart {
+		t.Errorf("nothing changed made %+v", n)
+	}
+	n := c.With(Resources{NanoCPUs: 15e8, Memory: 1 << 30, PidsLimit: -1})
+	if n.CPUs != 2 || n.NanoCPUs != 15e8 || n.Memory != 1<<30 || n.PidsLimit != 0 || c.CPUs != 4 || c.PidsLimit != 5 {
+		t.Errorf("%+v from %+v", n, c)
+	}
+	for _, x := range []struct {
+		r  Resources
+		ok bool
+	}{
+		{Resources{NanoCPUs: 5e8}, true}, {Resources{NanoCPUs: 4e9, PidsLimit: 3, Memory: 512 << 20}, true},
+		{Resources{NanoCPUs: 41e8}, false}, {Resources{Memory: 1 << 30}, false},
+	} {
+		err := x.r.CheckRunning(c, 4)
+		if x.ok && err != nil || !x.ok && !errors.Is(err, ErrResourcesRunning) {
+			t.Errorf("%+v: %v", x.r, err)
 		}
 	}
 }

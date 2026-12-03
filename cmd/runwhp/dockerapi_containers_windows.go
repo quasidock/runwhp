@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -875,6 +876,45 @@ func (s *apiServer) postContainerResize(w http.ResponseWriter, r *http.Request) 
 	return nil
 }
 
+// apiResources reads the resources an update asks for, and what it passes
+// over.
+func apiResources(r dcontainer.Resources) (container.Resources, []string, error) {
+	var res container.Resources
+	warnings := []string{}
+	switch {
+	case r.CPUQuota < 0 || r.CPUPeriod != 0 && r.CPUQuota == 0:
+		return res, nil, badRequest("runwhp takes a quota above 0, with its period, or --cpus: to lift a limit, give --cpus all the container's vCPUs")
+	case r.CpusetCpus != "" || r.CpusetMems != "":
+		return res, nil, badRequest("runwhp cannot change --cpuset-cpus and --cpuset-mems")
+	case r.Memory < 0:
+		return res, nil, badRequest("invalid memory size %d", r.Memory)
+	}
+	if r.CPUShares != 0 || r.BlkioWeight != 0 {
+		warnings = append(warnings, "--cpu-shares and --blkio-weight are ignored: each container has a VM of its own")
+	}
+	if r.MemorySwap != 0 && r.MemorySwap != r.Memory && r.MemorySwap != -1 {
+		warnings = append(warnings, "--memory-swap is ignored: the guest has no swap")
+	}
+	nano := r.NanoCPUs
+	if nano == 0 && r.CPUCount > 0 {
+		nano = min(r.CPUCount, 1e6) * 1e9
+	}
+	var err error
+	if res.NanoCPUs, err = cpuTime(nano, r.CPUQuota, r.CPUPeriod, runtime.NumCPU()); err != nil {
+		return res, nil, badRequest("%v", err)
+	}
+	if r.Memory > 0 {
+		if res.Memory, err = parseMemory(strconv.FormatInt(r.Memory, 10)); err != nil {
+			return res, nil, badRequest("%v", err)
+		}
+	}
+	if r.PidsLimit != nil {
+		// 0 is no limit to the API; -1, to Resources.
+		res.PidsLimit = cmp.Or(max(*r.PidsLimit, -1), -1)
+	}
+	return res, warnings, nil
+}
+
 func (s *apiServer) postContainerUpdate(w http.ResponseWriter, r *http.Request) error {
 	c, err := s.resolve(r.PathValue("id"))
 	if err != nil {
@@ -884,27 +924,28 @@ func (s *apiServer) postContainerUpdate(w http.ResponseWriter, r *http.Request) 
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	zero := req.Resources.Memory == 0 && req.Resources.NanoCPUs == 0 && req.Resources.CPUCount == 0 &&
-		req.Resources.CPUShares == 0 && req.Resources.PidsLimit == nil && req.Resources.MemorySwap == 0
-	if !zero {
-		return badRequest("runwhp cannot change a container's resources once it is made, only its restart policy: make it again with what it should have")
+	res, warnings, err := apiResources(req.Resources)
+	if err != nil {
+		return err
 	}
 	// No policy leaves it as it is.
+	var policy *container.RestartPolicy
 	if req.RestartPolicy.Name != "" {
 		p, err := apiRestartPolicy(req.RestartPolicy)
 		if err != nil {
 			return err
 		}
 		if p != c.Config.Restart {
-			if err := updateRestart(r.Context(), s.containers, c, p); err != nil {
-				if errors.Is(err, container.ErrRestartAutoRemove) {
-					return badRequest("%s", container.ErrRestartAutoRemove)
-				}
-				return err
-			}
+			policy = &p
 		}
 	}
-	writeJSON(w, dcontainer.UpdateResponse{Warnings: []string{}})
+	if err := updateContainer(r.Context(), s.containers, c, res, policy); err != nil {
+		if errors.Is(err, container.ErrRestartAutoRemove) {
+			return badRequest("%s", container.ErrRestartAutoRemove)
+		}
+		return err
+	}
+	writeJSON(w, dcontainer.UpdateResponse{Warnings: warnings})
 	return nil
 }
 

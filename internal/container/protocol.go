@@ -57,7 +57,10 @@ const (
 	// other container is refused.
 	OpReprepare = "reprepare"
 	// OpUpdate changes the container's restart policy to Restart, from the
-	// end of the run under way, and records it.
+	// end of the run under way, or its resources as Resources says, at
+	// once, and records it. A request has one or the other: a runwhp from
+	// before Resources refuses one without Restart, and would otherwise
+	// have passed Resources over.
 	OpUpdate = "update"
 	// OpShutdown stops the container as OpStop does, but not as by hand, as
 	// Windows ends its session: with its own stop signal and timeout, at most
@@ -101,8 +104,9 @@ type Request struct {
 	Disconnect string      `json:"disconnect,omitempty"`
 	// Control is OpControl's.
 	Control *guestspec.Control `json:"control,omitempty"`
-	// Restart is OpUpdate's.
-	Restart *RestartPolicy `json:"restart,omitempty"`
+	// Restart and Resources are OpUpdate's.
+	Restart   *RestartPolicy `json:"restart,omitempty"`
+	Resources *Resources     `json:"resources,omitempty"`
 	// Session is OpShutdown's, a Windows session's number.
 	Session *uint32 `json:"session,omitempty"`
 }

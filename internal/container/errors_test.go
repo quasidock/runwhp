@@ -18,6 +18,7 @@ func TestReplyError(t *testing.T) {
 		{"the container is being created or stopped; try again", ErrBusy},
 		{"container is running", ErrRunning},
 		{ErrNetworksRunning.Error(), ErrRunning},
+		{"the container has 512 MiB of memory, and " + ErrResourcesRunning.Error(), ErrRunning},
 		{"volume data is in use by another container", ErrVolumeInUse},
 		{"volume data is in use by container web: restart it, then try again", ErrVolumeInUse},
 		{"the image has no command", nil},

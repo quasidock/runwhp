@@ -186,8 +186,7 @@ const containerUsage = `Usage:
   runwhp container export [-o FILE] CONTAINER       write its files to a tar (also: runwhp export)
   runwhp container diff CONTAINER                   list what it changed (also: runwhp diff)
   runwhp container commit CONTAINER [REPO[:TAG]]    make an image of it (also: runwhp commit)
-  runwhp container update --restart POLICY CONTAINER...
-                                                    change their restart policy (also: runwhp update)
+  runwhp container update [flags] CONTAINER...      change their restart policy and resources (also: runwhp update)
 `
 
 // cmdContainer runs runwhp container, Docker's names for runwhp's

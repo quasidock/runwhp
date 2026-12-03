@@ -242,6 +242,14 @@ type Limits struct {
 	PidsLimit int64 `json:"pidsLimit,omitempty"`
 }
 
+// NewLimits asks init to set the limits it holds, in place of those there
+// were, and is its answer, with Error if it could not.
+type NewLimits struct {
+	Seq uint64 `json:"seq"`
+	Limits
+	Error string `json:"error,omitempty"`
+}
+
 // Rlimit is one of Linux's resource limits, by its number, RLIMIT_NOFILE's
 // say. The largest uint64 is no limit.
 type Rlimit struct {
@@ -365,6 +373,9 @@ type Control struct {
 	// freezes its file systems and resets the machine, as after a
 	// container's process.
 	Shutdown bool `json:"shutdown,omitempty"`
+	// Limits, when set, replaces the limits on the container's processes.
+	// Init answers with an Event whose Limits has the same Seq.
+	Limits *NewLimits `json:"limits,omitempty"`
 	// Freeze, when set, freezes the container's processes, or with Frozen
 	// false thaws them, as docker pause and unpause do. Init answers with
 	// an Event whose Freeze has the same Seq, once they are, or with Error.
@@ -403,6 +414,8 @@ type Event struct {
 	Top *Processes `json:"top,omitempty"`
 	// Freeze answers Control.Freeze.
 	Freeze *Freeze `json:"freeze,omitempty"`
+	// Limits answers Control.Limits.
+	Limits *NewLimits `json:"limits,omitempty"`
 }
 
 // Processes is init's list of the container's processes: every process

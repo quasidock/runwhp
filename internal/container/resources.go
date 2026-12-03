@@ -56,6 +56,47 @@ func (c *Config) AllNanoCPUs() int64 {
 	return int64(c.CPUs) * 1e9
 }
 
+// Resources are what update changes of a container's resources. What is
+// zero stays as it is.
+type Resources struct {
+	// NanoCPUs is CPU time in billionths of a CPU.
+	NanoCPUs int64  `json:"nanoCPUs,omitempty"`
+	Memory   uint64 `json:"memory,omitempty"`
+	// PidsLimit, when negative, takes the limit away.
+	PidsLimit int64 `json:"pidsLimit,omitempty"`
+}
+
+// ErrResourcesRunning refuses to change what a running container's VM
+// cannot change.
+var ErrResourcesRunning = errors.New("its VM cannot change that while it runs: stop the container first")
+
+// With is c with its resources changed as r says.
+func (c *Config) With(r Resources) *Config {
+	n := *c
+	if r.NanoCPUs != 0 {
+		n.SetNanoCPUs(r.NanoCPUs)
+	}
+	if r.Memory != 0 {
+		n.Memory = r.Memory
+	}
+	if r.PidsLimit != 0 {
+		n.PidsLimit = max(r.PidsLimit, 0)
+	}
+	return &n
+}
+
+// CheckRunning checks that a running container of configuration c, whose VM
+// has so many vCPUs, can have its resources changed as r says.
+func (r Resources) CheckRunning(c *Config, vcpus int) error {
+	if r.Memory != 0 && r.Memory != c.Memory {
+		return fmt.Errorf("the container has %d MiB of memory, and %w", c.Memory>>20, ErrResourcesRunning)
+	}
+	if n := c.With(r).CPUs; r.NanoCPUs != 0 && n > vcpus {
+		return fmt.Errorf("the container's VM has %d vCPUs, too few for %g CPUs, and %w", vcpus, float64(r.NanoCPUs)/1e9, ErrResourcesRunning)
+	}
+	return nil
+}
+
 // Limits are the limits init holds the container's processes to, in a VM
 // with so many vCPUs: no quota for as much CPU time as those have.
 func (c *Config) Limits(vcpus int) guestspec.Limits {

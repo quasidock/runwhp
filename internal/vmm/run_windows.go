@@ -154,7 +154,7 @@ type eventWriter struct {
 	// its pid in the guest; onEnded, when its processes have ended, and
 	// the last of their output is coming; onStats and onTop, with the
 	// statistics or processes init was asked for; onFreeze, with init's
-	// answer to a freeze or thaw.
+	// answer to a freeze or thaw, and onLimits, with that to new limits.
 	// They are called with mu held, on the console's output goroutine, so
 	// they must not block.
 	onReady   func()
@@ -163,6 +163,7 @@ type eventWriter struct {
 	onStats   func(*guestspec.GuestStats)
 	onTop     func(*guestspec.Processes)
 	onFreeze  func(*guestspec.Freeze)
+	onLimits  func(*guestspec.NewLimits)
 }
 
 func (w *eventWriter) Write(p []byte) (int, error) {
@@ -191,6 +192,8 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 				w.onTop(ev.Top)
 			case ev.Freeze != nil && w.onFreeze != nil:
 				w.onFreeze(ev.Freeze)
+			case ev.Limits != nil && w.onLimits != nil:
+				w.onLimits(ev.Limits)
 			}
 		}
 		w.buf = w.buf[i+1:]

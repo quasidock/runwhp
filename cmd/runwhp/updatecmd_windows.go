@@ -7,35 +7,48 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/vmm"
 )
 
-const updateUsage = `Usage: runwhp update --restart POLICY CONTAINER...
+const updateUsage = `Usage: runwhp update [flags] CONTAINER...
 
-Change containers' restart policy: no, on-failure[:N], always or
-unless-stopped, as --restart gives it to run. A running container keeps
-running, and the new policy decides what follows when it ends. runwhp can
-change nothing else of a container once it is made.
+Change containers' restart policy and resources, each flag as run takes it.
 
-      --restart POLICY   the restart policy to give the containers
+      --restart POLICY   no, on-failure[:N], always or unless-stopped. A running
+                         container keeps running, and the new policy decides what
+                         follows when it ends
+      --cpus N           CPUs' worth of processor time
+      --pids-limit N     how many processes and threads; -1 is no limit
+  -m, --memory SIZE      RAM
+
+A running container's CPUs and pids change at once. Its memory, and CPUs
+beyond the virtual processors its VM has, change only while it is stopped:
+asked for one that runs, they are refused, and nothing changes.
 `
 
 func cmdUpdate(args []string, stdout io.Writer) int {
 	fs := newFlags("update", updateUsage)
-	var restart string
-	var given bool
-	fs.Func("restart", "", func(s string) error { restart, given = s, true; return nil })
+	var restart, cpus, memory string
+	var pids int64
+	fs.StringVar(&restart, "restart", "", "")
+	fs.StringVar(&cpus, "cpus", "", "")
+	fs.Int64Var(&pids, "pids-limit", 0, "")
+	fs.StringVar(&memory, "m", "", "")
+	fs.StringVar(&memory, "memory", "", "")
 	if fs.Parse(args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
-	if !given {
+	if fs.NFlag() == 0 {
 		errorf("you must provide one or more flags when using this command")
 		return 2
 	}
-	policy, err := container.ParseRestartPolicy(restart)
+	policy, res, err := updateOf(restart, cpus, memory, pids)
 	if err != nil {
 		errorf("%v", err)
 		return 2
@@ -48,7 +61,7 @@ func cmdUpdate(args []string, stdout io.Writer) int {
 	for _, ref := range fs.Args() {
 		c, err := store.Resolve(ref)
 		if err == nil {
-			err = updateRestart(context.Background(), store, c, policy)
+			err = updateContainer(context.Background(), store, c, res, policy)
 		}
 		if err != nil {
 			errorf("%v", err)
@@ -60,14 +73,82 @@ func cmdUpdate(args []string, stdout io.Writer) int {
 	return code
 }
 
-// updateRestart gives container c the restart policy p: under its lock,
-// if no runwhp holds it, and otherwise through the runwhp that does, which
-// applies it from the end of the run under way.
+// updateOf reads update's flags. The policy is nil if none was given.
+func updateOf(restart, cpus, memory string, pids int64) (*container.RestartPolicy, container.Resources, error) {
+	res := container.Resources{PidsLimit: pids}
+	var policy *container.RestartPolicy
+	if restart != "" {
+		p, err := container.ParseRestartPolicy(restart)
+		if err != nil {
+			return nil, res, err
+		}
+		policy = &p
+	}
+	nano, err := parseNanoCPUs(cpus)
+	if err != nil {
+		return nil, res, err
+	}
+	if res.NanoCPUs, err = cpuTime(nano, 0, 0, runtime.NumCPU()); err != nil {
+		return nil, res, err
+	}
+	if memory != "" {
+		if res.Memory, err = parseMemory(memory); err != nil {
+			return nil, res, err
+		}
+	}
+	return policy, res, nil
+}
+
+// updateContainer changes container c's resources as res says, and then its
+// restart policy, unless p is nil: so a refusal changes nothing.
+func updateContainer(ctx context.Context, store *container.Store, c *container.Container, res container.Resources, p *container.RestartPolicy) error {
+	if p != nil && c.Config.AutoRemove && p.IsSet() {
+		return fmt.Errorf("container %s: %w", c.Short(), container.ErrRestartAutoRemove)
+	}
+	if res != (container.Resources{}) {
+		if err := updateResources(ctx, store, c, res); err != nil {
+			return err
+		}
+	}
+	if p != nil {
+		return updateRestart(ctx, store, c, *p)
+	}
+	return nil
+}
+
+// updateRestart gives container c the restart policy p: the runwhp that
+// runs it applies it from the end of the run under way.
 func updateRestart(ctx context.Context, store *container.Store, c *container.Container, p container.RestartPolicy) error {
 	if c.Config.AutoRemove && p.IsSet() {
 		return fmt.Errorf("container %s: %w", c.Short(), container.ErrRestartAutoRemove)
 	}
 	req := container.Request{Op: container.OpUpdate, Restart: &p}
+	return changeConfig(ctx, store, c, req, 10*time.Second, func(cfg *container.Config) (*container.Config, error) {
+		n := *cfg
+		n.Restart = p
+		return &n, nil
+	})
+}
+
+// updateResources changes container c's resources as res says.
+func updateResources(ctx context.Context, store *container.Store, c *container.Container, res container.Resources) error {
+	req := container.Request{Op: container.OpUpdate, Resources: &res}
+	// A created container boots again.
+	err := changeConfig(ctx, store, c, req, vmm.LimitsWait+30*time.Second, func(cfg *container.Config) (*container.Config, error) {
+		n := cfg.With(res)
+		return n, vmm.CheckDevices(n, len(n.Volumes))
+	})
+	if err != nil && strings.Contains(err.Error(), "an update carries no restart policy") {
+		return container.Refuse(container.ErrRunning, "container %s: the runwhp that runs it is older than this one, and cannot change its resources: stop the container first", c.Short())
+	}
+	return err
+}
+
+// changeConfig changes container c's configuration with change under its
+// lock, if no runwhp holds it, and otherwise has the runwhp that does
+// answer req within wait.
+func changeConfig(ctx context.Context, store *container.Store, c *container.Container, req container.Request, wait time.Duration,
+	change func(*container.Config) (*container.Config, error)) error {
 	// A runwhp that is ending lets go of the lock, and one starting takes
 	// it: each try finds one or the other.
 	var err error
@@ -80,14 +161,16 @@ func updateRestart(ctx context.Context, store *container.Store, c *container.Con
 			if err != nil {
 				return err
 			}
-			cfg := *fresh.Config
-			cfg.Restart = p
-			return lock.WriteConfig(&cfg)
+			cfg, err := change(fresh.Config)
+			if err != nil {
+				return fmt.Errorf("container %s: %w", c.Short(), err)
+			}
+			return lock.WriteConfig(cfg)
 		}
 		if !errors.Is(err, container.ErrRunning) {
 			return err
 		}
-		actx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		actx, cancel := context.WithTimeout(ctx, wait)
 		var rep container.Reply
 		rep, err = container.Ask(actx, store.Root(), c.ID, req)
 		cancel()

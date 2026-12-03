@@ -56,7 +56,7 @@ func ReplyError(rep Reply) error {
 		return Refuse(ErrNotPaused, "%s", msg)
 	case strings.Contains(msg, "still being created"), strings.Contains(msg, "being created or stopped"):
 		return Refuse(ErrBusy, "%s", msg)
-	case strings.Contains(msg, ErrNetworksRunning.Error()):
+	case strings.Contains(msg, ErrNetworksRunning.Error()), strings.Contains(msg, ErrResourcesRunning.Error()):
 		return Refuse(ErrRunning, "%s", msg)
 	case strings.HasPrefix(msg, "volume ") && strings.Contains(msg, " is in use by "):
 		return Refuse(ErrVolumeInUse, "%s", msg)

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -85,6 +86,52 @@ func TestAPIRestartPolicy(t *testing.T) {
 		p, err := apiRestartPolicy(c.in)
 		if (err == nil) != c.ok || c.ok && p.String() != c.want {
 			t.Errorf("%+v: %v, %v", c.in, p, err)
+		}
+		if err != nil && httpStatus(err) != 400 {
+			t.Errorf("%+v: status %d", c.in, httpStatus(err))
+		}
+	}
+}
+
+// TestUpdateResources changes a stopped container's resources, which needs
+// no VM.
+func TestUpdateResources(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("RUNWHP_ROOT", root)
+	c := containerIn(t, root, "web", container.Stopped, 0)
+	if code := cmdUpdate([]string{"--cpus", "0.5", "--pids-limit", "20", "-m", "256m", "--restart", "always", "web"}, io.Discard); code != 0 {
+		t.Fatalf("update: %d", code)
+	}
+	got, err := container.Open(root).Get(c.ID)
+	if err != nil || got.Config.CPUs != 1 || got.Config.NanoCPUs != 5e8 || got.Config.PidsLimit != 20 || got.Config.Memory != 256<<20 || got.Config.Restart.Name != container.RestartAlways {
+		t.Fatalf("recorded %+v, %v", got.Config, err)
+	}
+	for _, args := range [][]string{{"--cpus", "1000"}, {"--cpus", "x"}, {"-m", "1k"}} {
+		if code := cmdUpdate(append(args, "web"), io.Discard); code != 2 {
+			t.Errorf("%q: %d", args, code)
+		}
+	}
+}
+
+func TestAPIResources(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	for _, c := range []struct {
+		in   dcontainer.Resources
+		want container.Resources
+		ok   bool
+	}{
+		{dcontainer.Resources{}, container.Resources{}, true},
+		{dcontainer.Resources{NanoCPUs: 5e8, Memory: 256 << 20, PidsLimit: n(7)}, container.Resources{NanoCPUs: 5e8, Memory: 256 << 20, PidsLimit: 7}, true},
+		{dcontainer.Resources{CPUQuota: 50000, PidsLimit: n(0)}, container.Resources{NanoCPUs: 5e8, PidsLimit: -1}, true},
+		{dcontainer.Resources{PidsLimit: n(-1), CPUShares: 5, MemorySwap: -1}, container.Resources{PidsLimit: -1}, true},
+		{dcontainer.Resources{CPUQuota: -1}, container.Resources{}, false},
+		{dcontainer.Resources{CPUPeriod: 50000}, container.Resources{}, false},
+		{dcontainer.Resources{CpusetCpus: "0"}, container.Resources{}, false},
+		{dcontainer.Resources{Memory: 1}, container.Resources{}, false},
+	} {
+		got, _, err := apiResources(c.in)
+		if (err == nil) != c.ok || c.ok && got != c.want {
+			t.Errorf("%+v: %+v, %v; want %+v", c.in, got, err, c.want)
 		}
 		if err != nil && httpStatus(err) != 400 {
 			t.Errorf("%+v: status %d", c.in, httpStatus(err))

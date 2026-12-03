@@ -439,6 +439,16 @@ func (c *controller) listen(port *os.File) {
 		if m.Shutdown {
 			c.shutdownOnce.Do(func() { close(c.shutdown) })
 		}
+		if l := m.Limits; l != nil {
+			// Not here, as a freeze under way would hold it up.
+			go func() {
+				reply := *l
+				if err := cgroup.setLimits(l.Limits); err != nil {
+					reply.Error = err.Error()
+				}
+				c.send(guestspec.Event{Limits: &reply})
+			}()
+		}
 		if f := m.Freeze; f != nil {
 			// The kernel takes a while to freeze the processes. Signals sent
 			// after a thaw, as kill sends them, wait for nothing either way:

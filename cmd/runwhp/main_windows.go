@@ -35,7 +35,7 @@ const usage = `Usage:
   runwhp top CONTAINER [-ef|aux]                list a running container's processes
   runwhp delete [-f] CONTAINER...               remove containers
   runwhp rename CONTAINER NAME                  rename a container
-  runwhp update --restart POLICY CONTAINER...   change containers' restart policy
+  runwhp update [flags] CONTAINER...            change containers' restart policy and resources
   runwhp port CONTAINER [PORT]                  list a container's published ports, as bound
   runwhp container prune [-f]                   remove stopped and created containers
   runwhp pull IMAGE                             pull an image, and runwhp's kernel, into the local store

@@ -89,6 +89,8 @@ type vmHandles struct {
 	guest   *guestStats
 	top     *guestTop
 	freezer *guestFreezer
+	limiter *guestLimiter
+	cpus    int // its vCPUs
 	// directVolumes are the volumes whose disks the VM has.
 	directVolumes []string
 }
@@ -257,8 +259,8 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		stderr = io.Discard
 	}
 	guest, top := newGuestStats(proxy), newGuestTop(proxy)
-	freezer := newGuestFreezer(proxy)
-	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver}
+	freezer, limiter := newGuestFreezer(proxy), newGuestLimiter(proxy)
+	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
 	console := &virtio.Console{
 		Ports: []virtio.Port{
 			{Name: guestspec.PortStdout, Out: stdout},
@@ -342,7 +344,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 			<-rdone
 		}()
 	}
-	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, directVolumes: storage.direct}
+	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, cpus: cfg.CPUs, directVolumes: storage.direct}
 	// The balloon gives back to Windows the memory the guest reports free.
 	devices := []virtio.Device{console, vsock}
 	if !opts.noBalloon {
