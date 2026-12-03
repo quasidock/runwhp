@@ -123,6 +123,10 @@ func bindOwner(spec *guestspec.Spec, user passwd.User) (passwd.User, error) {
 		return user, nil
 	}
 	owner, err := lookupUser(spec.BindOwner)
+	if err != nil && spec.BindOwnerOptional {
+		logf("the host's files belong to the container's user: %v", err)
+		return user, nil
+	}
 	if err != nil {
 		return user, fail(guestspec.ExitRuntime, "the owner of the host's files: %v", err)
 	}

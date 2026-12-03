@@ -154,8 +154,11 @@ type Spec struct {
 	// mount them: parents before what is mounted inside them.
 	Mounts []Mount `json:"mounts,omitempty"`
 	// BindOwner is the user, as User names one, that host files without an
-	// owner of their own belong to. Empty means the container's user.
-	BindOwner string `json:"bindOwner,omitempty"`
+	// owner of their own belong to. Empty means the container's user, as
+	// does one the image lacks if BindOwnerOptional is set; init fails on
+	// such a one otherwise.
+	BindOwner         string `json:"bindOwner,omitempty"`
+	BindOwnerOptional bool   `json:"bindOwnerOptional,omitempty"`
 	// Stdin connects the process's standard input to the stdin port, which
 	// reaches end of file when the host's input does. Without it the process
 	// reads /dev/null.

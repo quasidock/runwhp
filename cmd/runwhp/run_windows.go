@@ -555,7 +555,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 			return nil, err
 		}
 	}
-	cfg.BindOwner = bindOwner(cfg.Labels)
+	cfg.BindOwner, cfg.BindOwnerOptional = bindOwner(s.labels, cfg.Labels)
 	cfg.Expose = exposedPorts(imageExposed, s.network.expose, cfg.Publish)
 	if s.network.publishAll && cfg.Network {
 		addr, err := netstack.DefaultPublishAddress()

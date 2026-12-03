@@ -373,7 +373,7 @@ func TestDevcontainerCLI(t *testing.T) {
 	if plugin := os.Getenv("RUNWHP_E2E_COMPOSE_PLUGIN"); plugin != "" {
 		installComposePlugin(t, d, plugin)
 		cases["compose"] = map[string]string{
-			".devcontainer/devcontainer.json": `{"dockerComposeFile": "compose.yaml", "service": "dev", "workspaceFolder": "/workspace"}`,
+			".devcontainer/devcontainer.json": `{"dockerComposeFile": "compose.yaml", "service": "dev", "workspaceFolder": "/workspace", "remoteUser": "guest"}`,
 			".devcontainer/compose.yaml": `services:
   dev:
     image: alpine:3.20
@@ -461,15 +461,12 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 		t.Fatalf("devcontainer up: exit %d, %v\n%s\n%s", up.code, outcome, lastLines(up.stdout, 30), up.stderr)
 	}
 	folder, _ := outcome["remoteWorkspaceFolder"].(string)
-	write := "echo from-the-container > " + folder + "/written"
-	if name == "docker-outside-of-docker" {
-		// The workspace's files are the container's user's, root's,
-		// and not the remote user's, vscode's: see gaps.md.
-		write = "sudo sh -c '" + write + "'"
-	}
+	// The remoteUser, root or not, owns the workspace: it may write there
+	// and change a host file's mode.
 	ex := d.run(ws, temp, node, js, "exec", "--workspace-folder", ws, "--docker-path", d.docker,
-		"sh", "-c", "uname -s; cat /etc/marker 2>/dev/null; "+write)
-	if ex.code != 0 || !strings.Contains(ex.stdout, "Linux") {
+		"sh", "-ec", "uname -s; if [ -e /etc/marker ]; then cat /etc/marker; fi; id -un; cd "+folder+
+			"; echo from-the-container > written; chmod 700 .devcontainer/devcontainer.json")
+	if user, ok := outcome["remoteUser"].(string); ex.code != 0 || !ok || !strings.Contains(ex.stdout, "Linux") || !strings.Contains(ex.stdout, user+"\n") {
 		t.Errorf("devcontainer exec: %+v", ex)
 	}
 	if name == "feature" && !strings.Contains(ex.stdout, "from-dockerfile") {
@@ -486,6 +483,12 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 		if ex.code != 0 || !strings.Contains(ex.stdout, "vscode\n") || !strings.Contains(strings.ToLower(ex.stdout), strings.ToLower(ws)) ||
 			!strings.Contains(ex.stdout, "nested\n") {
 			t.Errorf("docker in the dev container: %+v", ex)
+		}
+		// Its image, run by hand, is no dev container.
+		image := strings.TrimSpace(d.docker1("inspect", "-f", "{{.Config.Image}}", outcome["containerId"].(string)).stdout)
+		r := d.docker1("run", "--rm", "-v", ws+":/w", "--entrypoint", "stat", image, "-c", "%U", "/w/.devcontainer")
+		if r.code != 0 || r.stdout != "root\n" {
+			t.Errorf("the dev container's image %s run by hand: %+v", image, r)
 		}
 	}
 }

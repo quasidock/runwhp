@@ -198,7 +198,8 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: len(storage.layers), Scratch: lr.file != nil, KeepLayer: keep,
 		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs,
-		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, WaitStart: hooks.waitStart, Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
+		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
+		WaitStart: hooks.waitStart, Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
 		Privileged: cfg.Privileged,
 	}
 	if opts.serve == "" {

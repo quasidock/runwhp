@@ -119,9 +119,11 @@ type Config struct {
 	Volumes []Volume          `json:"volumes,omitempty"`
 	Mounts  []guestspec.Mount `json:"mounts,omitempty"`
 	// BindOwner is the user, as User names one, that the Shares' files
-	// without an owner of their own belong to: BindOwnerLabel's. Empty means
-	// the container's user.
-	BindOwner string `json:"bindOwner,omitempty"`
+	// without an owner of their own belong to: BindOwnerLabel's, or a dev
+	// container's remoteUser. Empty means the container's user, as does one
+	// the image lacks if BindOwnerOptional is set.
+	BindOwner         string `json:"bindOwner,omitempty"`
+	BindOwnerOptional bool   `json:"bindOwnerOptional,omitempty"`
 
 	Memory      uint64 `json:"memory"`
 	CPUs        int    `json:"cpus"`

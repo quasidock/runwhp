@@ -175,6 +175,10 @@ func TestBindOwnerLabel(t *testing.T) {
 	if r := run(t, "-l", "io.runwhp.bind-owner=nosuch", "-v", dir+":/s", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "unable to find user nosuch") {
 		t.Errorf("an owner the image lacks: %+v", r)
 	}
+	// A dev container's remoteUser, as Dev Containers' label has it, and
+	// one the image lacks, which no one asked runwhp for.
+	expect(t, run(t, "-l", `devcontainer.metadata=[{"id":"x"},{"remoteUser":"nobody"}]`, "-v", dir+":/s", alpine, "stat", "-c", "%u", "/s"), "65534\n", 0)
+	expect(t, run(t, "-l", `devcontainer.metadata=[{"remoteUser":"nosuch"}]`, "-u", "7", "-v", dir+":/s", alpine, "stat", "-c", "%u", "/s"), "7\n", 0)
 	// Without a bind mount there is nothing to own.
 	expect(t, run(t, "-l", "io.runwhp.bind-owner=nosuch", alpine, "true"), "", 0)
 }
