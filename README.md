@@ -199,7 +199,8 @@ A container's files:
 | `--stop-timeout` | `10` | Seconds `stop` and `restart` wait before SIGKILL, unless `-t` says |
 | `--privileged` | off | What Docker's `--privileged` gives that a guest of the container's own can: its cgroup at `/sys/fs/cgroup` read-write, with the cpu, cpuset, io, memory and pids controllers to delegate, as docker:dind and BuildKit use them; `/sys` read-write; and `/dev/fuse`, `/dev/net/tun` and `/dev/kmsg`. Not the guest's other devices, which are runwhp's, nor CAP_SYS_BOOT: a reboot would end the VM. See **Cgroups** under [Containers](#containers) |
 | `--cap-add`, `--cap-drop` | Docker's 14 capabilities | Add a capability to the container's, or take one away: `NET_ADMIN` or `ALL`, say; repeatable. See [Capabilities and limits](#capabilities-and-limits) |
-| `--security-opt` | | `no-new-privileges[:true\|false]` keeps setuid programs from giving privileges; `systempaths=unconfined` leaves `/proc` and `/sys` unmasked and writable; repeatable |
+| `--security-opt` | Docker's seccomp profile | `no-new-privileges[:true\|false]` keeps setuid programs from giving privileges; `seccomp=FILE` gives a seccomp profile of Docker's format, `seccomp=unconfined` none; `systempaths=unconfined` leaves `/proc` and `/sys` unmasked and writable; repeatable |
+| `--device-cgroup-rule` | Docker's devices | `TYPE MAJOR:MINOR ACCESS`, `"c 10:229 rwm"` or `"b 7:* rw"` say: let the container make and open the devices it names; repeatable |
 | `--read-only` | off | Make the container's root file system read-only, but for what is mounted in it |
 | `--shm-size` | `64m` | `/dev/shm`'s size |
 | `--sysctl` | | `NAME=VALUE`: set a kernel parameter, any one; repeatable |
@@ -524,6 +525,21 @@ now fails, as it does with Docker:
 
 A container made before keeps what it had, until it is made again.
 
+**What changed in iteration 34.** A container has Docker's seccomp profile and
+device cgroup too, so what they refuse fails as it does with Docker:
+
+| What fails | What gives it back |
+| --- | --- |
+| `unshare`, `keyctl`, `bpf`, `perf_event_open`, `add_key` | `--cap-add SYS_ADMIN` for `unshare`, `bpf` and `perf_event_open`, as Docker's profile has it; `--security-opt seccomp=unconfined` for all |
+| `clone3` answers ENOSYS, and libc falls back to `clone` | the same |
+| opening a node `mknod` made for a disk, `/dev/fuse` or `/dev/kmsg` | `--device-cgroup-rule "b 254:* rw"`, say |
+| any of them | `--privileged` |
+
+A container made by iteration 33's runwhp gets both at its next start, as
+Docker applies its profile at each one; one made before keeps what it had. A
+container *created* by an older runwhp, whose VM is already up, gets them once
+it has stopped and started again.
+
 **Capabilities.** The container's process, its `exec`s, its healthcheck and a
 build's `RUN` steps have Docker's 14 by default: CHOWN, DAC_OVERRIDE, FOWNER,
 FSETID, KILL, SETGID, SETUID, SETPCAP, NET_BIND_SERVICE, NET_RAW, SYS_CHROOT,
@@ -539,7 +555,27 @@ every other one, whatever these flags say.
 Docker hides are hidden, and `/proc/sys`, `/proc/sysrq-trigger` and the others
 it makes read-only are read-only. Without that, root could have the kernel run
 a program with every capability, through `kernel.core_pattern`, whatever its
-own are. There are no seccomp or AppArmor profiles.
+own are. There is no AppArmor profile: the guest has no AppArmor.
+
+**Seccomp.** The container's process, its `exec`s, a privileged one too, as
+Docker's, its healthcheck and a build's `RUN` steps are held to Docker's default
+profile, resolved against the container's capabilities as Docker resolves it:
+`--cap-add SYS_ADMIN` opens `unshare` and `mount`, say. The filter covers i386
+system calls too, which 32-bit programs make. `--security-opt seccomp=FILE`
+gives a profile of Docker's format instead, read by `run` as the docker CLI
+reads it and kept in the container's record; `seccomp=unconfined` gives none.
+A profile with `SCMP_ACT_NOTIFY` or a listener is refused. A privileged
+container has none. Docker's profile allows what its newer kernels' system
+calls are, which Docker's own libseccomp is too old to know: `uretprobe`,
+`statmount`, `listmount`, `lsm_*` and the like work under runwhp, where Docker
+refuses them.
+
+**Devices.** A container may make any device node, but opens only Docker's
+devices: `null`, `zero`, `full`, `random`, `urandom`, `tty`, `console`, `ptmx`,
+the pseudo-terminals and `tun`. That keeps its root from reading or writing
+its VM's disks through a node of its own. `--device-cgroup-rule` opens more, as
+with Docker; a privileged container opens all. Docker in Docker and BuildKit
+add their containers' rules beside these.
 
 **The network.** As with Docker, a user other than root can listen on ports
 below 1024, and ping.
@@ -553,8 +589,7 @@ takes only those of a namespace: the kernel is the container's own. One that
 cannot be set fails the start.
 
 **`--ulimit`.** By default a process may open 1024 files, and up to 1,048,576 if
-it asks, and there is no limit on processes. A container given `--ulimit` takes
-some 3 ms more to start, and 2 ms more for each `exec`.
+it asks, and there is no limit on processes. `--ulimit` costs nothing at start.
 
 **CPUs and processes.** `--cpus 1.5` gives the guest 2 vCPUs, and the
 container's processes together 1.5 CPUs' worth of time, as `cpu.max` on
@@ -1613,9 +1648,9 @@ longer has are warned of, and `--remove-orphans` removes them.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`; profiles are warned of), `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
 | Refused, before anything is made | `network_mode` other than `none` or `bridge`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, `ipam`, `internal` and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `ssh`, `additional_contexts`, `cache_to`, other platforms, and git or URL contexts; lifecycle hooks, `provider`, `models` and `jobs` |
-| Ignored, with a warning | seccomp and AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
+| Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
 `--module`, and with half this machine's memory and up to 4 vCPUs unless a
@@ -1680,8 +1715,8 @@ prints a create's warnings:
 
 | | |
 | --- | --- |
-| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `label=...` (SELinux's, which change nothing), and `seccomp=unconfined` and `apparmor=unconfined` (the container has neither), `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host` and `container:`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with a seccomp or AppArmor profile, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
+| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
+| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host` and `container:`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
 | Warned of | `--init` (runwhp's init is always there), `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI
@@ -1835,8 +1870,15 @@ PATH or given with `--containerd`. runwhp works with neither unless asked.
   no hostname but in an annotation; the shim reads it that way, and reads a
   Linux spec, as ctr writes one, too. `--memory` sizes the guest's RAM and
   `--cpus` counts vCPUs, rounded up, with no quota; without
-  them, runwhp's defaults apply. Capabilities are the spec's bounding set;
-  the spec's other limits are passed over. `-u` takes a name, or a uid with a group:
+  them, runwhp's defaults apply. nerdctl on Windows sends none of its
+  Linux options: `--privileged`, `--cap-*`, `--security-opt`, `--ulimit`,
+  `--sysctl`, `--pids-limit` and `--device-cgroup-rule` reach no runtime, so a
+  container has Docker's defaults, the seccomp profile and the device cgroup
+  among them; `--read-only` does reach the shim, and holds. A Linux spec, as
+  ctr writes one, is followed as runc would follow it: its capabilities,
+  seccomp profile (or none), device rules, no_new_privs, rlimits, kernel
+  parameters, masked and read-only paths, pids limit, and CPU quota as a
+  fraction. `-u` takes a name, or a uid with a group:
   containerd resolves a uid alone through a host mount of the image, which
   fails.
 - **The network.** nerdctl's own networks need HNS, which needs an

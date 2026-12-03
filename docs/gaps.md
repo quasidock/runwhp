@@ -346,18 +346,36 @@
 - A privileged container has no CAP_SYS_BOOT, none of the guest's devices
   but FUSE, TUN and the kernel log, and no host devices or `--device`: the
   VM is the container's, not the host's.
-- There is no seccomp or AppArmor profile, nor a device cgroup: CAP_MKNOD,
-  which Docker's default set has, makes nodes for the guest's own disks, so a
-  container's root can read and write its VM's, image layers being read-only.
-  `--cap-drop MKNOD` or `ALL` takes it away.
+- There is no AppArmor profile, as the guest has no AppArmor:
+  `--security-opt apparmor=PROFILE` is refused, and compose's warned of.
+- A seccomp profile with `SCMP_ACT_NOTIFY` or a listener is refused: there
+  is no agent to answer it.
+- `RUN --security=insecure` runs held to Docker's profile and devices, as
+  every other step; BuildKit's own runs it unconfined, as `--privileged`.
+- Docker's profile names system calls newer than Docker's own libseccomp
+  knows, which Docker therefore refuses: `uretprobe`, and those numbered 457
+  to 466, `statmount`, `listmount`, the `lsm_*` calls, `mseal` and the
+  `*xattrat` calls. runwhp follows the profile, so those it allows work here
+  and fail under Docker, and those it does not name answer EPERM where Docker
+  answers ENOSYS.
 - A container made before iteration 33 keeps every capability but CAP_SYS_BOOT,
-  and unmasked paths, until it is made again.
+  unmasked paths, no seccomp profile and every device, until it is made
+  again. One created by an older runwhp, its VM already up, gets the profile
+  and the device cgroup once it has stopped and started again.
+- A container's start costs about 3 ms more than in iteration 33 (2 ms more
+  at the 25th percentile): its larger init, and the device program's load,
+  beside init's other boot work.
+- In a privileged `exec`, `/proc/self` names a process the container's
+  `/proc` does not have, so `grep x /proc/self/status` fails there; it did in
+  iteration 33 too.
 - `update` cannot change a running container's memory, nor give it more CPUs
   than its VM has.
-- nerdctl's containers have the spec's bounding set, and pass over its
-  `noNewPrivileges`, which containerd sets for every container, its rlimits,
-  sysctls, masked and read-only paths and read-only root, and its pids
-  limit and CPU quota.
+- nerdctl on Windows sends none of its Linux options to the shim: its
+  `--privileged`, `--cap-*`, `--security-opt`, `--ulimit`, `--sysctl`,
+  `--pids-limit` and `--device-cgroup-rule` change nothing, and a container
+  has Docker's defaults, with no way to run it unconfined. `--read-only`
+  holds. A Linux spec, as ctr writes one, is followed instead. The shim
+  passes over an exec's capabilities and no_new_privs.
 - The API reports runwhp's own log as `json-file`, Docker's default, as
   docker-py looks for it; it is not Docker's JSON-lines file, so tools
   that read Docker's log files themselves, rather than through the API,

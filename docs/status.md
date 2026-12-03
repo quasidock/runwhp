@@ -3228,3 +3228,114 @@ the pids limit and `update` on running, paused, stopped and created containers;
 opening the standard streams; a slow builder; and a hardened service through
 `runwhp compose` and Docker Compose. They do not cover update through an older
 runwhp, checked by hand.
+
+## Iteration 34 results
+
+A container is now held to Docker's seccomp profile and device cgroup, as it
+was to Docker's capabilities and masked paths in iteration 33. What a
+container's root could still do that Docker's cannot, `unshare`, `keyctl`,
+`bpf`, or reading its VM's disks through a node of its own, it can no longer
+do; `--security-opt seccomp=`, `--device-cgroup-rule` and `--privileged` give
+it back, as with Docker.
+
+- **A fork child of init's own** starts every container process: Go's
+  `ForkExec` has no hook between the process taking its user and exec'ing,
+  where runc installs the filter. The child sets the rlimits too, so the
+  `--ulimit` helper and its 2-3.5 ms are gone.
+- **A seccomp compiler** in pure Go, `internal/seccomp`, turns the profile
+  `moby/profiles` resolves into classic BPF by libseccomp's and runc's rules:
+  x86_64, x32 and i386, runc's ENOSYS stub, the split of several conditions
+  on one argument, every action but NOTIFY. Checked against the filters
+  Docker 29.10.1 installed for five profiles, over every syscall number on
+  each architecture and argument samples.
+- **The device cgroup** is an eBPF program on the container's cgroup, made
+  from Docker's list and `--device-cgroup-rule`, beside which Docker in
+  Docker's runc attaches its own.
+- **Options:** `--security-opt seccomp=FILE|JSON|builtin|unconfined` by
+  `run`, the API (the docker CLI sends a file's JSON), runwhp compose and
+  Docker Compose (a file in the project's directory); `--device-cgroup-rule`
+  by `run`, `create`, compose's `device_cgroup_rules` and the API; `/info`'s
+  security options name seccomp and cgroupns, as Docker's do.
+- **The shim** follows a Linux spec, as ctr writes one, as runc would: its
+  profile, devices, no_new_privs, rlimits, sysctls, masked and read-only
+  paths, pids limit and fractional CPU quota. nerdctl on Windows, it turned
+  out, sends none of these: its containers get Docker's defaults.
+
+Commits on `dev`: the fork child; the compiler; seccomp and devices, together,
+as they share most of the files they change; the shim; the e2e tests; and the
+TestDevices fix below.
+
+**Spikes.** S1 recorded Docker's filters, device list and Compose's handling of
+a profile's file (see findings). S2's fork child was sound: `exec` 21.0 ms
+against iteration 33's 21.2 and 20.5, `run` within 0.6 ms, `run --ulimit`
+3-4 ms faster. S3, the matrix with both filters on, broke none of Docker in
+Docker, BuildKit, Dev Containers, Testcontainers, docker-py or either compose:
+only TestKernelFeatures's `unshare` of a user namespace, refused as under
+Docker, and a BPF load that the verifier gave up on now and then (below). S4
+found nerdctl's spec empty of Linux options.
+
+**Benchmarks**, medians of 40-100 runs against iteration 33's build:
+
+| | Iteration 33 | Iteration 34 |
+| --- | --- | --- |
+| `exec true` | 20.5-20.9 ms | 21.1-21.6 ms |
+| `run --rm -m 512m alpine:3.20 true` | 148.9-152.6 ms | 152.7-157.7 ms |
+| the same, `--privileged` | 152.1-153.1 ms | 152.7-154.6 ms |
+| the same, `--ulimit nofile=2000` | 152.0-153.1 ms | 153.1-153.7 ms |
+
+`--ulimit` now costs a run nothing, where it cost iteration 33's 2-3 ms.
+`exec` is within its 1 ms budget; `run` is about 3 ms slower, over its 2 ms
+budget, which was accepted for now: about 1.5 ms with neither filter, which the larger init (180 KB more
+initramfs) accounts for, and about 1.5 ms for the device program. Init makes the
+profile (0.6-3 ms) and loads the program (1-6 ms) beside its other boot work,
+and waits under a microsecond for them; done in line, before, they cost 4-6 ms.
+The seccomp filter itself costs a run nothing measurable.
+
+By hand:
+
+- A container made by iteration 33's build got the profile and the device
+  cgroup when this one started it after a stop; one made by iteration 32's got
+  neither. One created by iteration 33's, its VM up, kept its VM's spec until
+  it stopped.
+- nerdctl's specs for `run` with each of `--privileged`, `--security-opt`,
+  `--ulimit`, `--sysctl`, `--pids-limit`, `--cap-*`, `--device-cgroup-rule`,
+  `--read-only` and `-u`, captured from the shim.
+
+The whole suite passes with the default, 1 and 16 vCPUs, and on the WSL kernel
+with its vsock modules, nerdctl's tests included: two runs of the matrix in a
+row on the final code, taking 199 and 203 s by default, 200 and 187 s with one vCPU, 294 and 319 s with 16, and 241 and 253 s on WSL's kernel, and nerdctl's tests 13-21 s each time. Among the runs before: TestDevices
+assumed runwhp's kernel's disk number and TUN, which WSL's kernel numbers and
+loads otherwise (fixed); TestBuildx's parallel builds hit "Access is denied" on
+buildx's own activity file; TestComposeCommands found a service stopped before
+its `kill`, once, and not in 12 runs alone, 8 of them under load; and
+TestBindWatchOwnWrites, as in iteration 29, failed twice with 16 vCPUs, once a
+watch on a new directory too late for the move into it, once an event twice; in
+12 runs alone it failed neither with this build nor with iteration 33's.
+
+What turned up:
+
+- **The BPF verifier gives up with EAGAIN when a signal is pending,** which
+  Go's preemption makes happen: a container's start failed now and then. Init
+  tries the load again, as cilium's library does.
+- **The verifier refuses an unreachable instruction**: the default after
+  Docker's leading deny-all rule. The program ends at a rule that matches all.
+- **A profile with only a default action** crashed the compiler. Fixed, found
+  by the hand-written tests.
+- **nerdctl on Windows passes over every Linux option**, `--privileged`
+  among them: a nerdctl container cannot be run unconfined.
+- **Docker's libseccomp is older than its profile**: Docker refuses
+  `uretprobe`, `statmount`, `mseal` and the other newest syscalls that its
+  profile allows; runwhp allows them.
+- **Pre-existing, seen on the way:** in a privileged `exec`, `/proc/self`
+  names a pid the container's `/proc` lacks, as in iteration 33's build; and
+  TestUntarAsGoArchive, init's unit test, fails now and then when privileged.
+
+The new tests cover Docker's profile for root, another user and
+no-new-privileges, widened by `--cap-add SYS_ADMIN`, and none when unconfined or
+privileged; a profile by file through `run`, the docker CLI, runwhp compose and
+Docker Compose; an exec, a privileged one, a healthcheck and a `RUN` step; an
+i386 program's syscalls; the devices Docker opens, a disk's node, FUSE and kmsg
+refused but by `--device-cgroup-rule` or `--privileged`; nerdctl's containers;
+and, in unit tests, each comparison, action and rule split, the fork child's
+every attribute, and the device program in WSL's Docker. They do not cover a
+container made by an older runwhp, checked by hand.

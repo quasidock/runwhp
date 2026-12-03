@@ -1174,6 +1174,45 @@
   acknowledgement of one it did not send. Neither Compose nor buildx had another
   deadline within 90 s.
 - **A container's CAP_MKNOD reaches its VM's disks.** Docker's default set has
-  it, and its device cgroup is what stops it there; runwhp has none. A
-  block node for a layer's disk, made in a container, was read. The disks are
-  the VM's own, and the host opens layers read-only.
+  it, and its device cgroup is what stops it there; runwhp had none until
+  iteration 34. A block node for a layer's disk, made in a container, was read.
+  The disks are the VM's own, and the host opens layers read-only.
+- **A seccomp filter needs a fork child of one's own.** runc installs it after
+  the bounding set and before the user, while the process still holds
+  CAP_SYS_ADMIN, unless no_new_privs is set, when it goes last. Go's
+  `ForkExec` child has no hook there, and a filter on the forking thread would
+  hold back that thread's own `clone3`, which Docker's profile answers with
+  ENOSYS, and its `setns` and `unshare`. Go 1.26 lets other packages call the
+  runtime's fork hooks by linkname, as gvisor does, but not its
+  `rawVforkSyscall`, of which init has a copy in assembly. The child replaced the
+  `--ulimit` helper, and its 2-3.5 ms.
+- **Docker's filters, recorded with Docker 29.10.1, runc 1.5.3 and its
+  libseccomp:** another architecture is killed; past the largest number the
+  profile names, 456 on x86_64 and i386, a call answers ENOSYS; i386 and x32
+  compare an argument's low 32 bits; several conditions on one argument split
+  the whole rule into one for each condition, any of which may hold; a rule with
+  the default's action is dropped; ERRNO and TRACE answer EPERM unless told.
+  `exec --privileged` keeps the container's filter, and `-u` and
+  no-new-privileges change nothing in it. A profile naming a syscall no
+  architecture has works. Docker Compose reads a profile's file in the project's
+  directory and sends compact JSON, as the docker CLI does.
+- **Docker's libseccomp is older than Docker's profile.** It does not know
+  `uretprobe`, x32's `map_shadow_stack`, nor 457 to 466, so Docker refuses them
+  though the profile allows them, and answers ENOSYS for the `lsm_*` calls.
+- **The BPF verifier gives up with EAGAIN when a signal is pending.** Go's
+  runtime preempts its threads with signals, so a program's load fails now and
+  then, after one instruction, unless tried again, as cilium's library does.
+  The verifier also refuses a program with an unreachable instruction: the
+  final default after Docker's leading rule, which matches every device.
+- **nerdctl on Windows sends no Linux options.** Its spec for a Linux image has
+  no `linux` section at all, whatever `--privileged`, `--cap-*`,
+  `--security-opt`, `--ulimit`, `--sysctl`, `--pids-limit` or
+  `--device-cgroup-rule` say; `root.readonly`, the user and the CPU count get
+  through.
+- **Making the filters costs a start milliseconds, though init does not wait
+  for them.** Resolving Docker's profile takes 24 µs and compiling it 0.6 ms in
+  WSL; in the guest, the profile is ready in 0.6-3 ms and the device program
+  loaded in 1-6 ms, beside init's other boot work, which waits under a
+  microsecond for them. A run still takes about 3 ms more: about 1.5 ms with
+  neither filter, the larger init's, and about 1.5 ms more with the device
+  program. Loading it without the JIT, or with RCU expedited, changed nothing.
