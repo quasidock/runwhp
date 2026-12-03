@@ -70,7 +70,8 @@ printf '#!/bin/sh\necho script\n' >/tmp/s && chmod +x /tmp/s && test "$(/tmp/s)"
 rm -rf /etc/apk && mkdir /etc/apk && touch /etc/apk/x && test "$(ls /etc/apk)" = x || fail "no opaque directories"
 echo ok
 `
-	r := run(t, alpine, "sh", "-c", script)
+	// Docker's seccomp profile refuses unshare, here as under Docker.
+	r := run(t, "--security-opt", "seccomp=unconfined", alpine, "sh", "-c", script)
 	expect(t, r, "ok\n", 0)
 }
 

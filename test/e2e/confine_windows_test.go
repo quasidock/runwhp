@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,9 @@ func TestCaps(t *testing.T) {
 		{"--cap-add", "SYS_BOOT", "SYS_BOOT is not supported"},
 		{"--cap-add", "NOPE", `unknown capability: "CAP_NOPE"`},
 		{"--cap-drop", "NOPE", `unknown capability: "CAP_NOPE"`},
-		{"--security-opt", "seccomp=/p.json", "is not supported"},
+		{"--security-opt", "seccomp=no-such.json", "opening seccomp profile (no-such.json) failed"},
+		{"--security-opt", "apparmor=docker-default", "is not supported"},
+		{"--device-cgroup-rule", "c 1:1 x", "invalid device cgroup rule"},
 	} {
 		if r := run(t, c.flag, c.value, alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, c.want) {
 			t.Errorf("%s %s: %+v", c.flag, c.value, r)
@@ -251,7 +254,7 @@ services:
     user: "1000:1000"
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
-    security_opt: ["no-new-privileges:true"]
+    security_opt: ["no-new-privileges:true", "seccomp:./deny-mkdir.json"]
     read_only: true
     tmpfs: [/tmp]
     shm_size: 32m
@@ -263,22 +266,23 @@ services:
       - sh
       - -c
       - |
-        awk '/^CapBnd|^NoNewPrivs/ {print $$2}' /proc/self/status
+        awk '/^CapBnd|^NoNewPrivs|^Seccomp:/ {print $$2}' /proc/self/status
         touch /x 2>/dev/null || echo read-only
         touch /tmp/x && echo tmp
+        mkdir /tmp/d 2>/dev/null || echo no-mkdir
         df -k /dev/shm | awk 'END {print $$2}'
         cat /proc/sys/net/core/somaxconn /sys/fs/cgroup/pids.max /sys/fs/cgroup/cpu.max
         ulimit -Sn; ulimit -Hn
 `
 
-const hardenedOut = "0000000000000400\n1\nread-only\ntmp\n32768\n2048\n60\n50000 100000\n5000\n6000\n"
+const hardenedOut = "0000000000000400\n1\n2\nread-only\ntmp\nno-mkdir\n32768\n2048\n60\n50000 100000\n5000\n6000\n"
 
 // TestComposeHardened runs the hardened service with runwhp compose, which
 // has nothing to warn of.
 func TestComposeHardened(t *testing.T) {
 	parallel(t)
 	s := newOwnStore(t)
-	p := newComposeProject(t, s, map[string]string{"compose.yaml": "name: e2ehard\n" + composeFile(t, hardened)})
+	p := newComposeProject(t, s, map[string]string{"compose.yaml": "name: e2ehard\n" + composeFile(t, hardened), "deny-mkdir.json": denyMkdir})
 	r := p.ok("up", "--no-log-prefix")
 	if !strings.Contains(r.stdout, hardenedOut) || strings.Contains(r.stdout+r.stderr, "ignored") || strings.Contains(strings.ToLower(r.stderr), "warning") {
 		t.Errorf("up: %+v", r)
@@ -305,12 +309,20 @@ func TestDockerHardened(t *testing.T) {
 	if out := d.dok("inspect", "-f", "{{.HostConfig.PidsLimit}} {{.HostConfig.ShmSize}} {{.HostConfig.ReadonlyRootfs}}", strings.TrimSpace(d.dok("create", img, "true"))); out != "<no value> 67108864 false\n" && out != "<nil> 67108864 false\n" {
 		t.Errorf("inspect of a plain one: %q", out)
 	}
+	// The docker CLI reads a profile's file and sends its JSON.
+	profile := filepath.Join(buildDir(t, map[string]string{"p.json": denyMkdir}), "p.json")
+	if out := d.dok("run", "--rm", "--security-opt", "seccomp="+profile, img, "sh", "-c", "mkdir /d 2>/dev/null || echo no-mkdir"); out != "no-mkdir\n" {
+		t.Errorf("run with a profile: %q", out)
+	}
+	if out := d.dok("info", "-f", "{{.SecurityOptions}}"); out != "[name=seccomp,profile=builtin name=cgroupns name=vm]\n" {
+		t.Errorf("info: %q", out)
+	}
 	plugin := os.Getenv("RUNWHP_E2E_COMPOSE_PLUGIN")
 	if plugin == "" {
 		t.Skip("set RUNWHP_E2E_COMPOSE_PLUGIN to Docker Compose's docker-compose.exe")
 	}
 	installPlugin(t, d, plugin, "docker-compose.exe")
-	dir := buildDir(t, map[string]string{"compose.yaml": "name: dochard\n" + strings.ReplaceAll(hardened, "%ALPINE%", img)})
+	dir := buildDir(t, map[string]string{"compose.yaml": "name: dochard\n" + strings.ReplaceAll(hardened, "%ALPINE%", img), "deny-mkdir.json": denyMkdir})
 	compose := func(args ...string) result {
 		return d.docker1(append([]string{"compose", "--project-directory", dir}, args...)...)
 	}

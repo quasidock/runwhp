@@ -220,6 +220,12 @@ func TestNerdctlRun(t *testing.T) {
 	if id := strings.TrimSpace(e.ok("inspect", "--format", "{{.ID}}", "named").stdout); r.stdout != id[:12]+"\n" {
 		t.Errorf("hostname %q, ID %q", r.stdout, id)
 	}
+	// nerdctl sends none of its options for confinement but --read-only,
+	// so a container has Docker's defaults, the seccomp profile and the
+	// device cgroup among them.
+	expect(t, e.run("", "--rm", img, "sh", "-c", showSeccomp+"; mknod /d b 254 0 && (head -c1 /d) 2>/dev/null || echo disk-refused"),
+		"2 refused\ndisk-refused\n", 0)
+	expect(t, e.run("", "--rm", "--read-only", img, "sh", "-c", "touch /x 2>/dev/null || echo read-only"), "read-only\n", 0)
 	// A spec from another snapshotter is refused, saying which to use.
 	r = e.cli("", append(append([]string{"run", "--rm", "--snapshotter", "native"}, nerdctlRun...), img, "true")...)
 	if r.code == 0 {
