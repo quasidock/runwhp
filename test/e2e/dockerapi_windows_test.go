@@ -769,7 +769,7 @@ func TestDockerAPIShapes(t *testing.T) {
 		"NRI": true, "Swarm.": true, "ProductLicense": true, "SystemStatus": true, "CDISpecDirs": true,
 		"HostConfig.Annotations": true,
 		// The guest's cgroup statistics, of which runwhp's stats give the
-		// memory used and cached alone, and a pids limit it does not set.
+		// memory used and cached alone.
 		"memory_stats.stats.": true, "pids_stats.limit": true,
 		// Sizes that are 0 here, which the types leave out.
 		"BuildCacheUsage.Reclaimable": true, "BuildCacheUsage.TotalSize": true, "ImageUsage.Reclaimable": true,

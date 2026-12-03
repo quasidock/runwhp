@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -238,5 +239,83 @@ func TestUlimit(t *testing.T) {
 		if r := run(t, "--ulimit", u, alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "invalid --ulimit") {
 			t.Errorf("--ulimit %s: %+v", u, r)
 		}
+	}
+}
+
+// hardened is a service with the settings hardened compose files have, whose
+// process shows what it makes of them.
+const hardened = `
+services:
+  app:
+    image: "%ALPINE%"
+    user: "1000:1000"
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    shm_size: 32m
+    sysctls: {net.core.somaxconn: 2048}
+    ulimits: {nofile: {soft: 5000, hard: 6000}}
+    pids_limit: 60
+    cpus: 0.5
+    command:
+      - sh
+      - -c
+      - |
+        awk '/^CapBnd|^NoNewPrivs/ {print $$2}' /proc/self/status
+        touch /x 2>/dev/null || echo read-only
+        touch /tmp/x && echo tmp
+        df -k /dev/shm | awk 'END {print $$2}'
+        cat /proc/sys/net/core/somaxconn /sys/fs/cgroup/pids.max /sys/fs/cgroup/cpu.max
+        ulimit -Sn; ulimit -Hn
+`
+
+const hardenedOut = "0000000000000400\n1\nread-only\ntmp\n32768\n2048\n60\n50000 100000\n5000\n6000\n"
+
+// TestComposeHardened runs the hardened service with runwhp compose, which
+// has nothing to warn of.
+func TestComposeHardened(t *testing.T) {
+	parallel(t)
+	s := newOwnStore(t)
+	p := newComposeProject(t, s, map[string]string{"compose.yaml": "name: e2ehard\n" + composeFile(t, hardened)})
+	r := p.ok("up", "--no-log-prefix")
+	if !strings.Contains(r.stdout, hardenedOut) || strings.Contains(r.stdout+r.stderr, "ignored") || strings.Contains(strings.ToLower(r.stderr), "warning") {
+		t.Errorf("up: %+v", r)
+	}
+	p.ok("down", "-t", "0")
+}
+
+// TestDockerHardened runs it with Docker Compose, through the Engine API,
+// and checks what inspect says of a container docker run made alike.
+func TestDockerHardened(t *testing.T) {
+	parallel(t)
+	d := newDockerAPI(t)
+	img := d.image(alpine)
+	const show = "{{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.ShmSize}} {{.HostConfig.Sysctls}} {{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}} {{len .HostConfig.MaskedPaths}} {{range .HostConfig.Ulimits}}{{.}}{{end}}"
+	r := d.docker1("create", "--name", "hard", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--shm-size", "32m",
+		"--sysctl", "net.core.somaxconn=2048", "--ulimit", "nofile=5000:6000", "--pids-limit", "60", "--cpus", "0.5", img, "true")
+	if r.code != 0 || r.stderr != "" {
+		t.Fatalf("create: %+v", r)
+	}
+	want := "[ALL] [no-new-privileges] true 33554432 map[net.core.somaxconn:2048] 60 500000000 12 map[Hard:6000 Name:nofile Soft:5000]\n"
+	if out := d.dok("inspect", "-f", show, "hard"); out != want {
+		t.Errorf("inspect: %q, want %q", out, want)
+	}
+	if out := d.dok("inspect", "-f", "{{.HostConfig.PidsLimit}} {{.HostConfig.ShmSize}} {{.HostConfig.ReadonlyRootfs}}", strings.TrimSpace(d.dok("create", img, "true"))); out != "<no value> 67108864 false\n" && out != "<nil> 67108864 false\n" {
+		t.Errorf("inspect of a plain one: %q", out)
+	}
+	plugin := os.Getenv("RUNWHP_E2E_COMPOSE_PLUGIN")
+	if plugin == "" {
+		t.Skip("set RUNWHP_E2E_COMPOSE_PLUGIN to Docker Compose's docker-compose.exe")
+	}
+	installPlugin(t, d, plugin, "docker-compose.exe")
+	dir := buildDir(t, map[string]string{"compose.yaml": "name: dochard\n" + strings.ReplaceAll(hardened, "%ALPINE%", img)})
+	compose := func(args ...string) result {
+		return d.docker1(append([]string{"compose", "--project-directory", dir}, args...)...)
+	}
+	t.Cleanup(func() { compose("down", "-t", "0") })
+	if r := compose("up", "--no-log-prefix"); !strings.Contains(r.stdout, hardenedOut) || strings.Contains(r.stderr, "ignored") {
+		t.Errorf("compose up: %+v", r)
 	}
 }
