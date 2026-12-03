@@ -30,6 +30,19 @@ func execIn(t *testing.T, args ...string) result {
 	return cli(t, append([]string{"exec"}, args...)...)
 }
 
+// TestGroupAdd gives a container's process groups with --group-add, and
+// every exec too, whoever its user, as Docker does.
+func TestGroupAdd(t *testing.T) {
+	parallel(t)
+	name := running(t, "-u", "1000:1000", "--group-add", "audio", "--group-add", "4242")
+	expect(t, execIn(t, name, "sh", "-c", "grep Groups: /proc/1/status /proc/self/status | tail -1 | cut -f2; id -G"), "18 4242 \n1000 18 4242\n", 0)
+	expect(t, execIn(t, "-u", "nobody", name, "id", "-G"), "65534 18 4242\n", 0)
+	expect(t, run(t, "-u", "1000:1000", "--group-add", "0", alpine, "id", "-G"), "1000 0\n", 0)
+	if r := run(t, "--group-add", "nosuch", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "unable to find group nosuch") {
+		t.Errorf("a group the image lacks: %+v", r)
+	}
+}
+
 func TestExec(t *testing.T) {
 	parallel(t)
 	name := running(t, "-e", "FROM_RUN=yes", "-w", "/srv")

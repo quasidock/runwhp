@@ -56,6 +56,7 @@ type Container struct {
 	StopTimeout *int // seconds
 	Privileged  bool
 	CapAdd      []string // as --cap-add takes them
+	GroupAdd    []string // as --group-add takes them
 	StorageSize string
 	Labels      map[string]string // the service's own
 	LogDriver   string            // local or none
@@ -136,7 +137,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		Entrypoint: s.Entrypoint, EntrypointSet: s.Entrypoint != nil, Command: s.Command,
 		WorkingDir: s.WorkingDir, User: s.User, Hostname: s.Hostname, TTY: s.Tty, StdinOpen: s.StdinOpen,
 		Labels: maps.Clone(map[string]string(s.Labels)), Replicas: s.GetScale(), StopSignal: s.StopSignal,
-		Attach: s.Attach == nil || *s.Attach, Privileged: s.Privileged,
+		Attach: s.Attach == nil || *s.Attach, Privileged: s.Privileged, GroupAdd: s.GroupAdd,
 	}
 	for _, k := range sortedKeys(s.Environment) {
 		if v := s.Environment[k]; v != nil {
@@ -202,7 +203,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		{"cpu_count", s.CPUCount != 0}, {"cpu_percent", s.CPUPercent != 0}, {"cpu_rt_period", s.CPURTPeriod != 0}, {"cpu_rt_runtime", s.CPURTRuntime != 0},
 		{"blkio_config", s.BlkioConfig != nil}, {"mem_reservation", s.MemReservation != 0}, {"memswap_limit", s.MemSwapLimit != 0},
 		{"mem_swappiness", s.MemSwappiness != 0}, {"cgroup_parent", s.CgroupParent != ""}, {"cgroup", s.Cgroup != ""},
-		{"group_add", len(s.GroupAdd) > 0}, {"isolation", s.Isolation != ""}, {"read_only", s.ReadOnly},
+		{"isolation", s.Isolation != ""}, {"read_only", s.ReadOnly},
 		{"domainname", s.DomainName != ""}, {"mac_address", s.MacAddress != ""}, {"external_links", len(s.ExternalLinks) > 0},
 		{"credential_spec", s.CredentialSpec != nil}, {"runtime", s.Runtime != ""}, {"umask", s.Umask != nil},
 		{"develop", s.Develop != nil},

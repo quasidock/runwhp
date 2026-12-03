@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Microsoft/go-winio"
 )
@@ -146,6 +147,22 @@ func TestDockerSocketInContainer(t *testing.T) {
 	if !strings.HasPrefix(out, "nested\npiped\n") || !strings.Contains(out, "docker:cli") {
 		t.Errorf("the docker CLI in a container printed %q", out)
 	}
+	// The socket is root's, and its group's: another user reaches it
+	// through group 0, as does an exec.
+	version := []string{"docker", "version", "--format", "{{.Server.Os}}"}
+	if r := d.docker1(append([]string{"run", "--rm", "-u", "1000:1000", "-v", "/var/run/docker.sock:/var/run/docker.sock", cliImg}, version...)...); r.code == 0 {
+		t.Errorf("a user without the socket's group reached it: %+v", r)
+	}
+	d.dok("run", "-d", "--name", "group", "-u", "1000:1000", "--group-add", "0", "-v", "/var/run/docker.sock:/var/run/docker.sock",
+		cliImg, "sh", "-c", strings.Join(version[:3], " ")+" '"+version[3]+"'; sleep 1d")
+	if out := d.dok(append([]string{"exec", "group"}, version...)...); out != "linux\n" {
+		t.Errorf("an exec with the socket's group: %q", out)
+	}
+	waitFor(t, 20*time.Second, func() bool { return d.dok("logs", "group") == "linux\n" })
+	if got := strings.TrimSpace(d.dok("inspect", "--format", "{{.HostConfig.GroupAdd}}", "group")); got != "[0]" {
+		t.Errorf("inspect's GroupAdd %q", got)
+	}
+	d.dok("rm", "-f", "group")
 	// The mount as Docker's inspect shows a bind of its socket.
 	d.dok("create", "--name", "sock", "-v", "/var/run/docker.sock:/var/run/docker.sock", cliImg, "true")
 	got := strings.TrimSpace(d.dok("inspect", "--format", "{{range .Mounts}}{{.Type}} {{.Source}} {{.Destination}} {{.RW}}{{end}}", "sock"))

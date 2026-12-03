@@ -68,7 +68,7 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 		return s, err
 	}
 	s.stopTimeout = c.StopTimeout
-	s.privileged = c.Privileged
+	s.privileged, s.groupAdd = c.Privileged, c.GroupAdd
 	if s.capAdd, err = parseCapAdd(c.CapAdd); err != nil {
 		return s, err
 	}

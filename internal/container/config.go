@@ -59,6 +59,8 @@ type Config struct {
 	Env        []string `json:"env,omitempty"`
 	Cwd        string   `json:"cwd,omitempty"`
 	User       string   `json:"user,omitempty"`
+	// GroupAdd are --group-add's groups, names or gids.
+	GroupAdd   []string `json:"groupAdd,omitempty"`
 	StopSignal string   `json:"stopSignal,omitempty"` // --stop-signal, or the image's STOPSIGNAL
 	// StopTimeout is how many seconds stop waits after the stop signal
 	// before SIGKILL, when it is not told: --stop-timeout's. Nil means 10.

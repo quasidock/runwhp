@@ -93,10 +93,13 @@ const OwnerXattr = "trusted.runwhp.owner"
 
 // Spec describes the container process.
 type Spec struct {
-	Args     []string `json:"args"`
-	Env      []string `json:"env,omitempty"`
-	Cwd      string   `json:"cwd,omitempty"`
-	User     string   `json:"user,omitempty"` // name, uid, name:group or uid:gid; empty means root
+	Args []string `json:"args"`
+	Env  []string `json:"env,omitempty"`
+	Cwd  string   `json:"cwd,omitempty"`
+	User string   `json:"user,omitempty"` // name, uid, name:group or uid:gid; empty means root
+	// GroupAdd are more groups, names or gids, of the container's process
+	// and of every exec, whoever its user.
+	GroupAdd []string `json:"groupAdd,omitempty"`
 	Hostname string   `json:"hostname,omitempty"`
 	// Hosts are extra /etc/hosts lines, "ADDRESS NAME".
 	Hosts  []string `json:"hosts,omitempty"`

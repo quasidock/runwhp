@@ -75,6 +75,7 @@ type runOptions struct {
 	stopTimeout string
 	privileged  bool
 	capAdd      listFlag
+	groupAdd    listFlag
 
 	healthCmd, healthInterval, healthTimeout              string
 	healthStartPeriod, healthStartInterval, healthRetries string
@@ -104,6 +105,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.StringVar(&o.workdir, "workdir", "", "")
 	fs.StringVar(&o.user, "u", "", "")
 	fs.StringVar(&o.user, "user", "", "")
+	fs.Var(&o.groupAdd, "group-add", "")
 	fs.StringVar(&o.memory, "m", "", "")
 	fs.StringVar(&o.memory, "memory", "", "")
 	fs.StringVar(&o.cpus, "cpus", "", "")
@@ -164,6 +166,8 @@ Flags:
   -e, --env KEY[=VALUE]  set an environment variable (repeatable); KEY alone copies it from here
   -w, --workdir DIR      working directory inside the container
   -u, --user USER[:GROUP]  user to run as: name or uid, optionally with a group
+      --group-add GROUP  another group for the container's process and every exec, by name
+                         or gid (repeatable)
   -m, --memory SIZE      guest memory, such as 512m or 16g (default: half this machine's)
       --cpus N           virtual processors (default: this machine's, up to 4)
   -d, --detach           run the container in the background and print its ID; its output
@@ -400,6 +404,7 @@ type runSpec struct {
 	health      healthOverrides
 	privileged  bool
 	capAdd      []string // as parseCapAdd returns them
+	groupAdd    []string // names or gids
 	// exclusiveVolumes gives the container its volumes' disks, and never
 	// shares them: the BuildKit builder's overlayfs cannot have its upper
 	// layer on a shared volume's FUSE.
@@ -422,7 +427,7 @@ type runSpec struct {
 func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec, error) {
 	s := runSpec{
 		env: o.env, workdir: o.workdir, user: o.user, hostname: o.hostname,
-		interactive: o.interactive, tty: o.tty, rm: o.rm, privileged: o.privileged,
+		interactive: o.interactive, tty: o.tty, rm: o.rm, privileged: o.privileged, groupAdd: o.groupAdd,
 		kernel: o.kernel, init: o.init, layers: o.layers, modules: o.modules, debug: o.debug,
 		entrypointSet: entrypointSet,
 		lookupEnv:     os.LookupEnv,
@@ -583,6 +588,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	cfg.Privileged, cfg.CapAdd = s.privileged, s.capAdd
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
 	cfg.Entrypoint, cfg.Cmd = process.Entrypoint, process.Cmd
+	cfg.GroupAdd = s.groupAdd
 
 	for {
 		err := vmm.CheckDevices(cfg, len(plan.volumes))

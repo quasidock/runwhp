@@ -48,7 +48,7 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 		image: cfg.Image, command: cfg.Cmd,
 		env: cfg.Env, workdir: cfg.WorkingDir, user: cfg.User, hostname: cfg.Hostname,
 		interactive: cfg.OpenStdin, tty: cfg.Tty, rm: hc.AutoRemove,
-		labels: cfg.Labels, stopTimeout: cfg.StopTimeout, privileged: hc.Privileged,
+		labels: cfg.Labels, stopTimeout: cfg.StopTimeout, privileged: hc.Privileged, groupAdd: hc.GroupAdd,
 	}
 	// A bare KEY in Env is the client's to resolve; one it did not is
 	// dropped, as no environment of the client's is here.
@@ -217,7 +217,7 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 		}
 	}
 	add(hc.Runtime != "" && hc.Runtime != "runwhp" && hc.Runtime != "runc", "--runtime "+hc.Runtime)
-	add(len(hc.GroupAdd) > 0, "--group-add")
+
 	add(hc.CgroupParent != "", "--cgroup-parent")
 	add(hc.PidsLimit != nil && *hc.PidsLimit > 0, "--pids-limit")
 	add(hc.Isolation != "" && hc.Isolation != "default", "--isolation "+string(hc.Isolation))

@@ -542,6 +542,21 @@ networks: {back: {}}
 	}
 }
 
+// TestComposeGroups gives a service group_add's groups.
+func TestComposeGroups(t *testing.T) {
+	parallel(t)
+	s := newOwnStore(t)
+	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2egrp
+services:
+  a: {image: "%ALPINE%", user: "1000:1000", group_add: [audio, "0"], cap_add: [NET_ADMIN], command: [id, -G]}
+`)})
+	r := p.ok("up", "--no-log-prefix")
+	if !strings.Contains(r.stdout, "1000 0 18\n") && !strings.Contains(r.stdout, "1000 18 0\n") || strings.Contains(r.stderr, "ignored") {
+		t.Errorf("up: %+v", r)
+	}
+	p.ok("down", "-t", "0")
+}
+
 // TestComposeRefusals refuses what runwhp cannot do, before making
 // anything.
 func TestComposeRefusals(t *testing.T) {

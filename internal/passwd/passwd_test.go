@@ -2,6 +2,7 @@ package passwd
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,35 @@ func TestResolve(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q = %+v, want %+v", tc.spec, got, tc.want)
+		}
+	}
+}
+
+func TestAddGroups(t *testing.T) {
+	for _, tc := range []struct {
+		groups []string
+		want   []uint32
+		err    string
+	}{
+		{nil, []uint32{10}, ""},
+		{[]string{"audio", "0", "4242", "29", "wheel"}, []uint32{10, 29, 0, 4242}, ""},
+		{[]string{"2147483647"}, []uint32{10, 2147483647}, ""},
+		{[]string{"nosuch"}, nil, "unable to find group nosuch: no matching entries in group file"},
+		{[]string{""}, nil, "empty group name"},
+		{[]string{"-1"}, nil, "range"},
+		{[]string{"2147483648"}, nil, "range"},
+		{[]string{"99999999999999999999"}, nil, "range"},
+	} {
+		u := User{Groups: []uint32{10}}
+		err := u.AddGroups(tc.groups, []byte(groupFile))
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: %v, want %q", tc.groups, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || !reflect.DeepEqual(u.Groups, tc.want) {
+			t.Errorf("%q: %v, %v; want %v", tc.groups, u.Groups, err, tc.want)
 		}
 	}
 }

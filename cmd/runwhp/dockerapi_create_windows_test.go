@@ -226,13 +226,17 @@ func TestSpecFromCreateVolumeLabels(t *testing.T) {
 }
 
 // TestSpecFromCreateCaps takes --cap-add, for what containers have
-// already, and says it leaves --cap-drop out.
+// already, and --group-add, and says it leaves --cap-drop out.
 func TestSpecFromCreateCaps(t *testing.T) {
 	req := createRun(t)
+	req.HostConfig.GroupAdd = []string{"0", "audio"}
 	req.HostConfig.CapAdd, req.HostConfig.CapDrop = []string{"sys_ptrace", "CAP_NET_ADMIN"}, []string{"ALL"}
 	s, warnings, err := specFromCreate(req)
 	if err != nil || strings.Join(s.capAdd, " ") != "CAP_NET_ADMIN CAP_SYS_PTRACE" {
 		t.Errorf("%q, %v", s.capAdd, err)
+	}
+	if strings.Join(s.groupAdd, " ") != "0 audio" {
+		t.Errorf("groups %q", s.groupAdd)
 	}
 	if !strings.Contains(strings.Join(warnings, "\n"), "--cap-drop is ignored") {
 		t.Errorf("warnings %q", warnings)

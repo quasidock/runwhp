@@ -194,7 +194,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	defer network.close(logf)
 
 	spec := guestspec.Spec{
-		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User,
+		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
 		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: len(storage.layers), Scratch: lr.file != nil, KeepLayer: keep,
 		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs,

@@ -5,7 +5,9 @@ package passwd
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -71,6 +73,39 @@ func Names(passwdData []byte) map[uint32]string {
 func numeric(s string) (uint32, bool) {
 	n, err := strconv.ParseUint(s, 10, 32)
 	return uint32(n), err == nil
+}
+
+// maxID is the largest id Docker takes.
+const maxID = 1<<31 - 1
+
+// AddGroups adds groups, names or gids, to u's supplementary ones, as
+// docker run's --group-add does: a name must be in group, the contents of
+// the image's file, and a gid need not be.
+func (u *User) AddGroups(groups []string, groupData []byte) error {
+	entries := parse(groupData, false)
+	for _, g := range groups {
+		if g == "" {
+			return errors.New("empty group name")
+		}
+		i := slices.IndexFunc(entries, func(e entry) bool { return e.name == g })
+		var gid uint32
+		if i >= 0 {
+			gid = entries[i].id
+		} else {
+			n, err := strconv.ParseInt(g, 10, 64)
+			if errors.Is(err, strconv.ErrRange) || err == nil && (n < 0 || n > maxID) {
+				return fmt.Errorf("group %s: gids must be in range 0-%d", g, maxID)
+			}
+			if err != nil {
+				return fmt.Errorf("unable to find group %s: no matching entries in group file", g)
+			}
+			gid = uint32(n)
+		}
+		if !slices.Contains(u.Groups, gid) {
+			u.Groups = append(u.Groups, gid)
+		}
+	}
+	return nil
 }
 
 // Resolve turns spec (empty, "user", "uid", "user:group" or "uid:gid") into

@@ -25,9 +25,14 @@ func lookupUser(who string) (passwd.User, error) {
 	return passwd.Resolve(who, pw, gr)
 }
 
-// resolveUser resolves the container's user.
+// resolveUser resolves the container's user, with the groups --group-add
+// gives it.
 func resolveUser(spec *guestspec.Spec) (passwd.User, error) {
 	user, err := lookupUser(spec.User)
+	if err == nil && len(spec.GroupAdd) > 0 {
+		gr, _ := os.ReadFile(filepath.Join(root, "etc/group"))
+		err = user.AddGroups(spec.GroupAdd, gr)
+	}
 	if err != nil {
 		return user, fail(guestspec.ExitRuntime, "%v", err)
 	}

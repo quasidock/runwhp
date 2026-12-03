@@ -321,6 +321,7 @@ services:
     privileged: true
     cap_add: [NET_ADMIN, cap_sys_boot]
     cap_drop: [ALL]
+    group_add: ["0", audio]
     init: true
     dns: [1.1.1.1]
     dns_search: [corp.test]
@@ -335,8 +336,8 @@ services:
 	if err := pr.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Privileged || !reflect.DeepEqual(c.CapAdd, []string{"NET_ADMIN"}) {
-		t.Errorf("privileged %v, cap_add %q", c.Privileged, c.CapAdd)
+	if !c.Privileged || !reflect.DeepEqual(c.CapAdd, []string{"NET_ADMIN"}) || !reflect.DeepEqual(c.GroupAdd, []string{"0", "audio"}) {
+		t.Errorf("privileged %v, cap_add %q, group_add %q", c.Privileged, c.CapAdd, c.GroupAdd)
 	}
 	all := strings.Join(pr.Warnings, "\n")
 	if strings.Contains(all, "privileged") {

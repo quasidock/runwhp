@@ -314,7 +314,7 @@ func (s *execServer) prepare(ex *guestspec.Exec) (*execProcess, error) {
 	if ex.User != "" {
 		who = ex.User
 	}
-	user, err := resolveUser(&guestspec.Spec{User: who})
+	user, err := resolveUser(&guestspec.Spec{User: who, GroupAdd: s.spec.GroupAdd})
 	if err != nil {
 		return nil, fail(guestspec.ExitCannotInvoke, "%v", err)
 	}

@@ -485,6 +485,7 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 		PublishAllPorts: cfg.PublishAll,
 		Privileged:      cfg.Privileged,
 		CapAdd:          cfg.CapAdd,
+		GroupAdd:        cfg.GroupAdd,
 		CgroupnsMode:    "private",
 		LogConfig:       dcontainer.LogConfig{Type: cfg.LogDriver, Config: map[string]string{}},
 		Runtime:         "runwhp",
