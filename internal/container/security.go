@@ -107,7 +107,7 @@ func (c *Config) Seccomp() *guestspec.Seccomp {
 	if !c.Confined || c.Privileged {
 		return nil
 	}
-	profile := &guestspec.Seccomp{}
+	profile := &guestspec.Seccomp{Resolved: c.SpecSeccomp}
 	for _, o := range c.SecurityOpt {
 		key, value, _ := splitSecurityOpt(o)
 		if key != "seccomp" {
@@ -132,7 +132,9 @@ func (c *Config) Devices() []specs.LinuxDeviceCgroup {
 	if !c.Confined || c.Privileged {
 		return nil
 	}
-
+	if c.SpecDevices != nil {
+		return c.SpecDevices
+	}
 	rules := guestspec.DefaultDevices()
 	for _, r := range c.DeviceCgroupRules {
 		if rule, err := guestspec.ParseDeviceCgroupRule(r); err == nil {

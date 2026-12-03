@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/netip"
 	"os"
 	"path"
@@ -103,7 +102,9 @@ func Config(t Task) (*container.Config, error) {
 	if cfg.Hostname == "" {
 		cfg.Hostname = s.Annotations[hostnameAnnotation]
 	}
-	cfg.Memory, cfg.CPUs = resources(s)
+	var nano int64
+	cfg.Memory, nano = resources(s)
+	cfg.SetNanoCPUs(nano)
 	if cfg.LayerFiles, cfg.RWPath, err = rootfs(t.Rootfs); err != nil {
 		return nil, err
 	}
@@ -114,13 +115,20 @@ func Config(t Task) (*container.Config, error) {
 		return nil, err
 	}
 	confine(cfg, p)
+	if s.Root != nil {
+		cfg.ReadOnly = s.Root.Readonly
+	}
+	if s.Linux != nil {
+		if err := confineLinux(cfg, s); err != nil {
+			return nil, err
+		}
+	}
 	return cfg, nil
 }
 
 // confine gives the container the spec's capabilities, or, if it says
-// nothing of them, Docker's default ones, and the paths Docker confines.
-// containerd's default spec sets noNewPrivileges whether or not it was
-// asked for, so that is left out.
+// nothing of them, Docker's default ones, and what else Docker confines it
+// with: nerdctl on Windows sends none of its options for them.
 func confine(cfg *container.Config, p *specs.Process) {
 	cfg.Confine()
 	if p.Capabilities == nil {
@@ -133,6 +141,43 @@ func confine(cfg *container.Config, p *specs.Process) {
 		}
 	}
 	cfg.CapDrop, cfg.CapAdd = []string{"ALL"}, add
+}
+
+// confineLinux holds the container to what a Linux spec, as ctr writes one,
+// says, as runc would: its seccomp profile, none if it has none, its device
+// rules, no_new_privs, rlimits, kernel parameters, masked and read-only
+// paths and pids limit.
+func confineLinux(cfg *container.Config, s *specs.Spec) error {
+	l, p := s.Linux, s.Process
+	if l.Seccomp != nil {
+		cfg.SpecSeccomp = l.Seccomp
+	} else {
+		cfg.SecurityOpt = append(cfg.SecurityOpt, "seccomp=unconfined")
+	}
+	if l.Resources != nil {
+		if len(l.Resources.Devices) > 0 {
+			cfg.SpecDevices = l.Resources.Devices
+		}
+		if pl := l.Resources.Pids; pl != nil && pl.Limit != nil && *pl.Limit > 0 {
+			cfg.PidsLimit = *pl.Limit
+		}
+	}
+	cfg.NoNewPrivileges = p.NoNewPrivileges
+	if cfg.NoNewPrivileges {
+		cfg.SecurityOpt = append(cfg.SecurityOpt, "no-new-privileges")
+	}
+	var ulimits []string
+	for _, r := range p.Rlimits {
+		// RLIM_INFINITY is -1 for --ulimit.
+		ulimits = append(ulimits, fmt.Sprintf("%s=%d:%d", strings.ToLower(strings.TrimPrefix(r.Type, "RLIMIT_")), int64(r.Soft), int64(r.Hard)))
+	}
+	var err error
+	if cfg.Ulimits, err = container.ParseUlimits(ulimits); err != nil {
+		return err
+	}
+	cfg.Sysctls = l.Sysctl
+	cfg.MaskedPaths, cfg.ReadonlyPaths = l.MaskedPaths, l.ReadonlyPaths
+	return nil
 }
 
 // args is the process's arguments: Args, or a Windows image's CommandLine,
@@ -173,27 +218,30 @@ func user(u specs.User) string {
 	return fmt.Sprintf("%d:%d", u.UID, u.GID)
 }
 
-// resources reads memory and CPUs from the spec's Windows section, where
-// nerdctl puts them, else its Linux one. runwhp counts whole vCPUs, so a
-// quota rounds up.
-func resources(s *specs.Spec) (memory uint64, cpus int) {
+// resources reads memory and CPUs, in billionths of one, from the spec's
+// Windows section, where nerdctl puts them, else its Linux one, whose quota
+// the container gets as --cpus gives it: the vCPUs rounded up, and the
+// quota.
+func resources(s *specs.Spec) (memory uint64, nanoCPUs int64) {
 	if w := s.Windows; w != nil && w.Resources != nil {
 		if m := w.Resources.Memory; m != nil && m.Limit != nil {
 			memory = *m.Limit
 		}
 		if c := w.Resources.CPU; c != nil && c.Count != nil {
-			cpus = int(*c.Count)
+			nanoCPUs = int64(*c.Count) * 1e9
 		}
 	}
 	if l := s.Linux; l != nil && l.Resources != nil {
 		if m := l.Resources.Memory; memory == 0 && m != nil && m.Limit != nil && *m.Limit > 0 {
 			memory = uint64(*m.Limit)
 		}
-		if c := l.Resources.CPU; cpus == 0 && c != nil && c.Quota != nil && c.Period != nil && *c.Quota > 0 && *c.Period > 0 {
-			cpus = int(math.Ceil(float64(*c.Quota) / float64(*c.Period)))
+		if c := l.Resources.CPU; nanoCPUs == 0 && c != nil && c.Quota != nil && c.Period != nil && *c.Quota > 0 && *c.Period > 0 {
+			if n, err := container.QuotaNanoCPUs(*c.Quota, int64(*c.Period)); err == nil {
+				nanoCPUs = n
+			}
 		}
 	}
-	return memory, cpus
+	return memory, nanoCPUs
 }
 
 // rootfs reads the root file system's mount: the layers' ext4 images,

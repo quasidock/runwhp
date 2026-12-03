@@ -11,6 +11,7 @@ import (
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
+	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/netstack"
 )
@@ -248,11 +249,78 @@ func TestLinuxSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Hostname != "box" || cfg.Cwd != "/work" || !cfg.TTY || cfg.Memory != 256<<20 || cfg.CPUs != 2 {
-		t.Errorf("hostname %q cwd %q tty %v memory %d cpus %d", cfg.Hostname, cfg.Cwd, cfg.TTY, cfg.Memory, cfg.CPUs)
+	if cfg.Hostname != "box" || cfg.Cwd != "/work" || !cfg.TTY || cfg.Memory != 256<<20 || cfg.CPUs != 2 || cfg.NanoCPUs != 15e8 {
+		t.Errorf("hostname %q cwd %q tty %v memory %d cpus %d nano %d", cfg.Hostname, cfg.Cwd, cfg.TTY, cfg.Memory, cfg.CPUs, cfg.NanoCPUs)
 	}
 	if len(cfg.Mounts) != 1 || cfg.Mounts[0].Kind != guestspec.MountTmpfs || cfg.Mounts[0].Target != "/scratch" || cfg.Mounts[0].Options != "nosuid,size=64m" {
 		t.Errorf("mounts %+v", cfg.Mounts)
+	}
+}
+
+// TestLinuxConfinement checks that a Linux spec holds the container to
+// what it says, as runc would.
+func TestLinuxConfinement(t *testing.T) {
+	pids, major := int64(60), int64(7)
+	profile := &specs.LinuxSeccomp{DefaultAction: specs.ActErrno, Syscalls: []specs.LinuxSyscall{{Names: []string{"read"}, Action: specs.ActAllow}}}
+	devices := []specs.LinuxDeviceCgroup{{Allow: false, Access: "rwm"}, {Allow: true, Type: "b", Major: &major, Access: "rw"}}
+	s := &specs.Spec{
+		Process: &specs.Process{Args: []string{"sh"}, NoNewPrivileges: true,
+			Rlimits: []specs.POSIXRlimit{{Type: "RLIMIT_NOFILE", Soft: 1024, Hard: 4096}, {Type: "RLIMIT_CORE", Soft: ^uint64(0), Hard: ^uint64(0)}}},
+		Root: &specs.Root{Readonly: true},
+		Linux: &specs.Linux{
+			Seccomp:       profile,
+			Sysctl:        map[string]string{"net.core.somaxconn": "2048"},
+			MaskedPaths:   []string{"/proc/kcore"},
+			ReadonlyPaths: []string{},
+			Resources:     &specs.LinuxResources{Devices: devices, Pids: &specs.LinuxPids{Limit: &pids}},
+		},
+	}
+	cfg, err := Config(Task{Spec: s, Rootfs: testRootfs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc := cfg.Seccomp(); sc == nil || sc.Resolved != profile || len(sc.Profile) != 0 {
+		t.Errorf("seccomp %+v", sc)
+	}
+	if !reflect.DeepEqual(cfg.Devices(), devices) {
+		t.Errorf("devices %+v", cfg.Devices())
+	}
+	want := []container.Ulimit{{Name: "core", Soft: -1, Hard: -1}, {Name: "nofile", Soft: 1024, Hard: 4096}}
+	if !cfg.NoNewPrivileges || !reflect.DeepEqual(cfg.Ulimits, want) || cfg.PidsLimit != 60 || !cfg.ReadOnly {
+		t.Errorf("nnp %v ulimits %+v pids %d read-only %v", cfg.NoNewPrivileges, cfg.Ulimits, cfg.PidsLimit, cfg.ReadOnly)
+	}
+	if cfg.Sysctls["net.core.somaxconn"] != "2048" || !reflect.DeepEqual(cfg.MaskedPaths, []string{"/proc/kcore"}) || len(cfg.ReadonlyPaths) != 0 {
+		t.Errorf("sysctls %v masked %q read-only %q", cfg.Sysctls, cfg.MaskedPaths, cfg.ReadonlyPaths)
+	}
+
+	// Without a profile, runc installs none.
+	s.Linux.Seccomp = nil
+	if cfg, err = Config(Task{Spec: s, Rootfs: testRootfs}); err != nil || cfg.Seccomp() != nil {
+		t.Errorf("no profile: %v", err)
+	}
+	s.Process.Rlimits = []specs.POSIXRlimit{{Type: "RLIMIT_NOPE", Soft: 1, Hard: 1}}
+	if _, err = Config(Task{Spec: s, Rootfs: testRootfs}); err == nil {
+		t.Error("an unknown rlimit was taken")
+	}
+}
+
+// TestNerdctlConfinement checks what a container nerdctl on Windows makes
+// is held to, as it sends none of its options for that but --read-only:
+// Docker's defaults.
+func TestNerdctlConfinement(t *testing.T) {
+	s := &specs.Spec{Process: &specs.Process{Args: []string{"sh"}}, Root: &specs.Root{Readonly: true}, Windows: &specs.Windows{}}
+	cfg, err := Config(Task{Spec: s, Rootfs: testRootfs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc := cfg.Seccomp(); sc == nil || sc.Resolved != nil || len(sc.Profile) != 0 {
+		t.Errorf("seccomp %+v, want Docker's default", sc)
+	}
+	if !reflect.DeepEqual(cfg.Devices(), guestspec.DefaultDevices()) || !cfg.ReadOnly || cfg.NoNewPrivileges {
+		t.Errorf("devices %+v read-only %v nnp %v", cfg.Devices(), cfg.ReadOnly, cfg.NoNewPrivileges)
+	}
+	if len(cfg.MaskedPaths) != len(guestspec.DefaultMaskedPaths) {
+		t.Errorf("masked %q", cfg.MaskedPaths)
 	}
 }
 

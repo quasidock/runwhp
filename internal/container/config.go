@@ -9,6 +9,8 @@ import (
 	"sort"
 	"time"
 
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/netstack"
 )
@@ -157,7 +159,11 @@ type Config struct {
 	// DeviceCgroupRules are --device-cgroup-rule's, "c 1:3 rwm" say: what
 	// the container may open beyond Docker's devices.
 	DeviceCgroupRules []string `json:"deviceCgroupRules,omitempty"`
-
+	// SpecSeccomp and SpecDevices are what a containerd client's Linux spec
+	// gives the shim, as runc takes them: a seccomp profile its client
+	// resolved, and device rules, in place of Docker's.
+	SpecSeccomp *specs.LinuxSeccomp       `json:"specSeccomp,omitempty"`
+	SpecDevices []specs.LinuxDeviceCgroup `json:"specDevices,omitempty"`
 	// SecurityOpt are --security-opt's options, and NoNewPrivileges what
 	// they say of it.
 	SecurityOpt     []string `json:"securityOpt,omitempty"`
