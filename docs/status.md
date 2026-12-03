@@ -3033,9 +3033,9 @@ Two costs are over what was planned. Booting was to cost at most 5 ms more,
 and up to 12 ms was accepted once the spikes had shown it. Private memory was
 to grow by at most 2 MB, and grew by 2.3.
 
-`internal/kernel/pin.go` still names `6.18.64-1`, which has no driver for the
-new devices: until `6.18.64-2` is published and pinned, runwhp needs
-`RUNWHP_KERNEL`, and says so if it does not get a kernel with virtio over PCI.
+`internal/kernel/pin.go` names `6.18.64-2`, whose bzImage CI published is byte
+for byte the local build measured and tested here. Its predecessor has no
+driver for the new devices, and runwhp says so if given such a kernel.
 
 The end-to-end suite turned up two bugs, neither of PCI's:
 
@@ -3072,7 +3072,10 @@ of `6.18.64-2`, and on the WSL kernel with its vsock modules, nerdctl's tests
 included: two runs of the matrix after the fixes above, taking 177 s and
 178 s by default, 177 s and 178 s with one vCPU, 255 s and 280 s with 16,
 and 230 s and 216 s on WSL's kernel, and nerdctl's tests 19-20 s each time.
-In the run before, with the old build and a stress script beside it,
+On the pinned kernel, without `RUNWHP_KERNEL`, a third run passed too, in 178,
+171, 271 and 229 s, once the tests' own stores no longer got the old kernel
+from the user's: TestSystemPrune had expected to be the only one to name one.
+Before the first two, with the old build and a stress script beside it,
 TestBindSeesHostChanges failed once: a change took 3.5 s to show, where the
 test allows 3. It was not seen again: with eight guests of 16 vCPUs at once,
 192 changes showed after 1.03 s at the median and 1.04 s at worst, as with

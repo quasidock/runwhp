@@ -11,7 +11,7 @@ import (
 // refuse to move it.
 type Pin struct {
 	Repository string // such as ghcr.io/quasidock/runwhp-kernel
-	Tag        string // upstream version and build revision, such as 6.18.64-1
+	Tag        string // upstream version and build revision, such as 6.18.64-2
 	Digest     string // the manifest digest
 }
 
@@ -20,8 +20,8 @@ type Pin struct {
 // move this to it.
 var Default = Pin{
 	Repository: "ghcr.io/quasidock/runwhp-kernel",
-	Tag:        "6.18.64-1",
-	Digest:     "sha256:99c6d3eef3ebdba359df8eeefaa8efd676d69e6f5f4b0a6f7d6bbc69bdbd2bef",
+	Tag:        "6.18.64-2",
+	Digest:     "sha256:74a3f6f0e23227494d245583a2afec4d0bb4671abd6aad4fdc22597e88aff911",
 }
 
 func (p Pin) String() string { return p.Tag }

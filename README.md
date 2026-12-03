@@ -1795,7 +1795,7 @@ LZ4-compressed, which decompresses fastest.
 
 **Where it comes from.** CI publishes each build to
 `ghcr.io/quasidock/runwhp-kernel` as an OCI artifact, tagged with the
-upstream version and a build revision (`6.18.64-1`).
+upstream version and a build revision (`6.18.64-2`).
 [`internal/kernel/pin.go`](internal/kernel/pin.go) names the build this
 runwhp boots by its manifest digest, which stands in for a signature: runwhp
 fetches only that digest and checks every byte against it. The first `run`
