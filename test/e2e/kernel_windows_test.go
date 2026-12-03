@@ -59,7 +59,7 @@ grep -q '^Seccomp:' /proc/self/status || fail "no seccomp"
 grep -qw vsock /proc/misc || fail "no vsock"
 test -e /proc/net/if_inet6 || fail "no IPv6"
 ip -6 addr show dev lo | grep -q '::1/128' || fail "no ::1 on lo"
-for opt in IKCONFIG_PROC IA32_EMULATION NF_TABLES IP_NF_IPTABLES_LEGACY VIRTIO_BALLOON; do
+for opt in IKCONFIG_PROC IA32_EMULATION NF_TABLES IP_NF_IPTABLES_LEGACY VIRTIO_BALLOON VIRTIO_PCI PCI_MSI; do
 	zcat /proc/config.gz | grep -qx "CONFIG_$opt=y" || fail "CONFIG_$opt is not built in"
 done
 zcat /proc/config.gz | grep -qx '# CONFIG_MODULES is not set' || fail "modules are enabled"

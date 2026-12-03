@@ -353,11 +353,11 @@ func TestMountsNested(t *testing.T) {
 func TestTooManyVolumes(t *testing.T) {
 	parallel(t)
 	args := []string{}
-	for i := range 60 {
+	for i := range 250 {
 		args = append(args, "-v", fmt.Sprintf("e2e-never-made-%d:/v%d", i, i))
 	}
 	r := run(t, append(args, alpine, "true")...)
-	if r.code != 125 || !strings.Contains(r.stderr, "too many devices") || !strings.Contains(r.stderr, "60 volumes") {
+	if r.code != 125 || !strings.Contains(r.stderr, "too many devices") || !strings.Contains(r.stderr, "250 volumes") {
 		t.Errorf("exit %d, stderr %q", r.code, r.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(storeDir(t), "volumes", "e2e-never-made-0")); !os.IsNotExist(err) {
