@@ -154,7 +154,7 @@ func Load(mem Memory, low, high uint64, k *Kernel, initrd []byte, cmdline string
 	if err != nil {
 		return l, err
 	}
-	return LoadPlaced(mem, low, high, l, k, initrd, cmdline, devices, apicIDs)
+	return LoadPlaced(mem, low, high, l, k, [][]byte{initrd}, cmdline, devices, apicIDs)
 }
 
 func region(mem Memory, addr, n uint64) ([]byte, error) {
@@ -193,9 +193,19 @@ func PlaceKernel(mem Memory, low uint64, k *Kernel) (Layout, error) {
 	return l, nil
 }
 
+// InitrdSize is the size of an initramfs in parts.
+func InitrdSize(initrd [][]byte) uint64 {
+	var n uint64
+	for _, part := range initrd {
+		n += uint64(len(part))
+	}
+	return n
+}
+
 // LoadPlaced does what Load does but for what PlaceKernel did, which
-// returned l.
-func LoadPlaced(mem Memory, low, high uint64, l Layout, k *Kernel, initrd []byte, cmdline string, devices []Device, apicIDs []uint32) (Layout, error) {
+// returned l. The initramfs is the parts of initrd, one after another, as
+// Linux takes several archives.
+func LoadPlaced(mem Memory, low, high uint64, l Layout, k *Kernel, initrd [][]byte, cmdline string, devices []Device, apicIDs []uint32) (Layout, error) {
 	region := func(addr, n uint64) ([]byte, error) { return region(mem, addr, n) }
 	// The first MiB holds the tables, boot_params and the command line.
 	first, err := region(0, highMem)
@@ -217,22 +227,24 @@ func LoadPlaced(mem Memory, low, high uint64, l Layout, k *Kernel, initrd []byte
 	first[cmdlineAddr+len(cmdline)] = 0
 	le.PutUint32(zp[0x228:], cmdlineAddr)
 
-	if len(initrd) > 0 {
+	if size := InitrdSize(initrd); size > 0 {
 		top := min(low, uint64(k.initrdMax)+1)
-		if uint64(len(initrd)) > top {
-			return l, fmt.Errorf("initramfs (%d MiB) does not fit in guest memory", len(initrd)>>20)
+		if size > top {
+			return l, fmt.Errorf("initramfs (%d MiB) does not fit in guest memory", size>>20)
 		}
-		l.InitrdAt = (top - uint64(len(initrd))) &^ 0xfff
+		l.InitrdAt = (top - size) &^ 0xfff
 		if l.InitrdAt < l.KernelAt+uint64(l.InitSize) {
-			return l, fmt.Errorf("initramfs (%d MiB) does not fit above the kernel", len(initrd)>>20)
+			return l, fmt.Errorf("initramfs (%d MiB) does not fit above the kernel", size>>20)
 		}
-		dst, err := region(l.InitrdAt, uint64(len(initrd)))
+		dst, err := region(l.InitrdAt, size)
 		if err != nil {
 			return l, err
 		}
-		copy(dst, initrd)
+		for _, part := range initrd {
+			dst = dst[copy(dst, part):]
+		}
 		le.PutUint32(zp[0x218:], uint32(l.InitrdAt))
-		le.PutUint32(zp[0x21c:], uint32(len(initrd)))
+		le.PutUint32(zp[0x21c:], uint32(size))
 	}
 
 	// e820 memory map.

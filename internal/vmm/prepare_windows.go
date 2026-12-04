@@ -99,6 +99,9 @@ func prepareGuest(ctx context.Context, root string, shape GuestShape, policy ima
 	if err == nil {
 		g.init, err = readInit(shape.Init)
 	}
+	if err == nil {
+		g.makeBase()
+	}
 	r := <-ch
 	if err == nil {
 		err = r.err

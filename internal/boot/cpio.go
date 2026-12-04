@@ -22,6 +22,11 @@ type File struct {
 // a Linux initramfs.
 func CPIO(files []File) []byte {
 	var buf bytes.Buffer
+	size := 512 + 128 // the trailer and the padding
+	for _, f := range files {
+		size += 128 + len(f.Name) + len(f.Data)
+	}
+	buf.Grow(size)
 	ino := 0
 	add := func(name string, mode uint32, data []byte) {
 		ino++

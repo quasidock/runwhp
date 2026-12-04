@@ -52,8 +52,9 @@ func MaxMemory() uint64 {
 
 // Config describes a guest.
 type Config struct {
-	Kernel  *boot.Kernel
-	Initrd  []byte
+	Kernel *boot.Kernel
+	// Initrd is the initramfs, in parts, one after another.
+	Initrd  [][]byte
 	Cmdline string
 	Memory  uint64 // guest RAM in bytes
 	// CPUs is the number of vCPUs, at most MaxCPUs. Zero means one.
@@ -385,7 +386,7 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	case p.kernel != nil && cfg.Kernel != p.kernel:
 		return result, errors.New("the machine has another kernel in its memory")
 	}
-	if cfg.Memory < cfg.Kernel.MinMemory()+uint64(len(cfg.Initrd))+(16<<20) {
+	if cfg.Memory < cfg.Kernel.MinMemory()+boot.InitrdSize(cfg.Initrd)+(16<<20) {
 		return result, fmt.Errorf("%d MiB of guest memory is too little for this kernel and initramfs", cfg.Memory>>20)
 	}
 	if most := MaxDevices(cfg.CPUs); len(cfg.Devices) > most {
@@ -450,7 +451,7 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 		return result, err
 	}
 	m.logf("%s  ready: %d MiB RAM, %d vCPUs, kernel %s, initramfs %d KiB, %d virtio devices, tsc %d MHz, apic %d MHz",
-		since(), cfg.Memory>>20, cfg.CPUs, cfg.Kernel.Version, len(cfg.Initrd)>>10, len(cfg.Devices), tscHz/1e6, apicHz/1e6)
+		since(), cfg.Memory>>20, cfg.CPUs, cfg.Kernel.Version, boot.InitrdSize(cfg.Initrd)>>10, len(cfg.Devices), tscHz/1e6, apicHz/1e6)
 
 	m.stop = newStopper(cfg.CPUs)
 	var loops sync.WaitGroup

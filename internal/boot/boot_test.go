@@ -125,6 +125,33 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+// TestLoadPlacedParts places the kernel first and then loads an initramfs
+// in parts, which land one after another as one initramfs.
+func TestLoadPlacedParts(t *testing.T) {
+	k, err := ParseKernel(fakeKernel(t, "6.6"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := make(flatMem, 64<<20)
+	l, err := PlaceKernel(mem, uint64(len(mem)), k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := bytes.Repeat([]byte{0xab}, 10000), bytes.Repeat([]byte{0xcd}, 300)
+	l, err = LoadPlaced(mem, uint64(len(mem)), 0, l, k, [][]byte{a, nil, b}, "", nil, []uint32{0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zp := mem[ZeroPage:]
+	at, size := le.Uint32(zp[0x218:]), le.Uint32(zp[0x21c:])
+	if want := append(append([]byte{}, a...), b...); size != uint32(len(want)) || uint64(at) != l.InitrdAt || !bytes.Equal(mem[at:at+size], want) {
+		t.Errorf("initramfs at %#x size %d is not the parts in order", at, size)
+	}
+	if InitrdSize([][]byte{a, nil, b}) != 10300 || InitrdSize(nil) != 0 {
+		t.Error("InitrdSize is wrong")
+	}
+}
+
 // TestLoadHighMemory loads an 8 GiB guest, with RAM up to the device hole
 // and the rest above 4 GiB, and checks that everything lands in low RAM.
 func TestLoadHighMemory(t *testing.T) {

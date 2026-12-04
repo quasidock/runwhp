@@ -22,6 +22,9 @@ type guestBoot struct {
 	kernel  *boot.Kernel
 	init    []byte
 	modules []boot.File
+	// base is the initramfs but for the spec: init, its directories and
+	// the modules, made as the guest is made ready.
+	base []byte
 }
 
 // openKernel reads the bzImage at path, runwhp's own kernel from the store
@@ -87,21 +90,27 @@ func openVmlinux(path, vmlinuxPath string) (*boot.Kernel, func(), error) {
 	return k, func() { f.Close() }, nil
 }
 
-// initramfs is the guest's initramfs, which gives init spec.
-func (g *guestBoot) initramfs(spec *guestspec.Spec) ([]byte, error) {
-	specJSON, err := json.Marshal(spec)
-	if err != nil {
-		return nil, err
-	}
+// makeBase makes the initramfs's archive of init, its directories and the
+// modules, which every boot of the guest shares.
+func (g *guestBoot) makeBase() {
 	files := []boot.File{
 		{Name: "dev", Mode: boot.ModeDir | 0o755},
 		{Name: "proc", Mode: boot.ModeDir | 0o755},
 		{Name: "sys", Mode: boot.ModeDir | 0o755},
 		{Name: "init", Mode: boot.ModeFile | 0o755, Data: g.init},
 		{Name: "runwhp", Mode: boot.ModeDir | 0o755},
-		{Name: guestspec.SpecPath, Mode: boot.ModeFile | 0o644, Data: specJSON},
 	}
-	return boot.CPIO(append(files, g.modules...)), nil
+	g.base = boot.CPIO(append(files, g.modules...))
+}
+
+// initramfs is the guest's initramfs, which gives init spec: the base, and
+// an archive of the spec after it, as Linux unpacks one after another.
+func (g *guestBoot) initramfs(spec *guestspec.Spec) ([][]byte, error) {
+	specJSON, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	return [][]byte{g.base, boot.CPIO([]boot.File{{Name: guestspec.SpecPath, Mode: boot.ModeFile | 0o644, Data: specJSON}})}, nil
 }
 
 // guestCmdline is the kernel's command line: quiet unless debug. With debug
