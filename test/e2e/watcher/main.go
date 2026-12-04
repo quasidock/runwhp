@@ -93,10 +93,12 @@ func main() {
 			if name != "" {
 				p = filepath.Join(p, name)
 			}
-			fmt.Println(mask(ev.Mask), p)
+			// A new directory is watched before its line is printed: a
+			// test that waits for the line may then change what is in it.
 			if ev.Mask&syscall.IN_CREATE != 0 && ev.Mask&syscall.IN_ISDIR != 0 {
 				add(p)
 			}
+			fmt.Println(mask(ev.Mask), p)
 			if cat && ev.Mask&(syscall.IN_CLOSE_WRITE|syscall.IN_MODIFY) != 0 {
 				b, err := os.ReadFile(p)
 				if err != nil {

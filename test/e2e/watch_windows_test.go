@@ -161,11 +161,16 @@ func TestBindWatch(t *testing.T) {
 
 // TestBindWatchOwnWrites has the container change its own bind mount: each
 // event comes once, and the host's record of the change raises none again.
+// The script waits for the watcher to be ready, and to watch /src/dd before
+// it moves a file there.
 func TestBindWatchOwnWrites(t *testing.T) {
 	parallel(t)
 	dir := t.TempDir()
 	r := run(t, "-v", dir+":/src", "-v", watcher(t), alpine, "sh", "-c",
-		"/t/watcher /src > /tmp/w & sleep 1; echo x > /src/mine; echo y >> /src/mine; mkdir /src/dd; mv /src/mine /src/dd/m; rm -rf /src/dd; sleep 3; cat /tmp/w")
+		"/t/watcher /src > /tmp/w & until grep -qx ready /tmp/w; do sleep 0.05; done; "+
+			"echo x > /src/mine; echo y >> /src/mine; mkdir /src/dd; "+
+			"until grep -qx 'CREATE|ISDIR /src/dd' /tmp/w; do sleep 0.05; done; "+
+			"mv /src/mine /src/dd/m; rm -rf /src/dd; sleep 3; cat /tmp/w")
 	if r.code != 0 {
 		t.Fatalf("%+v", r)
 	}

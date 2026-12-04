@@ -225,6 +225,7 @@ type watcher struct {
 
 type dirCheck struct {
 	e     hostEvent
+	seen  time.Time // when the record came
 	until time.Time
 }
 
@@ -421,7 +422,7 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 	switch e.action {
 	case actionModified:
 		if n.ext && n.attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-			w.noteDir(e, only)
+			w.noteDir(e, only, seen)
 			return e, false
 		}
 		var key fileID
@@ -436,6 +437,9 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 				// guest knows is taken as removed, unless a record says
 				// otherwise; see hostEvent.gone.
 				if errors.Is(errno(statErr), fuse.ENOENT) && only == "" && w.fs.knownDir(string(full)) {
+					if w.fs.ownName(string(full), seen) {
+						return e, own() // the guest removed it
+					}
 					e.action, e.mode, e.gone = actionRemoved, fuse.ModeDir, true
 					return e, true
 				}
@@ -444,7 +448,7 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 			key, changed = st.key, st.changed
 		}
 		if e.mode == fuse.ModeDir {
-			w.noteDir(e, only)
+			w.noteDir(e, only, seen)
 			return e, false
 		}
 		if keyed && w.fs.ownFile(key, changed) || w.fs.ownPath(string(full), changed) {
@@ -466,20 +470,22 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 	return e, true
 }
 
-// noteDir notes a directory reported modified, to look at again.
-func (w *watcher) noteDir(e hostEvent, only string) {
+// noteDir notes a directory reported modified, by a record that came at
+// seen, to look at again.
+func (w *watcher) noteDir(e hostEvent, only string, seen time.Time) {
 	if only != "" {
 		return
 	}
 	w.mu.Lock()
-	w.dirs[strings.ToLower(e.full)] = dirCheck{e, time.Now().Add(dirRecheckFor)}
+	w.dirs[strings.ToLower(e.full)] = dirCheck{e: e, seen: seen, until: time.Now().Add(dirRecheckFor)}
 	w.mu.Unlock()
 }
 
 // recheck looks again at the directories reported modified a moment ago:
 // one that is gone, that the guest knew, and that no record told of the
 // removal of, was removed while some program held it open, which ReFS
-// records nothing of, even as the program lets it go.
+// records nothing of, even as the program lets it go. Unless the guest
+// removed it itself, around when the record came.
 func (w *watcher) recheck(now time.Time) {
 	w.mu.Lock()
 	var check []dirCheck
@@ -501,7 +507,7 @@ func (w *watcher) recheck(now time.Time) {
 		_, still := w.dirs[strings.ToLower(d.e.full)]
 		delete(w.dirs, strings.ToLower(d.e.full))
 		w.mu.Unlock()
-		if still && w.fs.knownDir(d.e.full) {
+		if still && w.fs.knownDir(d.e.full) && !w.fs.ownName(d.e.full, d.seen) {
 			e := d.e
 			e.action, e.mode, e.gone, e.ino = actionRemoved, fuse.ModeDir, true, 0
 			gone = append(gone, e)

@@ -132,7 +132,13 @@ func TestWatchOwnChanges(t *testing.T) {
 	if err := fs.Unlink(ctx, walk(t, fs, "0/dir").Node, "moved"); err != nil {
 		t.Fatal(err)
 	}
-	quiet(t, c, 500*time.Millisecond, "the guest's own changes")
+	// A directory the guest knows, removed by the guest: on ReFS, the host
+	// may record its parent only modified, which the watcher looks at again
+	// for a removal it should tell of.
+	if err := fs.Rmdir(ctx, share.Node, "dir"); err != nil {
+		t.Fatal(err)
+	}
+	quiet(t, c, 2500*time.Millisecond, "the guest's own changes")
 
 	// The host writes to a file the guest wrote to a moment before.
 	e, fh, err = fs.Create(ctx, share.Node, "both", fuse.OWronly, 0o644)
