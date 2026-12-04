@@ -134,13 +134,7 @@ func confine(cfg *container.Config, p *specs.Process) {
 	if p.Capabilities == nil {
 		return
 	}
-	var add []string
-	for _, c := range p.Capabilities.Bounding {
-		if c != "CAP_SYS_BOOT" {
-			add = append(add, c)
-		}
-	}
-	cfg.CapDrop, cfg.CapAdd = []string{"ALL"}, add
+	cfg.CapDrop, cfg.CapAdd = []string{"ALL"}, bounding(p.Capabilities)
 }
 
 // confineLinux holds the container to what a Linux spec, as ctr writes one,
@@ -491,7 +485,29 @@ func Exec(p *specs.Process, terminal bool) (*guestspec.Exec, error) {
 	if ex.TTY && p.ConsoleSize != nil {
 		ex.Rows, ex.Cols = uint16(p.ConsoleSize.Height), uint16(p.ConsoleSize.Width)
 	}
+	// The process's capabilities and no_new_privs, as runc exec gives
+	// them: nerdctl exec's are the container's, and ctr's whatever its
+	// process says. A process that says nothing of its capabilities has
+	// the container's.
+	if p.Capabilities != nil {
+		caps := guestspec.ContainerCaps(bounding(p.Capabilities), []string{"ALL"})
+		ex.Caps = &caps
+	}
+	nnp := p.NoNewPrivileges
+	ex.NoNewPrivileges = &nnp
 	return ex, nil
+}
+
+// bounding is a process's bounding set, but CAP_SYS_BOOT, which a guest's
+// processes never have.
+func bounding(c *specs.LinuxCapabilities) []string {
+	var out []string
+	for _, n := range c.Bounding {
+		if n != "CAP_SYS_BOOT" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // hasDrive says p starts with a drive letter, as nerdctl's -v destinations

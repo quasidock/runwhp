@@ -559,8 +559,12 @@ type Exec struct {
 	Cols   uint16 `json:"cols,omitempty"`
 	Detach bool   `json:"detach,omitempty"`
 	// Privileged gives the command every capability but CAP_SYS_BOOT,
-	// whatever the container's are.
+	// whatever the container's are, or Caps.
 	Privileged bool `json:"privileged,omitempty"`
+	// Caps and NoNewPrivileges, if set, are the command's instead of the
+	// container's: an OCI exec's process says them, as runc takes them.
+	Caps            *Caps `json:"caps,omitempty"`
+	NoNewPrivileges *bool `json:"noNewPrivileges,omitempty"`
 }
 
 // ExecHello is the first line on each runwhp exec connection.

@@ -251,6 +251,12 @@ func (s *execServer) run(ctl *os.File, ex *guestspec.Exec) {
 	}
 	debugf("runwhp exec %s: %q as %d:%d in %s", e.id, ex.Args, p.user.UID, p.user.GID, p.cwd)
 	held := confinementOf(s.spec)
+	if ex.Caps != nil {
+		held.caps = ex.Caps
+	}
+	if ex.NoNewPrivileges != nil {
+		held.noNewPrivileges = *ex.NoNewPrivileges
+	}
 	if ex.Privileged {
 		held.caps = nil
 	}

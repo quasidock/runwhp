@@ -385,6 +385,29 @@ func TestExec(t *testing.T) {
 	if _, err := Exec(&specs.Process{}, false); err == nil {
 		t.Error("an exec without args was taken")
 	}
+	// Saying nothing of capabilities leaves the container's; no_new_privs
+	// is the process's either way.
+	if ex.Caps != nil || ex.NoNewPrivileges == nil || *ex.NoNewPrivileges {
+		t.Errorf("caps %v, no_new_privs %v for a process that says nothing", ex.Caps, ex.NoNewPrivileges)
+	}
+
+	// What ctr exec might send: fewer capabilities, and no_new_privs.
+	p.Capabilities = &specs.LinuxCapabilities{Bounding: []string{"CAP_CHOWN", "CAP_SYS_BOOT", "CAP_NET_RAW"},
+		Effective: []string{"CAP_CHOWN"}}
+	p.NoNewPrivileges = true
+	if ex, err = Exec(p, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := guestspec.NamedCaps([]string{"CAP_CHOWN", "CAP_NET_RAW"}); ex.Caps == nil || *ex.Caps != want {
+		t.Errorf("caps %v, want %v: the bounding set but CAP_SYS_BOOT", ex.Caps, want)
+	}
+	if ex.NoNewPrivileges == nil || !*ex.NoNewPrivileges {
+		t.Error("no_new_privs not taken")
+	}
+	p.Capabilities.Bounding = nil
+	if ex, _ = Exec(p, false); ex.Caps == nil || *ex.Caps != 0 {
+		t.Errorf("caps %v for an empty bounding set, want none", ex.Caps)
+	}
 }
 
 func TestUserMountOverImageVolume(t *testing.T) {

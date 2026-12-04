@@ -5,6 +5,7 @@ package e2e
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,10 +19,14 @@ import (
 	"time"
 
 	"github.com/Microsoft/go-winio"
+	taskv3 "github.com/containerd/containerd/api/runtime/task/v3"
+	"github.com/containerd/ttrpc"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // The nerdctl tests run Linux containers through containerd and runwhp's
@@ -230,6 +235,59 @@ func TestNerdctlRun(t *testing.T) {
 	r = e.cli("", append(append([]string{"run", "--rm", "--snapshotter", "native"}, nerdctlRun...), img, "true")...)
 	if r.code == 0 {
 		t.Errorf("another snapshotter's container ran: %+v", r)
+	}
+}
+
+// TestNerdctlExecCaps has an exec hold the capabilities and no_new_privs
+// its process says, as runc does: nerdctl exec's are the container's, and a
+// client of containerd's may ask for fewer. nerdctl on Windows sets neither
+// for exec --privileged, and ctr's exec copies the container's process, so
+// the test asks the shim itself, as containerd would.
+func TestNerdctlExecCaps(t *testing.T) {
+	e := newNerdctl(t)
+	img := e.pull(alpine)
+	e.ok(append(append([]string{"run", "-d", "--name", "c1"}, nerdctlRun...), img, "sleep", "600")...)
+	status := func(file string) string {
+		return e.ok("exec", "c1", "grep", "-E", "^(CapBnd|NoNewPrivs)", file).stdout
+	}
+	// Docker's default set, and no no_new_privs.
+	if got, want := status("/proc/self/status"), "CapBnd:\t00000000a80425fb\nNoNewPrivs:\t0\n"; got != want {
+		t.Errorf("exec: %q, want the container's, Docker's default: %q", got, want)
+	}
+
+	// To the shim, as containerd would pass it on.
+	id := strings.TrimSpace(e.ok("inspect", "-f", "{{.ID}}", "c1").stdout)
+	conn, err := winio.DialPipe(`\\.\pipe\containerd-shim-runwhp-default-`+id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := ttrpc.NewClient(conn)
+	defer tc.Close()
+	shim := taskv3.NewTTRPCTaskClient(tc)
+	fewer := []string{"CAP_CHOWN", "CAP_KILL"}
+	process, _ := json.Marshal(specs.Process{
+		Args: []string{"sh", "-c", "grep -E '^(CapBnd|NoNewPrivs)' /proc/self/status > /tmp/st"},
+		Cwd:  "/", Env: []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"},
+		Capabilities:    &specs.LinuxCapabilities{Bounding: fewer, Effective: fewer, Permitted: fewer},
+		NoNewPrivileges: true,
+	})
+	ctx := context.Background()
+	const execID = "fewer"
+	if _, err := shim.Exec(ctx, &taskv3.ExecProcessRequest{ID: id, ExecID: execID,
+		Spec: &anypb.Any{TypeUrl: "types.containerd.io/opencontainers/runtime-spec/1/Process", Value: process}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shim.Start(ctx, &taskv3.StartRequest{ID: id, ExecID: execID}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := shim.Wait(ctx, &taskv3.WaitRequest{ID: id, ExecID: execID})
+	if err != nil || w.ExitStatus != 0 {
+		t.Fatalf("the exec exited with %v, %v", w, err)
+	}
+	shim.Delete(ctx, &taskv3.DeleteRequest{ID: id, ExecID: execID})
+	// CAP_CHOWN and CAP_KILL: bits 0 and 5.
+	if got, want := status("/tmp/st"), "CapBnd:\t0000000000000021\nNoNewPrivs:\t1\n"; got != want {
+		t.Errorf("an exec asking for fewer capabilities and no_new_privs: %q, want %q", got, want)
 	}
 }
 
