@@ -276,7 +276,9 @@ func TestRestartLeak(t *testing.T) {
 	if testing.Short() {
 		t.Skip("50 boots")
 	}
-	setEnv(t, "RUNWHP_RESTART_BACKOFF", "10ms,10ms")
+	// Between boots, with no guest, the runwhp commits least: a wait of
+	// 200 ms makes that long enough to see, even under load.
+	setEnv(t, "RUNWHP_RESTART_BACKOFF", "200ms,200ms")
 	name := newName(t)
 	detached(t, "--name", name, "--restart", "always", "-m", "512m", alpine, "true")
 	at := func(n int) (stateJSON, uint32, uint64) {
