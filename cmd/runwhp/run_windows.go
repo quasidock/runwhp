@@ -345,6 +345,10 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	}
 	start := time.Now()
 	boottrace.Mark("run")
+	// The guest's machine is made ready while the container is: its vCPUs
+	// run only once it is recorded and supervised.
+	early := vmm.PrepareGuest(root, guestShape(spec))
+	defer early.Close()
 	done := boottrace.Span("sweep store")
 	sweepStore(root, logf)
 	done()
@@ -415,7 +419,27 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 			}
 		},
 		HandOff: spawnHandOff,
+		Early:   early,
 	})
+}
+
+// guestShape is the shape of the guest that the config resolveSpec makes of
+// s boots, for run to make it ready meanwhile. A wrong guess costs only the
+// time it saves.
+func guestShape(s *runSpec) vmm.GuestShape {
+	var cfg container.Config
+	cfg.SetNanoCPUs(cmp.Or(s.nanoCPUs, int64(defaultCPUs(runtime.NumCPU()))*1e9))
+	shape := vmm.GuestShape{Memory: s.memory, CPUs: cfg.CPUs}
+	if k := vmm.ExplicitKernel(s.kernel); k != "" {
+		shape.Kernel, _ = filepath.Abs(k)
+	}
+	if s.init != "" {
+		shape.Init, _ = filepath.Abs(s.init)
+	}
+	for _, p := range s.modules {
+		shape.Modules, _ = appendAbs(shape.Modules, p)
+	}
+	return shape
 }
 
 // runSpec is a container to make: run's or create's flags and arguments,

@@ -54,13 +54,15 @@ func bootLayerServer(ctx context.Context, root string, paths []string, debug boo
 	if len(paths) > serverLayers() {
 		return nil, fmt.Errorf("%d layers are more than one guest can serve", len(paths))
 	}
-	g, err := loadGuest(ctx, root, ExplicitKernel(""), nil, "", image.PullMissing)
+	cpus := min(serverCPUs, runtime.NumCPU())
+	g, prep, _, err := prepareGuest(ctx, root, GuestShape{Kernel: ExplicitKernel(""), Memory: serverMemory, CPUs: cpus}, image.PullMissing, nil)
 	if err != nil {
 		return nil, err
 	}
 	spec := guestspec.Spec{Layers: len(paths), Serve: guestspec.ServeLayers, Debug: debug}
 	initrd, err := g.initramfs(&spec)
 	if err != nil {
+		prep.Close()
 		return nil, err
 	}
 	ready := make(chan struct{})
@@ -78,12 +80,14 @@ func bootLayerServer(ctx context.Context, root string, paths []string, debug boo
 	for i, p := range paths {
 		f, err := disk.Open(p, disk.ReadOnly)
 		if err != nil {
+			prep.Close()
 			s.closeFiles()
 			return nil, err
 		}
 		s.files = append(s.files, f)
 		size, err := f.Size()
 		if err != nil {
+			prep.Close()
 			s.closeFiles()
 			return nil, err
 		}
@@ -102,12 +106,12 @@ func bootLayerServer(ctx context.Context, root string, paths []string, debug boo
 	vmCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 	go func() {
-		_, err := vm.Run(vmCtx, vm.Config{
+		_, err := prep.Run(vmCtx, vm.Config{
 			Kernel:      g.kernel,
 			Initrd:      initrd,
 			Cmdline:     guestCmdline(debug),
 			Memory:      serverMemory,
-			CPUs:        min(serverCPUs, runtime.NumCPU()),
+			CPUs:        cpus,
 			Devices:     devices,
 			ConsoleLine: consoleLine,
 			Logf:        logf,

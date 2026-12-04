@@ -3,15 +3,16 @@
 package vmm
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/quasidock/runwhp/internal/boot"
 	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/guestspec"
-	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/storefile"
 )
 
 // guestBoot is what every guest boots from, a container's or one runwhp
@@ -23,30 +24,67 @@ type guestBoot struct {
 	modules []boot.File
 }
 
-// loadGuest reads the kernel a guest boots, runwhp's own unless kernelPath
-// names another, init, and the modules in modulePaths.
-func loadGuest(ctx context.Context, root, kernelPath string, modulePaths []string, initPath string, policy image.Policy) (*guestBoot, error) {
-	kernelPath, err := ResolveKernel(ctx, root, kernelPath, policy)
-	if err != nil {
-		return nil, err
+// openKernel reads the bzImage at path, runwhp's own kernel from the store
+// if own. The guest boots runwhp's own without its decompressor: the vmlinux
+// the bzImage decompresses to is kept beside it, made the first time, and
+// read straight into guest memory as the kernel is placed. Until then the
+// file stays open: the caller calls done once it is.
+func openKernel(path string, own bool) (k *boot.Kernel, done func(), err error) {
+	defer boottrace.Span("open kernel")()
+	done = func() {}
+	vmlinuxPath := filepath.Join(filepath.Dir(path), "vmlinux")
+	if own {
+		if k, done, err := openVmlinux(path, vmlinuxPath); err == nil {
+			return k, done, nil
+		}
 	}
-	kernelImage, err := os.ReadFile(kernelPath)
+	image, err := storefile.Read(path)
 	if err != nil {
-		return nil, fmt.Errorf("reading the kernel: %w", err)
+		return nil, nil, fmt.Errorf("reading the kernel: %w", err)
 	}
-	bzImage, err := boot.ParseKernel(kernelImage)
+	if k, err = boot.ParseKernel(image); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if own {
+		// Should this fail, the guest boots the bzImage as it is.
+		if data, err := k.Decompress(); err == nil && k.UseVmlinuxBytes(data) == nil {
+			storefile.Create(vmlinuxPath, data) // the next boot's
+		}
+	}
+	return k, done, nil
+}
+
+// openVmlinux reads the setup of the bzImage at path, and the headers of
+// the vmlinux kept beside it, if there is one. A vmlinux that is not what
+// it should be is removed, to be made again.
+func openVmlinux(path, vmlinuxPath string) (*boot.Kernel, func(), error) {
+	f, err := storefile.Open(vmlinuxPath)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", kernelPath, err)
+		return nil, nil, err
 	}
-	modules, err := readModules(modulePaths)
+	bz, err := storefile.Open(path)
 	if err != nil {
-		return nil, err
+		f.Close()
+		return nil, nil, err
 	}
-	initBinary, err := readInit(initPath)
+	head := make([]byte, boot.SetupSize)
+	n, err := io.ReadFull(bz, head)
+	bz.Close()
+	if err != nil && err != io.ErrUnexpectedEOF {
+		f.Close()
+		return nil, nil, err
+	}
+	k, err := boot.ParseSetup(head[:n])
 	if err != nil {
-		return nil, err
+		f.Close()
+		return nil, nil, err
 	}
-	return &guestBoot{kernel: bzImage, init: initBinary, modules: modules}, nil
+	if err := k.UseVmlinux(f); err != nil {
+		f.Close()
+		os.Remove(vmlinuxPath)
+		return nil, nil, err
+	}
+	return k, func() { f.Close() }, nil
 }
 
 // initramfs is the guest's initramfs, which gives init spec.

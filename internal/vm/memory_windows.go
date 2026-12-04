@@ -11,13 +11,13 @@ type hostBacking struct {
 	base uintptr // where the reservation starts: guest address 0
 }
 
-func (b *hostBacking) mapChunk(gpa uint64) error {
+func (b *hostBacking) mapChunks(gpa, n uint64) error {
 	addr := b.base + uintptr(gpa)
-	if err := whp.CommitMemory(addr, ChunkSize); err != nil {
+	if err := whp.CommitMemory(addr, n); err != nil {
 		return err
 	}
-	if err := b.part.MapGpa(addr, gpa, ChunkSize, whp.MapRead|whp.MapWrite|whp.MapExecute); err != nil {
-		whp.DecommitMemory(addr, ChunkSize)
+	if err := b.part.MapGpa(addr, gpa, n, whp.MapRead|whp.MapWrite|whp.MapExecute); err != nil {
+		whp.DecommitMemory(addr, n)
 		return err
 	}
 	// Without this, the hypervisor fills in its page tables one 4 KiB page
@@ -25,7 +25,7 @@ func (b *hostBacking) mapChunk(gpa uint64) error {
 	// a page: 4 ms for a chunk the guest uses all of, against 0.2 ms to do
 	// the whole chunk at once. It is only advice, so a failure costs only
 	// time.
-	b.part.PopulateGpa(gpa, ChunkSize)
+	b.part.PopulateGpa(gpa, n)
 	return nil
 }
 

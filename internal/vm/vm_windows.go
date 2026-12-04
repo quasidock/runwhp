@@ -20,6 +20,7 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -109,6 +110,12 @@ type Result struct {
 	Reason string
 	// Stats is a human-readable summary of exits and device activity.
 	Stats []string
+	// BootFaults lists the chunks of guest RAM, by guest physical address,
+	// that the loader or the guest first touched before Probe.BootDone, or
+	// before it stopped, in the order they did, but for those a Plan's
+	// Prefault mapped first: with them, the next Prefault for a boot of the
+	// same kernel, initramfs, memory and vCPUs.
+	BootFaults []uint64
 }
 
 type machine struct {
@@ -166,32 +173,217 @@ func (m *machine) logf(format string, a ...any) {
 	}
 }
 
+// Plan is what Prepare makes a machine ready with.
+type Plan struct {
+	Memory uint64 // guest RAM in bytes
+	// CPUs is the number of vCPUs, at most MaxCPUs. Zero means one.
+	CPUs int
+	// Prefault lists chunks of guest RAM, by guest physical address, to
+	// map before the loader or the guest touches them, in the order they
+	// are likely to: those an earlier boot mapped, from Result.BootFaults.
+	// They are mapped on a goroutine of their own, as the machine is made
+	// ready and the guest boots, one after another, as the host maps them
+	// no faster at once.
+	Prefault []uint64
+	Logf     func(format string, a ...any)
+}
+
+// Prepared is a machine made ready for its guest but for what depends on
+// the guest's devices and initramfs: its partition, memory and vCPUs, and,
+// once PlaceKernel is called, its kernel in its memory. A caller can make
+// one while it does other work on the host, which it would otherwise wait
+// for, and then Run it.
+type Prepared struct {
+	m            *machine
+	plan         Plan
+	low, high    uint64
+	kernel       *boot.Kernel // placed, with layout
+	layout       boot.Layout
+	held         []func() // what free frees, in the reverse order
+	freeMemory   bool
+	stopPrefault chan struct{}
+	ran          bool // Run or Close was called
+}
+
+// Prepare makes a machine ready for a guest, as Run would, on the calling
+// goroutine's thread or any other. What it holds of the host is freed by
+// Run, or by Close if Run is not called. A process can have one machine at
+// a time: Prepare waits for the last one's resources to be released.
+func Prepare(plan Plan) (_ *Prepared, err error) {
+	if plan.CPUs == 0 {
+		plan.CPUs = 1
+	}
+	if plan.CPUs < 0 || plan.CPUs > MaxCPUs {
+		return nil, fmt.Errorf("%d vCPUs requested; between 1 and %d are possible", plan.CPUs, MaxCPUs)
+	}
+	if maxMem := MaxMemory(); plan.Memory > maxMem || plan.Memory%(2<<20) != 0 {
+		return nil, fmt.Errorf("guest memory must be a multiple of 2 MiB and at most %d MiB", maxMem>>20)
+	}
+	if !whp.Present() {
+		return nil, fmt.Errorf("the Windows Hypervisor Platform is not available; enable the \"Windows Hypervisor Platform\" feature")
+	}
+	WaitReleased() // the last machine's
+	boottrace.Mark("vm prepare")
+	p := &Prepared{plan: plan, m: &machine{cfg: Config{CPUs: plan.CPUs, Memory: plan.Memory, Logf: plan.Logf}}, freeMemory: true}
+	defer func() {
+		if err != nil {
+			p.ran = true
+			p.free()
+		}
+	}()
+	m := p.m
+
+	part, err := whp.CreatePartition()
+	if err != nil {
+		return nil, err
+	}
+	p.held = append(p.held, part.Close)
+	m.part = part
+	if err := m.configure(); err != nil {
+		return nil, err
+	}
+	boottrace.Mark("vm partition set up")
+
+	p.low, p.high = splitMemory(plan.Memory)
+	span := p.low
+	if p.high > 0 {
+		span = boot.HighMemoryBase + p.high
+	}
+	host, mem, err := whp.ReserveMemory(span)
+	if err != nil {
+		return nil, err
+	}
+	p.held = append(p.held, func() {
+		if p.freeMemory {
+			whp.FreeMemory(host)
+		}
+	})
+	// Nothing is committed or mapped yet: each chunk is, the first time
+	// the loader, a device or the guest touches it, or as it is prefaulted.
+	m.mem = newGuestMemory(mem, p.low, p.high, &hostBacking{part: part, base: host})
+	if len(plan.Prefault) > 0 {
+		p.stopPrefault = make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer boottrace.Span("vm prefault")()
+			m.mem.prefault(plan.Prefault, p.stopPrefault)
+		}()
+		// Before the memory goes.
+		p.held = append(p.held, func() {
+			close(p.stopPrefault)
+			<-done
+		})
+	}
+	m.mem.record(true)
+
+	for i := range plan.CPUs {
+		if err := part.CreateVP(uint32(i)); err != nil {
+			return nil, err
+		}
+		p.held = append(p.held, func() { part.DeleteVP(uint32(i)) })
+		m.cpus = append(m.cpus, &vcpu{m: m, index: uint32(i),
+			exits: map[uint32]int{}, exitTicks: map[uint32]int64{}, ioPorts: map[uint16]int{}, mmioOps: map[uint16]int{},
+			unknownPages: map[uint64]bool{}})
+	}
+	for _, v := range m.cpus {
+		if v.emu, err = whp.NewEmulator(part, v.index, v.mmio); err != nil {
+			return nil, err
+		}
+		p.held = append(p.held, v.emu.Close)
+	}
+	boottrace.Mark("vm vcpus created")
+	return p, nil
+}
+
+// PlaceKernel copies k into the machine's memory, the larger part of what
+// the loader writes, before Run, which must then be given k. It may be
+// called from any goroutine, but not with Run.
+func (p *Prepared) PlaceKernel(k *boot.Kernel) error {
+	if p.ran || p.kernel != nil {
+		return errors.New("the machine has its kernel, or has run")
+	}
+	if p.plan.Memory < k.MinMemory()+(16<<20) {
+		return fmt.Errorf("%d MiB of guest memory is too little for this kernel", p.plan.Memory>>20)
+	}
+	layout, err := boot.PlaceKernel(p.m.mem, p.low, k)
+	if err != nil {
+		return err
+	}
+	p.kernel, p.layout = k, layout
+	boottrace.Mark("vm kernel placed")
+	return nil
+}
+
+// free frees what the machine holds of the host, in the reverse of the
+// order it was taken.
+func (p *Prepared) free() {
+	for i := len(p.held) - 1; i >= 0; i-- {
+		p.held[i]()
+	}
+	p.held = nil
+	boottrace.Mark("vm released")
+}
+
+// Close frees what a machine that Run was not called on holds of the host.
+func (p *Prepared) Close() {
+	if p != nil && !p.ran {
+		p.ran = true
+		p.free()
+	}
+}
+
 // Run boots the guest and runs it until it resets, halts for good, faults,
 // or ctx is canceled. The boot processor occupies the calling goroutine's OS
 // thread; the others get threads of their own.
 func Run(ctx context.Context, cfg Config) (Result, error) {
+	p, err := Prepare(Plan{Memory: cfg.Memory, CPUs: cfg.CPUs, Logf: cfg.Logf})
+	if err != nil {
+		return Result{}, err
+	}
+	defer p.Close() // should Run not take it
+	return p.Run(ctx, cfg)
+}
+
+// Run boots the guest on the machine as vm.Run does. cfg's memory and CPUs
+// must be the plan's, and its kernel the plan's if the plan had one.
+func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	start := time.Now()
 	var result Result
 	since := func() string { return fmt.Sprintf("%4d ms", time.Since(start).Milliseconds()) }
-
+	if p.ran {
+		return result, errors.New("a prepared machine runs once")
+	}
+	p.ran = true
 	if cfg.CPUs == 0 {
 		cfg.CPUs = 1
 	}
-	m := &machine{cfg: cfg}
-	if cfg.CPUs < 0 || cfg.CPUs > MaxCPUs {
-		return result, fmt.Errorf("%d vCPUs requested; between 1 and %d are possible", cfg.CPUs, MaxCPUs)
-	}
-	if maxMem := MaxMemory(); cfg.Memory > maxMem || cfg.Memory%(2<<20) != 0 {
-		return result, fmt.Errorf("guest memory must be a multiple of 2 MiB and at most %d MiB", maxMem>>20)
+
+	// What the machine holds of the host is freed as Run returns, or, once
+	// the guest has run, through cfg.Release.
+	ran := false
+	defer func() {
+		if !ran || cfg.Release == nil {
+			p.free()
+			return
+		}
+		releasing.Lock()
+		cfg.Release(func() {
+			defer releasing.Unlock()
+			p.free()
+		})
+	}()
+	switch {
+	case cfg.Memory != p.plan.Memory || cfg.CPUs != p.plan.CPUs:
+		return result, fmt.Errorf("the machine was prepared for %d MiB and %d vCPUs, not %d MiB and %d", p.plan.Memory>>20, p.plan.CPUs, cfg.Memory>>20, cfg.CPUs)
+	case p.kernel != nil && cfg.Kernel != p.kernel:
+		return result, errors.New("the machine has another kernel in its memory")
 	}
 	if cfg.Memory < cfg.Kernel.MinMemory()+uint64(len(cfg.Initrd))+(16<<20) {
 		return result, fmt.Errorf("%d MiB of guest memory is too little for this kernel and initramfs", cfg.Memory>>20)
 	}
 	if most := MaxDevices(cfg.CPUs); len(cfg.Devices) > most {
 		return result, fmt.Errorf("%d virtio devices requested; at most %d fit", len(cfg.Devices), most)
-	}
-	if !whp.Present() {
-		return result, fmt.Errorf("the Windows Hypervisor Platform is not available; enable the \"Windows Hypervisor Platform\" feature")
 	}
 	var tscHz, apicHz uint64
 	whp.Capability(whp.CapProcessorClockFreq, unsafe.Pointer(&tscHz), 8)
@@ -200,62 +392,12 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	// The boot processor must run on one OS thread for its whole life.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	WaitReleased() // the last machine's
 	boottrace.Mark("vm run")
 
-	// held frees what the machine takes of the host, in the reverse of the
-	// order it was taken: as Run returns, or, once the guest has run,
-	// through cfg.Release.
-	var held []func()
-	ran := false
-	defer func() {
-		free := func() {
-			for i := len(held) - 1; i >= 0; i-- {
-				held[i]()
-			}
-			boottrace.Mark("vm released")
-		}
-		if !ran || cfg.Release == nil {
-			free()
-			return
-		}
-		releasing.Lock()
-		cfg.Release(func() {
-			defer releasing.Unlock()
-			free()
-		})
-	}()
-
-	part, err := whp.CreatePartition()
-	if err != nil {
-		return result, err
-	}
-	held = append(held, part.Close)
-	m.part = part
-	if err := m.configure(); err != nil {
-		return result, err
-	}
-	boottrace.Mark("vm partition set up")
-
-	low, high := splitMemory(cfg.Memory)
-	span := low
-	if high > 0 {
-		span = boot.HighMemoryBase + high
-	}
-	host, mem, err := whp.ReserveMemory(span)
-	if err != nil {
-		return result, err
-	}
-	freeMemory := true
-	held = append(held, func() {
-		if freeMemory {
-			whp.FreeMemory(host)
-		}
-	})
-	// Nothing is committed or mapped yet: each chunk is, the first time
-	// the loader, a device or the guest touches it.
-	m.mem = newGuestMemory(mem, low, high, &hostBacking{part: part, base: host})
-
+	m := p.m
+	m.cfg = cfg
+	part := m.part
+	low, high := p.low, p.high
 	m.ioapic = newIOAPIC(part.RequestInterrupt, m.logf)
 	m.uart = newUART(func() { m.ioapic.pulse(uartIRQ) }, cfg.ConsoleLine)
 	devices := []boot.Device{{Name: "COM1", HID: "PNP0501", IOBase: uartBase, IOLen: 8, GSI: uartIRQ}}
@@ -266,7 +408,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	held = append(held, func() { whp.FreeMemory(configAt) })
+	p.held = append(p.held, func() { whp.FreeMemory(configAt) })
 	if err := whp.CommitMemory(configAt, size); err != nil {
 		return result, err
 	}
@@ -279,15 +421,6 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	}
 	devices = append(devices, boot.Device{Name: "PCI0", HID: boot.PCIRoot, MMIOBase: pciBARs, MMIOLen: pciECAM - pciBARs})
 
-	for i := range cfg.CPUs {
-		if err := part.CreateVP(uint32(i)); err != nil {
-			return result, err
-		}
-		held = append(held, func() { part.DeleteVP(uint32(i)) })
-		m.cpus = append(m.cpus, &vcpu{m: m, index: uint32(i),
-			exits: map[uint32]int{}, exitTicks: map[uint32]int64{}, ioPorts: map[uint16]int{}, mmioOps: map[uint16]int{},
-			unknownPages: map[uint64]bool{}})
-	}
 	if cfg.Probe != nil {
 		// Detached before the VPs and the partition go.
 		cfg.Probe.attach(m)
@@ -297,20 +430,18 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	boottrace.Mark("vm vcpus created")
-	layout, err := boot.Load(m.mem, low, high, cfg.Kernel, cfg.Initrd, cfg.Cmdline, devices, apicIDs)
-	if err != nil {
+	layout := p.layout
+	if p.kernel == nil {
+		if layout, err = boot.PlaceKernel(m.mem, low, cfg.Kernel); err != nil {
+			return result, err
+		}
+	}
+	if layout, err = boot.LoadPlaced(m.mem, low, high, layout, cfg.Kernel, cfg.Initrd, cfg.Cmdline, devices, apicIDs); err != nil {
 		return result, err
 	}
 	boottrace.Mark("vm kernel loaded")
 	if err := m.setBootRegisters(layout); err != nil {
 		return result, err
-	}
-	for _, v := range m.cpus {
-		if v.emu, err = whp.NewEmulator(part, v.index, v.mmio); err != nil {
-			return result, err
-		}
-		held = append(held, v.emu.Close)
 	}
 	m.logf("%s  ready: %d MiB RAM, %d vCPUs, kernel %s, initramfs %d KiB, %d virtio devices, tsc %d MHz, apic %d MHz",
 		since(), cfg.Memory>>20, cfg.CPUs, cfg.Kernel.Version, len(cfg.Initrd)>>10, len(cfg.Devices), tscHz/1e6, apicHz/1e6)
@@ -351,13 +482,14 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		// A device is still reading guest memory, most likely blocked
 		// writing to the host. The process is about to exit; leaving the
 		// memory allocated is safer than freeing it under the device.
-		freeMemory = false
+		p.freeMemory = false
 		m.logf("devices still busy; guest memory left allocated")
 	} else {
 		m.logf("%s  devices drained", since())
 	}
 	boottrace.Mark("vm drained")
 	result.Stats = m.stats()
+	result.BootFaults = m.mem.record(false)
 	if err == nil && ctx.Err() == nil && len(m.virtio) > 0 && !slices.ContainsFunc(m.virtio, (*virtio.Transport).Driven) {
 		err = fmt.Errorf("the guest stopped (%s) with no driver for its devices: its kernel needs CONFIG_VIRTIO_PCI, CONFIG_PCI_MSI and CONFIG_PCI_MMCONFIG built in", result.Reason)
 	}
@@ -392,6 +524,16 @@ func (p *Probe) Stop(reason string) {
 	defer p.mu.Unlock()
 	if p.m != nil {
 		p.m.stop.stop(reason, true, nil)
+	}
+}
+
+// BootDone says the guest has booted: the chunks it touches from now on are
+// not Result.BootFaults.
+func (p *Probe) BootDone() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m != nil {
+		p.m.mem.record(false)
 	}
 }
 

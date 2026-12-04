@@ -162,6 +162,10 @@ type guestOpts struct {
 	// overlaps it; the caller waits for it with vm.WaitReleased before it
 	// exits.
 	overlapRelease bool
+	// early, if set, is the guest made ready for this boot; bootContainer
+	// takes it, or closes it if it does not fit. Without it, bootContainer
+	// makes the guest ready itself, as it opens the container's storage.
+	early *EarlyGuest
 }
 
 // bootContainer runs the VM of a container, configured by cfg, until it
@@ -170,6 +174,13 @@ type guestOpts struct {
 // container's storage needs.
 func bootContainer(ctx context.Context, root string, cfg *container.Config, layer *PendingLayer, opts guestOpts, policy image.Policy, proxy *SignalProxy, bio BootIO, hooks bootHooks, logf func(string, ...any), start time.Time) (int, error) {
 	const fail = guestspec.ExitRuntime
+
+	shape := shapeOf(cfg, opts)
+	early := opts.early
+	if early == nil {
+		early = PrepareGuest(root, shape)
+	}
+	defer early.Close()
 
 	done := boottrace.Span("open storage")
 	storage, err := openStorage(ctx, root, cfg, hooks.creating, logf)
@@ -182,12 +193,16 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		storage.close()
 	}()
 
-	done = boottrace.Span("load kernel and init")
-	guestFiles, err := loadGuest(ctx, root, cfg.Kernel, cfg.Modules, cfg.Init, policy)
+	done = boottrace.Span("wait for guest")
+	guestFiles, prep, profile := early.take(shape)
 	done()
-	if err != nil {
-		return fail, err
+	if guestFiles == nil {
+		// Its kernel had to be fetched, say: the guest is made ready now.
+		if guestFiles, prep, profile, err = prepareGuest(ctx, root, shape, policy, logf); err != nil {
+			return fail, err
+		}
 	}
+	defer prep.Close() // if it does not run
 	done = boottrace.Span("wait for writable layer")
 	lr := layer.get()
 	done()
@@ -370,6 +385,11 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	// Init says when it has nothing left to do: what the container wrote
 	// has reached the host, and the rest is the kernel's reset.
 	status.onFinal = func() { handles.probe.Stop("init is done") }
+	booted := false
+	status.onBooted = func() {
+		handles.probe.BootDone()
+		booted = true
+	}
 	// The balloon gives back to Windows the memory the guest reports free.
 	devices := []virtio.Device{console, vsock}
 	if !opts.noBalloon {
@@ -420,12 +440,12 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		defer close(done)
 		go watchSize(done, spec.Rows, spec.Cols, proxy.queue)
 	}
-	res, err := vm.Run(ctx, vm.Config{
+	res, err := prep.Run(ctx, vm.Config{
 		Kernel:      guestFiles.kernel,
 		Initrd:      initrd,
 		Cmdline:     guestCmdline(cfg.Debug),
-		Memory:      cmp.Or(opts.memory, cfg.Memory),
-		CPUs:        cmp.Or(opts.cpus, cfg.CPUs),
+		Memory:      shape.Memory,
+		CPUs:        shape.CPUs,
 		Devices:     devices,
 		Probe:       handles.probe,
 		ConsoleLine: consoleLine,
@@ -434,6 +454,13 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		Logf:        logf,
 	})
 	term.Restore() // before anything else is printed
+	// booted is set on the console's goroutine.
+	status.mu.Lock()
+	learn := booted
+	status.mu.Unlock()
+	if learn {
+		profile.learn(res.BootFaults, logf)
+	}
 	for _, s := range res.Stats {
 		logf("%s", s)
 		boottrace.Note(s)
@@ -671,17 +698,19 @@ func layerPaths(root string, cfg *container.Config) ([]string, error) {
 	return paths, nil
 }
 
+// initFile is the runwhp-init readInit reads.
+func initFile(path string) string {
+	if path != "" {
+		return path
+	}
+	exe, _ := os.Executable() // then the one in the working directory
+	return filepath.Join(filepath.Dir(exe), "runwhp-init")
+}
+
 // readInit reads runwhp-init: the one path names, for development, else the
 // one next to runwhp.exe.
 func readInit(path string) ([]byte, error) {
-	if path == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return nil, err
-		}
-		path = filepath.Join(filepath.Dir(exe), "runwhp-init")
-	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(initFile(path))
 	if err != nil {
 		return nil, fmt.Errorf("reading the guest init program: %w", err)
 	}

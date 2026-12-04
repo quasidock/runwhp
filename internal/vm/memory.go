@@ -3,6 +3,8 @@ package vm
 import (
 	"fmt"
 	"runtime"
+	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/quasidock/runwhp/internal/boot"
@@ -27,8 +29,9 @@ func splitMemory(size uint64) (low, high uint64) {
 // backing commits host memory to chunks of guest RAM and takes it back. It
 // is called for distinct chunks from many goroutines at once.
 type backing interface {
-	// mapChunk commits the chunk at gpa and maps it into the guest.
-	mapChunk(gpa uint64) error
+	// mapChunks commits the n bytes of chunks at gpa, a whole number of
+	// them, and maps them into the guest.
+	mapChunks(gpa, n uint64) error
 	// unmapChunk unmaps the chunk at gpa and decommits it.
 	unmapChunk(gpa uint64) error
 	// discard tells the host that the n bytes at gpa, inside a mapped
@@ -61,6 +64,13 @@ type guestMemory struct {
 	faults, maps, unmaps, discards atomic.Uint64
 	discarded                      atomic.Uint64 // bytes of partial chunks
 	mapped, peak                   atomic.Int64  // chunks
+	prefaulted                     atomic.Uint64 // chunks
+
+	// faulted is the chunks the guest first touched itself, in the order
+	// it did, while recording: a boot's, which a later one can prefault.
+	recMu     sync.Mutex
+	recording bool
+	faulted   []uint64
 }
 
 func newGuestMemory(host []byte, low, high uint64, b backing) *guestMemory {
@@ -132,13 +142,18 @@ func (g *guestMemory) mapChunk(i int) error {
 			if !g.chunks[i].CompareAndSwap(chunkUnmapped, chunkBusy) {
 				continue
 			}
-			if err := g.backing.mapChunk(g.chunkAddr(i)); err != nil {
+			if err := g.backing.mapChunks(g.chunkAddr(i), ChunkSize); err != nil {
 				g.chunks[i].Store(chunkUnmapped)
 				return fmt.Errorf("the host is out of memory to commit to the guest (%d MiB committed): %w",
 					g.mapped.Load()*ChunkSize>>20, err)
 			}
 			g.chunks[i].Store(chunkMapped)
 			g.maps.Add(1)
+			g.recMu.Lock()
+			if g.recording {
+				g.faulted = append(g.faulted, g.chunkAddr(i))
+			}
+			g.recMu.Unlock()
 			if n := g.mapped.Add(1); n > g.peak.Load() {
 				g.raisePeak(n)
 			}
@@ -173,6 +188,63 @@ func (g *guestMemory) Fault(gpa uint64) (bool, error) {
 		n--
 	}
 	return true, g.ensure(gpa, n)
+}
+
+// record starts or stops noting the chunks mapped as the loader or the guest
+// first touches them, and returns those it noted.
+func (g *guestMemory) record(on bool) []uint64 {
+	g.recMu.Lock()
+	defer g.recMu.Unlock()
+	g.recording = on
+	return slices.Clone(g.faulted)
+}
+
+// prefault maps the chunks at the guest physical addresses in addrs, in
+// that order, before the guest touches them: what a boot faulted on, so
+// that the next boots need not. Neighbouring chunks are mapped in one call,
+// which costs a little less. A chunk mapped already, or being mapped, is
+// passed over; stop ends it early. It stops at the first failure: the
+// guest maps what it needs itself.
+func (g *guestMemory) prefault(addrs []uint64, stop <-chan struct{}) {
+	for k := 0; k < len(addrs); {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if !g.Contains(addrs[k], ChunkSize) || addrs[k]%ChunkSize != 0 {
+			k++
+			continue
+		}
+		// Claim as many neighbours as are unmapped, up to 16 MiB.
+		first := g.chunk(addrs[k])
+		n := 0
+		for k+n < len(addrs) && n < 8 && addrs[k+n] == addrs[k]+uint64(n)*ChunkSize && g.Contains(addrs[k+n], ChunkSize) &&
+			g.chunks[first+n].CompareAndSwap(chunkUnmapped, chunkBusy) {
+			n++
+		}
+		if n == 0 {
+			k++
+			continue
+		}
+		err := g.backing.mapChunks(addrs[k], uint64(n)*ChunkSize)
+		for j := range n {
+			if err != nil {
+				g.chunks[first+j].Store(chunkUnmapped)
+				continue
+			}
+			g.chunks[first+j].Store(chunkMapped)
+		}
+		if err != nil {
+			return
+		}
+		g.maps.Add(uint64(n))
+		g.prefaulted.Add(uint64(n))
+		if m := g.mapped.Add(int64(n)); m > g.peak.Load() {
+			g.raisePeak(m)
+		}
+		k += n
+	}
 }
 
 // Discard gives back the RAM in the n bytes at addr, which the guest has

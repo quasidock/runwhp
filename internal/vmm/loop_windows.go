@@ -207,6 +207,9 @@ type Foreground struct {
 	// over to start again; HandOff starts the runwhp it goes to.
 	BeforeHandOff func()
 	HandOff       HandOffFunc
+	// Early, if set, is the guest made ready while the container was
+	// made; RunForeground hands it to the boot.
+	Early *EarlyGuest
 }
 
 // RunForeground runs the container once in this process, with its input
@@ -219,7 +222,7 @@ func (s *Supervisor) RunForeground(ctx context.Context, o Foreground) (int, erro
 	s.policy = s.rec.Config.Restart
 	s.backoff = o.Backoff
 	b := s.beginBoot(o.Proxy)
-	code, err := bootContainer(ctx, s.root, s.rec.Config, o.Layer, guestOpts{overlapRelease: true}, o.Policy, o.Proxy, o.IO, s.hooks(b, false), o.Logf, o.Start)
+	code, err := bootContainer(ctx, s.root, s.rec.Config, o.Layer, guestOpts{overlapRelease: true, early: o.Early}, o.Policy, o.Proxy, o.IO, s.hooks(b, false), o.Logf, o.Start)
 	// What the VM held of the host is freed meanwhile, but before this
 	// returns.
 	defer vm.WaitReleased()

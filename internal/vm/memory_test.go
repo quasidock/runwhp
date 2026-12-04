@@ -2,6 +2,7 @@ package vm
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -28,6 +29,7 @@ type fakeBacking struct {
 	maps      map[uint64]int
 	discarded [][2]uint64
 	fail      map[uint64]bool
+	calls     int // to mapChunks
 	t         *testing.T
 }
 
@@ -35,17 +37,25 @@ func newFakeBacking(t *testing.T) *fakeBacking {
 	return &fakeBacking{mapped: map[uint64]bool{}, maps: map[uint64]int{}, fail: map[uint64]bool{}, t: t}
 }
 
-func (b *fakeBacking) mapChunk(gpa uint64) error {
+func (b *fakeBacking) mapChunks(gpa, n uint64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if gpa%ChunkSize != 0 || b.mapped[gpa] {
-		b.t.Errorf("mapChunk(%#x): misaligned or mapped already", gpa)
+	b.calls++
+	if n == 0 || n%ChunkSize != 0 {
+		b.t.Errorf("mapChunks(%#x, %#x): not whole chunks", gpa, n)
 	}
-	if b.fail[gpa] {
-		return errors.New("the paging file is too small")
+	for a := gpa; a < gpa+n; a += ChunkSize {
+		if a%ChunkSize != 0 || b.mapped[a] {
+			b.t.Errorf("mapChunks(%#x): %#x misaligned or mapped already", gpa, a)
+		}
+		if b.fail[a] {
+			return errors.New("the paging file is too small")
+		}
 	}
-	b.mapped[gpa] = true
-	b.maps[gpa]++
+	for a := gpa; a < gpa+n; a += ChunkSize {
+		b.mapped[a] = true
+		b.maps[a]++
+	}
 	return nil
 }
 
@@ -247,5 +257,72 @@ func TestDiscardRacesFaults(t *testing.T) {
 	now, _ := g.Committed()
 	if int(now/ChunkSize) != len(b.mapped) {
 		t.Errorf("committed %d chunks, but the host has %d mapped", now/ChunkSize, len(b.mapped))
+	}
+}
+
+func TestPrefault(t *testing.T) {
+	b := newFakeBacking(t)
+	const n = 8
+	g := newGuestMemory(make([]byte, n*ChunkSize), n*ChunkSize, 0, b)
+	g.record(true)
+	if _, ok := g.Slice(4*ChunkSize, 1); !ok { // mapped already: passed over
+		t.Fatal("Slice failed")
+	}
+	// Neighbours are mapped in one call; what is not RAM, or not a
+	// chunk's start, is passed over.
+	g.prefault([]uint64{0, ChunkSize, 2 * ChunkSize, 5 * ChunkSize, 4 * ChunkSize, LowMemoryEnd, 3*ChunkSize + 4096}, nil)
+	for _, a := range []uint64{0, ChunkSize, 2 * ChunkSize, 4 * ChunkSize, 5 * ChunkSize} {
+		if b.maps[a] != 1 {
+			t.Errorf("chunk %#x mapped %d times", a, b.maps[a])
+		}
+	}
+	if b.mapped[3*ChunkSize] || b.calls != 3 {
+		t.Errorf("mapped %v in %d calls; want 3 calls", b.mapped, b.calls)
+	}
+	if g.prefaulted.Load() != 4 {
+		t.Errorf("prefaulted %d, want 4", g.prefaulted.Load())
+	}
+	// What the loader and the guest map themselves is recorded, in the
+	// order they do; what was prefaulted is not.
+	if _, err := g.Fault(2*ChunkSize + 8); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Fault(6 * ChunkSize); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.Slice(3*ChunkSize, 1); !ok {
+		t.Fatal("Slice failed")
+	}
+	got := g.record(false)
+	want := []uint64{4 * ChunkSize, 6 * ChunkSize, 3 * ChunkSize}
+	if !slices.Equal(got, want) {
+		t.Errorf("recorded %#x, want %#x", got, want)
+	}
+	if _, err := g.Fault(7 * ChunkSize); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.record(false); len(got) != 3 {
+		t.Errorf("recorded %#x after recording stopped", got)
+	}
+}
+
+func TestPrefaultStops(t *testing.T) {
+	b := newFakeBacking(t)
+	g := newGuestMemory(make([]byte, 4*ChunkSize), 4*ChunkSize, 0, b)
+	stop := make(chan struct{})
+	close(stop)
+	g.prefault([]uint64{0, ChunkSize}, stop)
+	if b.calls != 0 {
+		t.Errorf("mapped %v after stop", b.mapped)
+	}
+	// A failure ends it, and leaves the chunks for the guest to map.
+	b.fail[ChunkSize] = true
+	g.prefault([]uint64{0, ChunkSize, 3 * ChunkSize}, nil)
+	if len(b.mapped) != 0 || b.calls != 1 {
+		t.Errorf("mapped %v in %d calls after a failure", b.mapped, b.calls)
+	}
+	b.fail[ChunkSize] = false
+	if _, err := g.Fault(ChunkSize); err != nil || !b.mapped[ChunkSize] {
+		t.Errorf("Fault after a failed prefault: %v", err)
 	}
 }

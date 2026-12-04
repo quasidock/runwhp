@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -65,14 +66,44 @@ type Kernel struct {
 	initSize    uint32
 	cmdlineMax  uint32
 	initrdMax   uint32
+	size        int
+	// vmlinux, its segments and its entry point, if set, are what the
+	// guest boots instead of the decompressor.
+	vmlinux  io.ReaderAt
+	segments []segment
+	entry    uint64
 }
+
+// Size is the bzImage's size in bytes, as its setup header gives it.
+func (k *Kernel) Size() int { return k.size }
+
+// SetupSize is how many bytes at the start of a bzImage hold its setup
+// header and version string, which is all ParseSetup needs: it reads at
+// most so many.
+const SetupSize = 64 << 10
 
 // ParseKernel validates a bzImage and reads its setup header.
 func ParseKernel(image []byte) (*Kernel, error) {
+	k, err := ParseSetup(image)
+	if err != nil {
+		return nil, err
+	}
+	setup := len(k.image)
+	if setup >= len(image) {
+		return nil, fmt.Errorf("bzImage is truncated")
+	}
+	k.image, k.payload = image, image[setup:]
+	return k, nil
+}
+
+// ParseSetup reads a bzImage's setup header from what precedes its payload,
+// the first SetupSize bytes of it or fewer. The guest cannot boot the
+// Kernel it returns but through UseVmlinux.
+func ParseSetup(image []byte) (*Kernel, error) {
 	if len(image) < 0x268 || le.Uint16(image[0x1fe:]) != 0xaa55 || string(image[0x202:0x206]) != "HdrS" {
 		return nil, fmt.Errorf("not a bzImage (missing boot signature)")
 	}
-	k := &Kernel{image: image, Protocol: le.Uint16(image[0x206:])}
+	k := &Kernel{Protocol: le.Uint16(image[0x206:])}
 	if k.Protocol < 0x020c || le.Uint16(image[0x236:])&1 == 0 {
 		return nil, fmt.Errorf("kernel has no 64-bit entry point (boot protocol %#x)", k.Protocol)
 	}
@@ -80,16 +111,18 @@ func ParseKernel(image []byte) (*Kernel, error) {
 	if setupSects == 0 {
 		setupSects = 4
 	}
-	if (setupSects+1)*512 >= len(image) {
+	setup := (setupSects + 1) * 512
+	if setup > len(image) {
 		return nil, fmt.Errorf("bzImage is truncated")
 	}
-	k.payload = image[(setupSects+1)*512:]
+	k.image = image[:setup]
+	k.size = setup + 16*int(le.Uint32(image[0x1f4:])) // syssize, in paragraphs
 	k.prefAddress = le.Uint64(image[0x258:])
 	k.initSize = le.Uint32(image[0x260:])
 	k.cmdlineMax = le.Uint32(image[0x238:])
 	k.initrdMax = le.Uint32(image[0x22c:])
-	if off := int(le.Uint16(image[0x20e:])); off != 0 && off+0x200 < len(image) {
-		s := image[off+0x200:]
+	if off := int(le.Uint16(image[0x20e:])); off != 0 && off+0x200 < setup {
+		s := image[off+0x200 : setup]
 		if i := bytes.IndexByte(s, 0); i >= 0 {
 			s = s[:i]
 		}
@@ -117,29 +150,58 @@ type Layout struct {
 // HighMemoryBase; everything Load writes goes in low RAM. apicIDs are the
 // local APIC ids of the guest's processors, the boot processor first.
 func Load(mem Memory, low, high uint64, k *Kernel, initrd []byte, cmdline string, devices []Device, apicIDs []uint32) (Layout, error) {
-	var l Layout
-	region := func(addr, n uint64) ([]byte, error) {
-		b, ok := mem.Slice(addr, n)
-		if !ok {
-			return nil, fmt.Errorf("guest memory at %#x (%d bytes) is not RAM", addr, n)
-		}
-		return b, nil
+	l, err := PlaceKernel(mem, low, k)
+	if err != nil {
+		return l, err
 	}
+	return LoadPlaced(mem, low, high, l, k, initrd, cmdline, devices, apicIDs)
+}
+
+func region(mem Memory, addr, n uint64) ([]byte, error) {
+	b, ok := mem.Slice(addr, n)
+	if !ok {
+		return nil, fmt.Errorf("guest memory at %#x (%d bytes) is not RAM", addr, n)
+	}
+	return b, nil
+}
+
+// PlaceKernel copies the kernel's protected-mode code into guest memory,
+// the larger part of what Load writes, which needs to know nothing of the
+// guest but its RAM: a caller can do it early, and LoadPlaced the rest.
+func PlaceKernel(mem Memory, low uint64, k *Kernel) (Layout, error) {
+	var l Layout
 	l.KernelAt, l.InitSize = k.prefAddress, k.initSize
 	if l.KernelAt+uint64(l.InitSize) > low || uint64(len(k.payload)) > uint64(l.InitSize) {
 		return l, fmt.Errorf("kernel needs %d MiB at %#x; guest has %d MiB", l.InitSize>>20, l.KernelAt, low>>20)
 	}
+	if k.segments != nil {
+		if err := k.placeVmlinux(mem); err != nil {
+			return l, err
+		}
+		l.Entry = k.entry // vmlinux's startup_64
+		return l, nil
+	}
+	if k.payload == nil {
+		return l, fmt.Errorf("only the kernel's setup was read")
+	}
+	payload, err := region(mem, l.KernelAt, uint64(len(k.payload)))
+	if err != nil {
+		return l, err
+	}
+	copy(payload, k.payload)
+	l.Entry = l.KernelAt + 0x200 // the decompressor's startup_64
+	return l, nil
+}
+
+// LoadPlaced does what Load does but for what PlaceKernel did, which
+// returned l.
+func LoadPlaced(mem Memory, low, high uint64, l Layout, k *Kernel, initrd []byte, cmdline string, devices []Device, apicIDs []uint32) (Layout, error) {
+	region := func(addr, n uint64) ([]byte, error) { return region(mem, addr, n) }
 	// The first MiB holds the tables, boot_params and the command line.
 	first, err := region(0, highMem)
 	if err != nil {
 		return l, err
 	}
-	payload, err := region(l.KernelAt, uint64(len(k.payload)))
-	if err != nil {
-		return l, err
-	}
-	copy(payload, k.payload)
-	l.Entry = l.KernelAt + 0x200 // startup_64
 
 	// boot_params: copy the setup header, then fill in loader fields.
 	zp := first[ZeroPage : ZeroPage+0x1000]

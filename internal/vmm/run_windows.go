@@ -169,8 +169,11 @@ type eventWriter struct {
 	onTop     func(*guestspec.Processes)
 	onFreeze  func(*guestspec.Freeze)
 	onLimits  func(*guestspec.NewLimits)
-	// onFinal, when Exited says init has nothing left to do.
-	onFinal func()
+	// onFinal, when Exited says init has nothing left to do; onBooted,
+	// when the guest has booted: init is ready, or has started the
+	// container's process.
+	onFinal  func()
+	onBooted func()
 	// startedAt is when Started came, for RUNWHP_TRACE=boot.
 	startedAt time.Duration
 }
@@ -188,6 +191,10 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 		if err := json.Unmarshal(w.buf[:i], &ev); err == nil {
 			if boottrace.On {
 				w.trace(&ev)
+			}
+			if (ev.Ready || ev.Started) && w.onBooted != nil {
+				w.onBooted()
+				w.onBooted = nil
 			}
 			switch {
 			case ev.Exited:
