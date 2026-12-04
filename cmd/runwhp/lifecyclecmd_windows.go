@@ -284,6 +284,9 @@ func startContainerIO(ctx context.Context, store *container.Store, ref string, o
 		return err
 	}
 	root := store.Root()
+	if c, err = settled(store, c); err != nil {
+		return err
+	}
 	var rep container.Reply
 	switch c.State.Status {
 	case container.Running, container.Restarting:
@@ -332,6 +335,9 @@ func startAttached(ctx context.Context, done func(), store *container.Store, ref
 		return fail, err
 	}
 	root := store.Root()
+	if c, err = settled(store, c); err != nil {
+		return fail, err
+	}
 	start := func() error {
 		rep, err := container.Ask(context.Background(), root, c.ID, container.Request{Op: container.OpStart})
 		if err != nil {
@@ -505,6 +511,11 @@ func ask(ctx context.Context, store *container.Store, c *container.Container, re
 		return notRunning
 	}
 	if err != nil {
+		// Its runwhp hung up: if it was exiting, as one does as soon as
+		// its container ends, the container is no longer running.
+		if waitUnlocked(c, 2*time.Second) == nil {
+			return notRunning
+		}
 		return fmt.Errorf("container %s: %w", c.Short(), err)
 	}
 	if err := container.ReplyError(rep); err != nil {

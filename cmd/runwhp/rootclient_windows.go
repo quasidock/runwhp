@@ -131,3 +131,18 @@ func busyOrStarted(store *container.Store, c *container.Container) error {
 	}
 	return container.Refuse(container.ErrBusy, "container %s is busy: a cp, export, diff or commit is using it", c.Short())
 }
+
+// settled waits while c is being created, by a create or by another start
+// booting it, as Docker's start waits for one in progress, and returns it
+// as it is then; still being created after a minute, it is c.
+func settled(store *container.Store, c *container.Container) (*container.Container, error) {
+	for deadline := time.Now().Add(time.Minute); c.State.Status == container.Creating && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		cur, err := store.Get(c.ID)
+		if err != nil {
+			return nil, err
+		}
+		c = cur
+	}
+	return c, nil
+}
