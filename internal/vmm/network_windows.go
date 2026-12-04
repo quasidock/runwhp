@@ -16,6 +16,7 @@ import (
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/netstack"
 	"github.com/quasidock/runwhp/internal/netswitch"
+	"github.com/quasidock/runwhp/internal/nettrace"
 	"github.com/quasidock/runwhp/internal/network"
 	"github.com/quasidock/runwhp/internal/virtio"
 )
@@ -39,6 +40,9 @@ type guestNetwork struct {
 	ln     net.Listener
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// stopTrace ends RUNWHP_TRACE=net's sampling.
+	stopTrace func()
 }
 
 // guestNIC is one network device and what serves it.
@@ -68,13 +72,14 @@ func openNetwork(root string, cfg *container.Config, devices bool, logf func(str
 			n.close(logf)
 			return nil, err
 		}
+		n.trace(cfg)
 		return n, nil
 	}
 	n.resolv = defaultResolv(cfg)
 	if !devices {
 		return n, nil
 	}
-	dev := &virtio.Net{MAC: netstack.GuestMAC, MTU: netstack.MTU}
+	dev := &virtio.Net{MAC: netstack.GuestMAC, MTU: netstack.MTU, Timed: nettrace.On}
 	stack, err := netstack.New(netstack.Config{
 		Output:         dev.Deliver,
 		GuestChecksums: dev.GuestChecksums,
@@ -96,7 +101,27 @@ func openNetwork(root string, cfg *container.Config, devices bool, logf func(str
 		Gateway: netstack.Gateway.String(),
 		MTU:     netstack.MTU,
 	})
+	n.trace(cfg)
 	return n, nil
+}
+
+// trace samples the devices', stacks' and links' counters, for
+// RUNWHP_TRACE=net.
+func (n *guestNetwork) trace(cfg *container.Config) {
+	if !nettrace.On || len(n.nics) == 0 {
+		return
+	}
+	nettrace.Logf("container %s %s: %d network devices", cfg.ID, cfg.Hostname, len(n.nics))
+	n.stopTrace = nettrace.Sample(func() []string {
+		var lines []string
+		for i, nic := range n.nics {
+			lines = append(lines, fmt.Sprintf("eth%d %s", i, nic.dev.TraceStats()), fmt.Sprintf("eth%d %s", i, nic.stack.TraceStats()))
+			if nic.sender != nil {
+				lines = append(lines, fmt.Sprintf("eth%d %s; %s", i, nic.sender.TraceStats(), nic.router.Stats()))
+			}
+		}
+		return lines
+	})
 }
 
 // defaultResolv is the resolv.conf of a container on the default network,
@@ -229,7 +254,7 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 		if i == 0 {
 			publish = cfg.Publish
 		}
-		nic.dev = &virtio.Net{MAC: l.MAC(), MTU: netstack.MTU}
+		nic.dev = &virtio.Net{MAC: l.MAC(), MTU: netstack.MTU, Timed: nettrace.On}
 		if nic.stack, err = netstack.New(netstack.Config{
 			Output:         nic.dev.Deliver,
 			GuestChecksums: nic.dev.GuestChecksums,
@@ -341,6 +366,9 @@ func (n *guestNetwork) close(logf func(string, ...any)) {
 		n.cancel()
 	}
 	n.wg.Wait()
+	if n.stopTrace != nil {
+		n.stopTrace()
+	}
 	for _, nic := range n.nics {
 		if nic.sender != nil {
 			nic.sender.Close()

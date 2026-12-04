@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/nettrace"
 	"github.com/quasidock/runwhp/internal/virtio"
 )
 
@@ -166,6 +167,11 @@ type Sender struct {
 
 	// Counters, for Stats.
 	sent, dropped, dials, failures atomic.Uint64
+
+	// For RUNWHP_TRACE=net: the links' flushes, the bytes they wrote, the
+	// most records one had queued, and the time their writes took.
+	flushes, written      atomic.Uint64
+	queueHigh, writeNanos atomic.Int64
 }
 
 const (
@@ -239,6 +245,9 @@ func (s *Sender) Send(p Peer, frame []byte, off virtio.Offload) {
 	}
 	select {
 	case l.q <- record{frame, off}:
+		if nettrace.On {
+			nettrace.Max(&s.queueHigh, int64(len(l.q)))
+		}
 	default:
 		l.bytes.Add(-int64(len(frame)))
 		s.dropped.Add(1)
@@ -285,6 +294,13 @@ func (s *Sender) Close() {
 // Stats summarises what the links did.
 func (s *Sender) Stats() string {
 	return fmt.Sprintf("links: %d frames sent, %d dropped, %d dials, %d failures", s.sent.Load(), s.dropped.Load(), s.dials.Load(), s.failures.Load())
+}
+
+// TraceStats summarises the links' writes for RUNWHP_TRACE=net. Writes
+// that fill the buffer flush on their own, uncounted.
+func (s *Sender) TraceStats() string {
+	return fmt.Sprintf("links %d sent %d dropped, %d flushes of %d MiB taking %.1f ms, queue high %d",
+		s.sent.Load(), s.dropped.Load(), s.flushes.Load(), s.written.Load()>>20, float64(s.writeNanos.Load())/1e6, s.queueHigh.Load())
 }
 
 func (s *Sender) logf(format string, a ...any) {
@@ -373,7 +389,15 @@ func (l *link) run(key string) {
 			}
 		}
 		if err == nil {
-			err = w.Flush()
+			if nettrace.On {
+				start, n := time.Now(), w.Buffered()
+				err = w.Flush()
+				s.flushes.Add(1)
+				s.written.Add(uint64(n))
+				s.writeNanos.Add(int64(time.Since(start)))
+			} else {
+				err = w.Flush()
+			}
 		}
 		if err != nil {
 			s.failures.Add(1)

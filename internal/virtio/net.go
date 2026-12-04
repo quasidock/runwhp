@@ -2,7 +2,9 @@ package virtio
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
+	"time"
 )
 
 // Network device feature bits (virtio spec 5.1.3).
@@ -103,6 +105,14 @@ type Net struct {
 	// delivered to it, and RxDropped frames for it that were thrown away.
 	TxFrames, TxBytes, TxDropped, RxFrames, RxBytes, RxDropped atomic.Uint64
 
+	// For RUNWHP_TRACE=net: the guest's notifications of each queue, the
+	// interrupts the device asked for on each, the receive chains frames
+	// took, and the backlog's most bytes; with Timed, the time spent
+	// moving frames out of the guest and into it.
+	TxKicks, RxKicks, TxIntr, RxIntr, RxChains atomic.Uint64
+	BacklogHigh, TxNanos, RxNanos              atomic.Int64
+	Timed                                      bool
+
 	t atomic.Pointer[Transport]
 
 	// guestChecksums is set while the driver takes frames whose checksums
@@ -156,8 +166,10 @@ func (n *Net) Notify(t *Transport, q int) {
 	n.guestChecksums.Store(t.DriverFeatures()&netFeatGuestCsum != 0)
 	switch q {
 	case netTxQueue:
+		n.TxKicks.Add(1)
 		n.transmit(t)
 	case netRxQueue:
+		n.RxKicks.Add(1)
 		n.flush(t)
 	}
 }
@@ -201,6 +213,9 @@ func (n *Net) deliver(t *Transport, f netFrame) {
 	}
 	n.pending = append(n.pending, f)
 	n.pendingBytes += len(f.data)
+	if int64(n.pendingBytes) > n.BacklogHigh.Load() {
+		n.BacklogHigh.Store(int64(n.pendingBytes))
+	}
 	n.flush(t)
 }
 
@@ -213,6 +228,9 @@ func (n *Net) dropPending() {
 
 // transmit hands every frame the guest made available to Recv.
 func (n *Net) transmit(t *Transport) {
+	if n.Timed {
+		defer since(&n.TxNanos, time.Now())
+	}
 	q := t.Queue(netTxQueue)
 	mem := t.Memory()
 	served := false
@@ -236,6 +254,7 @@ func (n *Net) transmit(t *Transport) {
 		served = true
 	}
 	if served {
+		n.TxIntr.Add(1)
 		t.Interrupt(netTxQueue)
 	}
 }
@@ -290,6 +309,9 @@ func (n *Net) flush(t *Transport) {
 	if q == nil {
 		return
 	}
+	if n.Timed {
+		defer since(&n.RxNanos, time.Now())
+	}
 	merge := t.DriverFeatures()&netFeatMrgRxbuf != 0
 	served := false
 	for len(n.pending) > 0 {
@@ -306,6 +328,7 @@ func (n *Net) flush(t *Transport) {
 		n.pending = nil
 	}
 	if served {
+		n.RxIntr.Add(1)
 		t.Interrupt(netRxQueue)
 	}
 }
@@ -375,6 +398,7 @@ func (n *Net) fill(t *Transport, q *Queue, f netFrame, merge bool) (used, ok boo
 	q.Publish(mem)
 	n.RxFrames.Add(1)
 	n.RxBytes.Add(uint64(len(frame)))
+	n.RxChains.Add(uint64(len(chains)))
 	return true, true
 }
 
@@ -391,4 +415,15 @@ func copyFrom(src *[][]byte, dst []byte) int {
 		}
 	}
 	return n
+}
+
+// since adds the time since start to d.
+func since(d *atomic.Int64, start time.Time) { d.Add(int64(time.Since(start))) }
+
+// TraceStats summarises the device's counters for RUNWHP_TRACE=net.
+func (n *Net) TraceStats() string {
+	return fmt.Sprintf("dev tx %d frames %d MiB %d kicks %d intr %.1f ms; rx %d frames %d MiB %d chains %d kicks %d intr %.1f ms, %d dropped, backlog high %d KiB",
+		n.TxFrames.Load(), n.TxBytes.Load()>>20, n.TxKicks.Load(), n.TxIntr.Load(), float64(n.TxNanos.Load())/1e6,
+		n.RxFrames.Load(), n.RxBytes.Load()>>20, n.RxChains.Load(), n.RxKicks.Load(), n.RxIntr.Load(), float64(n.RxNanos.Load())/1e6,
+		n.RxDropped.Load(), n.BacklogHigh.Load()>>10)
 }

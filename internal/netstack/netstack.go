@@ -35,6 +35,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/quasidock/runwhp/internal/nettrace"
 )
 
 // The default network's addresses, after QEMU's user-mode networking. The
@@ -167,6 +169,11 @@ type Stack struct {
 	refused, dialFailures, inDropped               atomic.Uint64
 	pingsSent, pingsDropped                        atomic.Uint64
 	udpFlowsIn, udpInDropped                       atomic.Uint64
+
+	// For RUNWHP_TRACE=net: frames each way, the inbound queue's most, and
+	// the time the inbound and outbound goroutines spent on frames.
+	inFrames, outFrames, outBytes atomic.Uint64
+	inHigh, inNanos, outNanos     atomic.Int64
 }
 
 // publishedSocket is a published port's host socket: a TCP listener or a
@@ -336,6 +343,9 @@ func (f logEmitter) Emit(_ int, _ gvlog.Level, _ time.Time, format string, a ...
 func (s *Stack) Inject(frame []byte) {
 	select {
 	case s.in <- frame:
+		if nettrace.On {
+			nettrace.Max(&s.inHigh, int64(len(s.in)))
+		}
 	default:
 		s.inDropped.Add(1)
 	}
@@ -398,6 +408,13 @@ func (s *Stack) closeListeners() {
 	}
 }
 
+// TraceStats summarises the stack's frames for RUNWHP_TRACE=net.
+func (s *Stack) TraceStats() string {
+	return fmt.Sprintf("stack in %d frames %.1f ms, queue high %d, %d dropped; out %d frames %d MiB %.1f ms",
+		s.inFrames.Load(), float64(s.inNanos.Load())/1e6, s.inHigh.Load(), s.inDropped.Load(),
+		s.outFrames.Load(), s.outBytes.Load()>>20, float64(s.outNanos.Load())/1e6)
+}
+
 // Stats summarises the stack's activity.
 func (s *Stack) Stats() string {
 	return fmt.Sprintf("network: %d tcp and %d udp flows out, %d connections and %d udp flows in (%d dropped), %d dns queries, %d pings out (%d dropped), %d refused, %d dial failures, %d frames dropped",
@@ -411,9 +428,17 @@ func (s *Stack) inbound() {
 	for {
 		select {
 		case frame := <-s.in:
+			var start time.Time
+			if nettrace.On {
+				start = time.Now()
+			}
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frame)})
 			s.link.InjectInbound(0, pkt) // the Ethernet layer reads the type
 			pkt.DecRef()
+			if nettrace.On {
+				s.inFrames.Add(1)
+				s.inNanos.Add(int64(time.Since(start)))
+			}
 		case <-s.ctx.Done():
 			return
 		}
@@ -427,12 +452,21 @@ func (s *Stack) outbound() {
 		if pkt == nil {
 			return
 		}
+		var start time.Time
+		if nettrace.On {
+			start = time.Now()
+		}
 		frame := make([]byte, 0, pkt.Size())
 		for _, b := range pkt.AsSlices() {
 			frame = append(frame, b...)
 		}
 		pkt.DecRef()
 		s.cfg.Output(frame)
+		if nettrace.On {
+			s.outFrames.Add(1)
+			s.outBytes.Add(uint64(len(frame)))
+			s.outNanos.Add(int64(time.Since(start)))
+		}
 	}
 }
 
