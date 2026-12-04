@@ -455,9 +455,25 @@ func (s *Store) List() ([]*Container, error) {
 	return out, nil
 }
 
+// TrashPrefix begins the names of what Discard leaves in the store's tmp
+// directory.
+const TrashPrefix = "removed-"
+
 // Remove deletes a container and everything it holds, unless a runwhp
 // holds its lock.
 func (s *Store) Remove(c *Container) error {
+	return s.remove(c, true)
+}
+
+// Discard removes a container as Remove does, but leaves its files in
+// the store's tmp directory, named with TrashPrefix, for a later runwhp to
+// delete: deleting them takes milliseconds, which a run with --rm would
+// otherwise spend before it exits.
+func (s *Store) Discard(c *Container) error {
+	return s.remove(c, false)
+}
+
+func (s *Store) remove(c *Container, now bool) error {
 	if c.inUse() {
 		return fmt.Errorf("container %s: %w", c.Short(), ErrRunning)
 	}
@@ -466,7 +482,7 @@ func (s *Store) Remove(c *Container) error {
 	// without FILE_SHARE_DELETE, as the lock of a running container is.
 	var b [8]byte
 	rand.Read(b[:])
-	trash := filepath.Join(s.root, "tmp", "removed-"+hex.EncodeToString(b[:]))
+	trash := filepath.Join(s.root, "tmp", TrashPrefix+hex.EncodeToString(b[:]))
 	os.MkdirAll(filepath.Dir(trash), 0o755)
 	// What still holds one of its files, once no runwhp holds its lock, lets
 	// go soon: the runwhp that ran it, exiting after it gave the lock up,
@@ -494,6 +510,9 @@ func (s *Store) Remove(c *Container) error {
 	}
 	if c.Name != "" {
 		s.release(c.Name, c.ID)
+	}
+	if !now {
+		return nil
 	}
 	return os.RemoveAll(trash)
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/disk"
 	"github.com/quasidock/runwhp/internal/ext4"
 	"github.com/quasidock/runwhp/internal/storefile"
@@ -92,9 +93,14 @@ func TestSweepStore(t *testing.T) {
 	os.Chtimes(oldRecord, time.Now().Add(-2*staleTemp), time.Now().Add(-2*staleTemp))
 	os.Chtimes(oldDone, time.Now().Add(-2*staleTemp), time.Now().Add(-2*staleTemp))
 
+	// What a run with --rm left as trash goes, however young.
+	trash := filepath.Join(root, "tmp", container.TrashPrefix+"0123")
+	os.MkdirAll(filepath.Join(trash, "rw"), 0o755)
+	os.WriteFile(filepath.Join(trash, "rw", "layer"), []byte("x"), 0o644)
+
 	var logged []string
-	sweepStore(root, func(f string, a ...any) { logged = append(logged, f) })
-	for path, want := range map[string]bool{left: false, busy.Name(): true, old: false, young: true, oldRecord: false, youngRecord: true, oldDone: true} {
+	sweepStore(root, func(f string, a ...any) { logged = append(logged, f) })()
+	for path, want := range map[string]bool{left: false, busy.Name(): true, old: false, young: true, oldRecord: false, youngRecord: true, oldDone: true, trash: false} {
 		if _, err := os.Stat(path); (err == nil) != want {
 			t.Errorf("%s: exists %v, want %v", filepath.Base(path), err == nil, want)
 		}

@@ -340,7 +340,7 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	p = u.AndCache(p, all)
 	r := u.Apply(p)
-	sweepStore(root, func(string, ...any) {})
+	sweepStore(root, func(string, ...any) {})()
 
 	printSection(stdout, "Deleted Containers:", ids)
 	printSection(stdout, "Deleted Networks:", nets)

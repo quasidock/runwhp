@@ -351,6 +351,34 @@ func TestRemoveWaitsForFiles(t *testing.T) {
 	}
 }
 
+// TestDiscard removes a container as Remove does, its name free at once,
+// but leaves its files in the store's tmp directory as trash.
+func TestDiscard(t *testing.T) {
+	root := testRoot(t)
+	s := Open(root)
+	c := mustCreate(t, s, "", "gone")
+	if err := os.WriteFile(filepath.Join(c.Dir(), "kept"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Discard(c); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	if _, err := s.Resolve("gone"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("resolve after discard: %v", err)
+	}
+	if _, err := os.Stat(c.Dir()); !os.IsNotExist(err) {
+		t.Errorf("container directory still there: %v", err)
+	}
+	trash, _ := filepath.Glob(filepath.Join(root, "tmp", TrashPrefix+"*", "kept"))
+	if len(trash) != 1 {
+		t.Errorf("trash %q, want the container's file once", trash)
+	}
+	mustCreate(t, s, "", "gone") // the name is free
+	if err := s.Discard(c); !errors.Is(err, ErrNotFound) {
+		t.Errorf("discard again: %v", err)
+	}
+}
+
 // TestRemoveWhileRefreshed removes a container whose lock another process
 // holds for a moment, as one does that brings its state up to date: Remove
 // does not take it for running.

@@ -513,7 +513,7 @@ func (s *Supervisor) finish() {
 	// it cannot be. A runwhp that lists the containers may have removed it
 	// already, since the lock was given up, but leaves its volumes.
 	defer boottrace.Span("remove container")()
-	if err := s.store.Remove(s.rec); err != nil && !errors.Is(err, container.ErrNotFound) {
+	if err := s.store.Discard(s.rec); err != nil && !errors.Is(err, container.ErrNotFound) {
 		// Its runwhp.log is closed, or it could not have been removed.
 		if f, ferr := os.OpenFile(s.rec.DiagLogPath(), os.O_WRONLY|os.O_APPEND, 0); ferr == nil {
 			fmt.Fprintf(f, "runwhp: removing container %s: %v\n", s.rec.Short(), err)

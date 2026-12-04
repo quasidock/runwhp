@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/ext4"
 	"github.com/quasidock/runwhp/internal/storefile"
 )
@@ -95,8 +96,23 @@ const staleTemp = time.Hour
 // scratch disks, which Windows deletes itself unless the machine stopped
 // first, old temporary files, and image records a pull stopped writing. A
 // scratch disk still in use cannot be removed, since its runwhp holds it
-// open exclusively, and is skipped.
-func sweepStore(root string, logf func(string, ...any)) {
+// open exclusively, and is skipped. It also deletes the files of
+// containers removed with --rm, which their runwhps left as trash, on a
+// goroutine of its own, so that a run's boot overlaps it: what an exiting
+// runwhp leaves of it, the next sweep deletes. It returns what waits for
+// that.
+func sweepStore(root string, logf func(string, ...any)) (wait func()) {
+	var trash []string
+	defer func() {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for _, t := range trash {
+				os.RemoveAll(t)
+			}
+		}()
+		wait = func() { <-done }
+	}()
 	if entries, err := os.ReadDir(filepath.Join(root, "scratch")); err == nil {
 		for _, e := range entries {
 			p := filepath.Join(root, "scratch", e.Name())
@@ -107,6 +123,10 @@ func sweepStore(root string, logf func(string, ...any)) {
 	}
 	if entries, err := os.ReadDir(filepath.Join(root, "tmp")); err == nil {
 		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), container.TrashPrefix) {
+				trash = append(trash, filepath.Join(root, "tmp", e.Name()))
+				continue
+			}
 			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > staleTemp {
 				os.RemoveAll(filepath.Join(root, "tmp", e.Name()))
 			}
@@ -122,4 +142,5 @@ func sweepStore(root string, logf func(string, ...any)) {
 			}
 		}
 	}
+	return // the deferred call sets wait
 }
