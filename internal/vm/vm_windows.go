@@ -233,9 +233,10 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	}()
 	m := p.m
 
-	// The memory is reserved first so that it is freed last, once the
-	// partition is gone: the hypervisor then has no mappings of it to tear
-	// down as it goes, which at 8 GiB takes 5 ms more.
+	// The memory is freed as the partition is deleted, on a goroutine of
+	// its own: at 8 GiB, each takes several ms, and the two together 17
+	// rather than 21. The guest's vCPUs are gone by then, as before a
+	// process's memory is freed at its exit.
 	p.low, p.high = splitMemory(plan.Memory)
 	span := p.low
 	if p.high > 0 {
@@ -245,17 +246,19 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	if err != nil {
 		return nil, err
 	}
+	var deleted sync.WaitGroup
 	p.held = append(p.held, func() {
 		if p.freeMemory {
 			whp.FreeMemory(host)
 		}
+		deleted.Wait()
 	})
 
 	part, err := whp.CreatePartition()
 	if err != nil {
 		return nil, err
 	}
-	p.held = append(p.held, part.Close)
+	p.held = append(p.held, func() { deleted.Go(part.Close) })
 	m.part = part
 	if err := m.configure(); err != nil {
 		return nil, err
