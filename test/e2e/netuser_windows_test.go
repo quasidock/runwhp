@@ -414,7 +414,9 @@ func TestUserNetworkThroughput(t *testing.T) {
 
 // TestUserNetworkParallelStreams moves 4 streams at once each way between
 // two containers, and checks every byte: a frame between them goes through
-// pooled buffers in both runwhps.
+// pooled buffers in both runwhps. The client is kept running once its nc
+// have exited, since what they sent may still be in its guest's socket
+// buffers, which would go with its VM.
 func TestUserNetworkParallelStreams(t *testing.T) {
 	net := newNetwork(t)
 	sink := newName(t)
@@ -427,24 +429,31 @@ done
 echo ready
 exec sleep 1d`)
 	waitLog(t, sink, "ready\n")
-	r := run(t, "--network", net, alpine, "sh", "-c", `
-head -c 33554432 /dev/urandom > /tmp/up && sha256sum < /tmp/up | cut -d" " -f1
+	client := newName(t)
+	detached(t, "--name", client, "--network", net, alpine, "sh", "-c", `
+head -c 33554432 /dev/urandom > /tmp/up && sha256sum < /tmp/up | cut -d" " -f1 > /tmp/upsum
 for p in 7001 7002 7003 7004; do
 	nc -w 2 `+sink+` $p < /tmp/up &
 	(nc -w 2 `+sink+` 1$p | sha256sum | cut -d" " -f1 > /tmp/down$p) &
 done
 wait
-cat /tmp/down7001 /tmp/down7002 /tmp/down7003 /tmp/down7004`)
-	lines := strings.Fields(r.stdout)
-	if r.code != 0 || len(lines) != 5 {
-		t.Fatalf("%+v", r)
+cat /tmp/upsum /tmp/down7001 /tmp/down7002 /tmp/down7003 /tmp/down7004
+echo done
+exec sleep 1d`)
+	var lines []string
+	waitFor(t, 60*time.Second, func() bool {
+		lines = strings.Fields(cli(t, "logs", client).stdout)
+		return len(lines) == 6
+	})
+	if lines[5] != "done" {
+		t.Fatalf("client: %q", lines)
 	}
 	var sent []string
-	waitFor(t, 20*time.Second, func() bool {
+	waitFor(t, 60*time.Second, func() bool {
 		sent = strings.Fields(execIn(t, sink, "sh", "-c", "cat /tmp/blobsum /tmp/up7001 /tmp/up7002 /tmp/up7003 /tmp/up7004 2>/dev/null").stdout)
 		return len(sent) == 5
 	})
-	for i, got := range lines[1:] {
+	for i, got := range lines[1:5] {
 		if got != sent[0] {
 			t.Errorf("stream %d to the client: sha256 %s, want %s", i, got, sent[0])
 		}
