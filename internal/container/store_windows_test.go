@@ -425,6 +425,37 @@ func TestEndedWhileLocked(t *testing.T) {
 	}
 }
 
+// TestRemoveWhileHeld removes a container whose directory something opens
+// once it is moved aside, as a scanner may, not sharing its deletion: the
+// container is gone, and what is left of it waits in the trash.
+func TestRemoveWhileHeld(t *testing.T) {
+	s := Open(testRoot(t))
+	c := mustCreate(t, s, "", "")
+	var h windows.Handle
+	movedAside = func(trash string) {
+		p, _ := windows.UTF16PtrFromString(trash)
+		var err error
+		if h, err = windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+			nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0); err != nil {
+			t.Error(err)
+		}
+	}
+	defer func() {
+		movedAside = func(string) {}
+		windows.CloseHandle(h)
+	}()
+	if err := s.Remove(c); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := s.Get(c.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("get after remove: %v", err)
+	}
+	trash, _ := filepath.Glob(filepath.Join(s.Root(), "tmp", TrashPrefix+"*"))
+	if len(trash) != 1 {
+		t.Errorf("trash: %q", trash)
+	}
+}
+
 func TestListSweeps(t *testing.T) {
 	s := Open(testRoot(t))
 	keep := mustCreate(t, s, "", "keep")

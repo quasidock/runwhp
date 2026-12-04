@@ -481,6 +481,10 @@ func (s *Store) List() ([]*Container, error) {
 // directory.
 const TrashPrefix = "removed-"
 
+// movedAside is called with where remove moved a container's files, for
+// a test to hold one open there.
+var movedAside = func(string) {}
+
 // Remove deletes a container and everything it holds, unless a runwhp
 // holds its lock.
 func (s *Store) Remove(c *Container) error {
@@ -533,10 +537,18 @@ func (s *Store) remove(c *Container, now bool) error {
 	if c.Name != "" {
 		s.release(c.Name, c.ID)
 	}
+	movedAside(trash)
 	if !now {
 		return nil
 	}
-	return os.RemoveAll(trash)
+	// The container is gone once moved aside. Something that opens it
+	// there, as a scanner may once it is moved, can keep it from being
+	// deleted a while: what is left goes to a later runwhp, in the trash,
+	// as Discard leaves it all.
+	for try := 0; os.RemoveAll(trash) != nil && try < 4; try++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil
 }
 
 // RemoveVolumes removes the anonymous volumes of c, a container that has
