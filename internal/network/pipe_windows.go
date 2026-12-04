@@ -9,10 +9,9 @@ import (
 	"io"
 	"net"
 
-	"github.com/Microsoft/go-winio"
-
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/netswitch"
+	"github.com/quasidock/runwhp/internal/winpipe"
 )
 
 // pipeBuffer is the size of a link's pipe buffers, which lets a burst of
@@ -30,8 +29,11 @@ func Listen(root, cid string) (net.Listener, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	ln, err := winio.ListenPipe(name, &winio.PipeConfig{SecurityDescriptor: sddl, InputBufferSize: pipeBuffer, OutputBufferSize: pipeBuffer})
-	return ln, name, err
+	ln, err := winpipe.Listen(name, sddl, pipeBuffer)
+	if err != nil {
+		return nil, "", err
+	}
+	return ln, name, nil
 }
 
 // Dialer connects links to peers on network id, at the pipe their
@@ -42,7 +44,7 @@ func (s *Store) Dialer(id string) func(ctx context.Context, p netswitch.Peer) (i
 		if !ok || e.IP != p.IP {
 			return nil, errGone
 		}
-		return winio.DialPipeContext(ctx, e.Pipe)
+		return winpipe.Dial(ctx, e.Pipe)
 	}
 }
 
