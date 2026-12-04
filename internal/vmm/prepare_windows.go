@@ -91,7 +91,7 @@ func prepareGuest(ctx context.Context, root string, shape GuestShape, policy ima
 	}
 	ch := make(chan prepared, 1)
 	go func() {
-		p, err := vm.Prepare(vm.Plan{Memory: shape.Memory, CPUs: shape.CPUs, Prefault: prof.addrs, Logf: logf})
+		p, err := vm.Prepare(vm.Plan{Memory: shape.Memory, CPUs: shape.CPUs, Prefault: prof.prefault(), Logf: logf})
 		ch <- prepared{p, err}
 	}()
 	g := &guestBoot{kernel: k}
@@ -150,10 +150,27 @@ const maxProfile = 1024
 // bootProfile is what the boots of a guest of one shape fault on before
 // init has started their process, in the order they first did: 2 MiB chunks
 // of guest RAM, by guest physical address. The next boot maps them ahead of
-// the guest.
+// the guest. A chunk one boot faulted on is only a candidate, marked by
+// profileCandidate, until the next faults on it too: a boot also touches
+// chunks no other boot does, which the next would map for nothing.
 type bootProfile struct {
 	path  string
 	addrs []uint64
+}
+
+// profileCandidate marks a candidate's address, whose low bits are free.
+const profileCandidate = 1
+
+// prefault is the chunks a boot maps ahead of the guest: all but the
+// candidates.
+func (p *bootProfile) prefault() []uint64 {
+	var out []uint64
+	for _, a := range p.addrs {
+		if a&profileCandidate == 0 {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // openProfile reads the profile of guests of shape that boot k, or starts
@@ -176,29 +193,51 @@ func openProfile(root string, k *boot.Kernel, shape GuestShape) *bootProfile {
 	return p
 }
 
-// learn adds to the profile what a boot faulted on that it lacks. A boot
-// does not see the chunks mapped ahead of it, so what it no longer needs
-// stays, until the profile outgrows maxProfile and starts again.
-func (p *bootProfile) learn(faults []uint64, logf func(string, ...any)) {
-	if p == nil || len(faults) == 0 {
+// learn updates the profile from a boot: a candidate the boot faulted on
+// becomes a chunk to map ahead, and one it did not goes; a chunk it mapped
+// ahead that the boot left unwritten goes too, and a boot that needs it
+// faults on it again; what else it faulted on becomes a candidate. Past
+// maxProfile it starts again.
+func (p *bootProfile) learn(faults, unwritten []uint64, logf func(string, ...any)) {
+	if p == nil {
 		return
 	}
-	known := make(map[uint64]bool, len(p.addrs))
-	for _, a := range p.addrs {
+	faulted := make(map[uint64]bool, len(faults))
+	for _, a := range faults {
+		faulted[a] = true
+	}
+	known := make(map[uint64]bool, len(p.addrs)+len(unwritten))
+	for _, a := range unwritten {
 		known[a] = true
 	}
-	all := slices.Clone(p.addrs)
+	all := make([]uint64, 0, len(p.addrs)+len(faults))
+	for _, a := range p.addrs {
+		chunk := a &^ profileCandidate
+		switch {
+		case known[chunk]:
+		case faulted[chunk]:
+			all = append(all, chunk)
+		case a&profileCandidate == 0:
+			all = append(all, a)
+		default:
+			continue // a candidate this boot did without
+		}
+		known[chunk] = true
+	}
 	for _, a := range faults {
 		if !known[a] {
 			known[a] = true
-			all = append(all, a)
+			all = append(all, a|profileCandidate)
 		}
 	}
-	if len(all) == len(p.addrs) {
+	if slices.Equal(all, p.addrs) {
 		return
 	}
 	if len(all) > maxProfile {
-		all = faults[:min(len(faults), maxProfile)]
+		all = all[:0]
+		for _, a := range faults[:min(len(faults), maxProfile)] {
+			all = append(all, a|profileCandidate)
+		}
 	}
 	data := make([]byte, 0, 8*len(all))
 	for _, a := range all {

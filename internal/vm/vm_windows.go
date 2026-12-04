@@ -117,6 +117,10 @@ type Result struct {
 	// Prefault mapped first: with them, the next Prefault for a boot of the
 	// same kernel, initramfs, memory and vCPUs.
 	BootFaults []uint64
+	// BootUnwritten lists the chunks a Plan's Prefault mapped that the guest
+	// had not written when Probe.BootDone came: those the next Prefault can
+	// do without.
+	BootUnwritten []uint64
 }
 
 type machine struct {
@@ -497,6 +501,7 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	boottrace.Mark("vm drained")
 	result.Stats = m.stats()
 	result.BootFaults = m.mem.record(false)
+	result.BootUnwritten = m.mem.unwrittenChunks()
 	if err == nil && ctx.Err() == nil && len(m.virtio) > 0 && !slices.ContainsFunc(m.virtio, (*virtio.Transport).Driven) {
 		err = fmt.Errorf("the guest stopped (%s) with no driver for its devices: its kernel needs CONFIG_VIRTIO_PCI, CONFIG_PCI_MSI and CONFIG_PCI_MMCONFIG built in", result.Reason)
 	}
@@ -535,12 +540,13 @@ func (p *Probe) Stop(reason string) {
 }
 
 // BootDone says the guest has booted: the chunks it touches from now on are
-// not Result.BootFaults.
+// not Result.BootFaults, and those prefaulted that it has not written yet
+// are Result.BootUnwritten.
 func (p *Probe) BootDone() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.m != nil {
-		p.m.mem.record(false)
+		p.m.mem.bootDone()
 	}
 }
 

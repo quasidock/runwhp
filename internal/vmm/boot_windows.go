@@ -459,7 +459,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	learn := booted
 	status.mu.Unlock()
 	if learn {
-		profile.learn(res.BootFaults, logf)
+		profile.learn(res.BootFaults, res.BootUnwritten, logf)
 	}
 	for _, s := range res.Stats {
 		logf("%s", s)

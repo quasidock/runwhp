@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bytes"
 	"fmt"
 	"runtime"
 	"slices"
@@ -71,6 +72,11 @@ type guestMemory struct {
 	recMu     sync.Mutex
 	recording bool
 	faulted   []uint64
+	// ahead is the chunks prefault mapped while recording, and unwritten
+	// those of them that held only zeros as the boot ended, found by scan.
+	ahead     []uint64
+	unwritten []uint64
+	scan      sync.WaitGroup
 }
 
 func newGuestMemory(host []byte, low, high uint64, b backing) *guestMemory {
@@ -199,6 +205,63 @@ func (g *guestMemory) record(on bool) []uint64 {
 	return slices.Clone(g.faulted)
 }
 
+// bootDone stops recording, as record(false) does, and starts finding the
+// chunks prefault mapped that the boot has not written: they hold only the
+// zeros the host committed them with. A profile cannot otherwise tell a
+// prefaulted chunk the guest needed from one it did not, as neither
+// faults. unwrittenChunks waits for the result.
+func (g *guestMemory) bootDone() {
+	g.recMu.Lock()
+	defer g.recMu.Unlock()
+	if !g.recording {
+		return
+	}
+	g.recording = false
+	ahead := slices.Clone(g.ahead)
+	g.scan.Add(1)
+	go func() {
+		defer g.scan.Done()
+		var zero []uint64
+		for _, a := range ahead {
+			// Busy while it is read, so that it is not unmapped under
+			// the read; the guest's own accesses do not wait.
+			i := g.chunk(a)
+			if !g.chunks[i].CompareAndSwap(chunkMapped, chunkBusy) {
+				continue
+			}
+			unwritten := allZero(g.host[a : a+ChunkSize])
+			g.chunks[i].Store(chunkMapped)
+			if unwritten {
+				zero = append(zero, a)
+			}
+		}
+		g.recMu.Lock()
+		g.unwritten = zero
+		g.recMu.Unlock()
+	}()
+}
+
+// unwrittenChunks returns what bootDone found, once it has.
+func (g *guestMemory) unwrittenChunks() []uint64 {
+	g.scan.Wait()
+	g.recMu.Lock()
+	defer g.recMu.Unlock()
+	return slices.Clone(g.unwritten)
+}
+
+var zeroPage [4096]byte
+
+func allZero(b []byte) bool {
+	for len(b) > 0 {
+		n := min(len(b), len(zeroPage))
+		if !bytes.Equal(b[:n], zeroPage[:n]) {
+			return false
+		}
+		b = b[n:]
+	}
+	return true
+}
+
 // prefault maps the chunks at the guest physical addresses in addrs, in
 // that order, before the guest touches them: what a boot faulted on, so
 // that the next boots need not. Neighbouring chunks are mapped in one call,
@@ -240,6 +303,13 @@ func (g *guestMemory) prefault(addrs []uint64, stop <-chan struct{}) {
 		}
 		g.maps.Add(uint64(n))
 		g.prefaulted.Add(uint64(n))
+		g.recMu.Lock()
+		if g.recording {
+			for j := range n {
+				g.ahead = append(g.ahead, addrs[k]+uint64(j)*ChunkSize)
+			}
+		}
+		g.recMu.Unlock()
 		if m := g.mapped.Add(int64(n)); m > g.peak.Load() {
 			g.raisePeak(m)
 		}

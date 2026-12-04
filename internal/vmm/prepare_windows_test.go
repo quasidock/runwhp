@@ -13,34 +13,61 @@ func TestBootProfileLearns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "boot", "prefault-test")
 	p := &bootProfile{path: path}
 	logf := func(f string, a ...any) { t.Errorf("logf: "+f, a...) }
+	const c = profileCandidate
+	check := func(b *bootProfile, what string, want ...uint64) {
+		t.Helper()
+		if !slices.Equal(b.addrs, want) {
+			t.Errorf("%s: %#x, want %#x", what, b.addrs, want)
+		}
+	}
 
-	p.learn([]uint64{3 << 21, 1 << 21}, logf)
+	// A first boot's chunks are candidates, to be mapped ahead of no boot.
+	p.learn([]uint64{3 << 21, 1 << 21}, nil, logf)
 	again := &bootProfile{path: path}
 	readProfile(t, again)
-	if !slices.Equal(again.addrs, []uint64{3 << 21, 1 << 21}) {
-		t.Fatalf("read back %#x", again.addrs)
+	check(again, "read back", 3<<21|c, 1<<21|c)
+	if got := again.prefault(); len(got) != 0 {
+		t.Errorf("prefaults candidates %#x", got)
 	}
 
-	// What it lacks is added, after what it has; nothing new writes
-	// nothing.
-	again.learn([]uint64{1 << 21, 5 << 21}, logf)
-	if !slices.Equal(again.addrs, []uint64{3 << 21, 1 << 21, 5 << 21}) {
-		t.Errorf("learned %#x", again.addrs)
+	// A candidate faulted on again is mapped ahead, in its place; one not
+	// is dropped; the rest is new candidates, after.
+	again.learn([]uint64{5 << 21, 1 << 21}, nil, logf)
+	check(again, "second boot", 1<<21, 5<<21|c)
+	if got := again.prefault(); !slices.Equal(got, []uint64{1 << 21}) {
+		t.Errorf("prefaults %#x", got)
 	}
+
+	// Nothing new writes nothing.
+	again.learn([]uint64{5 << 21}, nil, logf)
+	check(again, "third boot", 1<<21, 5<<21)
 	before, _ := os.Stat(path)
 	os.Chtimes(path, before.ModTime().Add(-3600e9), before.ModTime().Add(-3600e9))
-	again.learn([]uint64{5 << 21}, logf)
+	again.learn(nil, nil, logf)
 	if after, _ := os.Stat(path); !after.ModTime().Before(before.ModTime()) {
 		t.Error("rewritten with nothing new")
 	}
 
-	// Past maxProfile it starts again, from this boot's.
+	// What the boot left unwritten goes, and the rest keeps its order.
+	again.learn([]uint64{7 << 21}, []uint64{1 << 21}, logf)
+	check(again, "after dropping the unwritten", 5<<21, 7<<21|c)
+	fresh := &bootProfile{path: path}
+	readProfile(t, fresh)
+	check(fresh, "read back after dropping the unwritten", 5<<21, 7<<21|c)
+
+	// A profile of before candidates is all chunks to map ahead.
+	old := &bootProfile{path: path, addrs: []uint64{9 << 21, 11 << 21}}
+	if got := old.prefault(); !slices.Equal(got, old.addrs) {
+		t.Errorf("an old profile prefaults %#x", got)
+	}
+
+	// Past maxProfile it starts again, from this boot's, as candidates.
 	var many []uint64
-	for i := range maxProfile {
+	for i := range maxProfile + 1 {
 		many = append(many, uint64(i+16)<<21)
 	}
-	again.learn(many, logf)
-	if len(again.addrs) != maxProfile || again.addrs[0] != 16<<21 {
+	again.learn(many, nil, logf)
+	if len(again.addrs) != maxProfile || again.addrs[0] != 16<<21|c {
 		t.Errorf("profile of %d chunks from %#x", len(again.addrs), again.addrs[0])
 	}
 }

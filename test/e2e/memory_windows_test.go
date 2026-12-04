@@ -113,7 +113,10 @@ func TestMemoryCommittedLazily(t *testing.T) {
 	}
 	total, _ := strconv.ParseUint(m[1], 10, 64)
 	peak, _ := strconv.ParseUint(m[2], 10, 64)
-	limit := total/64 + 128
+	// 144 MiB besides: with 16 vCPUs, runwhp's kernel touches 236-252 MiB
+	// of a 7852 MiB guest, the 4 MiB more of them since it initialises page
+	// structures after boot.
+	limit := total/64 + 144
 	if otherKernel() {
 		limit += 64 // WSL's kernel, for one, takes more of its own
 	}

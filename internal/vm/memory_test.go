@@ -306,6 +306,38 @@ func TestPrefault(t *testing.T) {
 	}
 }
 
+// TestPrefaultUnwritten checks that bootDone finds the prefaulted chunks
+// that still hold only zeros, and no others.
+func TestPrefaultUnwritten(t *testing.T) {
+	b := newFakeBacking(t)
+	const n = 8
+	g := newGuestMemory(make([]byte, n*ChunkSize), n*ChunkSize, 0, b)
+	g.record(true)
+	g.prefault([]uint64{0, ChunkSize, 2 * ChunkSize, 5 * ChunkSize}, nil)
+	if _, err := g.Fault(6 * ChunkSize); err != nil { // the guest's own: not looked at
+		t.Fatal(err)
+	}
+	g.host[ChunkSize+ChunkSize-1] = 1 // written at its very end
+	g.host[5*ChunkSize] = 1
+	g.bootDone()
+	g.prefault([]uint64{3 * ChunkSize}, nil) // after the boot: not looked at
+	if got, want := g.unwrittenChunks(), []uint64{0, 2 * ChunkSize}; !slices.Equal(got, want) {
+		t.Errorf("unwritten %#x, want %#x", got, want)
+	}
+	if got := g.record(false); !slices.Equal(got, []uint64{6 * ChunkSize}) {
+		t.Errorf("recorded %#x", got)
+	}
+	for i := range n {
+		if g.chunks[i].Load() == chunkBusy {
+			t.Errorf("chunk %d left busy", i)
+		}
+	}
+	// With no boot done, there is nothing to wait for.
+	if got := newGuestMemory(make([]byte, ChunkSize), ChunkSize, 0, b).unwrittenChunks(); got != nil {
+		t.Errorf("unwritten %#x with no boot", got)
+	}
+}
+
 func TestPrefaultStops(t *testing.T) {
 	b := newFakeBacking(t)
 	g := newGuestMemory(make([]byte, 4*ChunkSize), 4*ChunkSize, 0, b)
