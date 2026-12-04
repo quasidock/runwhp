@@ -217,6 +217,14 @@
   waits a second, for its SYN's second try.
 - A `--rm` container whose runwhp died is removed, with its anonymous
   volumes, only when something lists the containers.
+- A runwhp did not end once, in iteration 36's e2e matrix: `run --rm
+  --cpus=16 alpine:3.20 /etc/passwd`, which fails with 126, had removed its
+  container, joined its vCPUs and deleted its partition, and called
+  `ExitProcess`, which waited in Windows, its other threads ended, and
+  never returned. Neither `taskkill /F` nor ending its parent ended it;
+  it kept one thread and its 260 handles, its output's pipe among them,
+  so the test waiting to read it waited too. Without a kernel debugger,
+  what it waits on is not known; the matrix had not shown it before.
 - `network connect` and `disconnect` refuse a running container: its VM
   cannot take or give up a network device while it runs. A created
   container's VM is booted again for them.
