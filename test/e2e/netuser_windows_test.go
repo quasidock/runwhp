@@ -412,6 +412,50 @@ func TestUserNetworkThroughput(t *testing.T) {
 	}
 }
 
+// TestUserNetworkParallelStreams moves 4 streams at once each way between
+// two containers, and checks every byte: a frame between them goes through
+// pooled buffers in both runwhps.
+func TestUserNetworkParallelStreams(t *testing.T) {
+	net := newNetwork(t)
+	sink := newName(t)
+	detached(t, "--name", sink, "--network", net, alpine, "sh", "-c", `
+head -c 33554432 /dev/urandom > /tmp/blob && sha256sum < /tmp/blob | cut -d" " -f1 > /tmp/blobsum
+for p in 7001 7002 7003 7004; do
+	(nc -l -p $p | sha256sum | cut -d" " -f1 > /tmp/part$p && mv /tmp/part$p /tmp/up$p) &
+	(nc -l -p 1$p < /tmp/blob) &
+done
+echo ready
+exec sleep 1d`)
+	waitLog(t, sink, "ready\n")
+	r := run(t, "--network", net, alpine, "sh", "-c", `
+head -c 33554432 /dev/urandom > /tmp/up && sha256sum < /tmp/up | cut -d" " -f1
+for p in 7001 7002 7003 7004; do
+	nc -w 2 `+sink+` $p < /tmp/up &
+	(nc -w 2 `+sink+` 1$p | sha256sum | cut -d" " -f1 > /tmp/down$p) &
+done
+wait
+cat /tmp/down7001 /tmp/down7002 /tmp/down7003 /tmp/down7004`)
+	lines := strings.Fields(r.stdout)
+	if r.code != 0 || len(lines) != 5 {
+		t.Fatalf("%+v", r)
+	}
+	var sent []string
+	waitFor(t, 20*time.Second, func() bool {
+		sent = strings.Fields(execIn(t, sink, "sh", "-c", "cat /tmp/blobsum /tmp/up7001 /tmp/up7002 /tmp/up7003 /tmp/up7004 2>/dev/null").stdout)
+		return len(sent) == 5
+	})
+	for i, got := range lines[1:] {
+		if got != sent[0] {
+			t.Errorf("stream %d to the client: sha256 %s, want %s", i, got, sent[0])
+		}
+	}
+	for i, got := range sent[1:] {
+		if got != lines[0] {
+			t.Errorf("stream %d to the sink: sha256 %s, want %s", i, got, lines[0])
+		}
+	}
+}
+
 func TestUserNetworkSystemPrune(t *testing.T) {
 	parallel(t)
 	s := newOwnStore(t)

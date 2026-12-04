@@ -63,6 +63,51 @@ func TestNetworkDownload(t *testing.T) {
 	expect(t, r, hex.EncodeToString(sum[:])+"  -\n", 0)
 }
 
+// TestNetworkParallelStreams moves 4 streams at once each way between a
+// container and the host, and checks every byte: large frames go through
+// pooled buffers both ways, which a frame given back too early would show.
+func TestNetworkParallelStreams(t *testing.T) {
+	parallel(t)
+	runwhp(t)
+	data := make([]byte, 32<<20)
+	rand.Read(data)
+	sum := sha256.Sum256(data)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Write(data)
+			return
+		}
+		h := sha256.New()
+		io.Copy(h, r.Body)
+		fmt.Fprintf(w, "%x\n", h.Sum(nil))
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	url := "http://host.docker.internal:" + port + "/"
+	r := run(t, "--add-host", hostGateway, alpine, "sh", "-c", `
+# wget sends a file as a C string, up to its first zero byte: base64 has none.
+head -c 25165824 /dev/urandom | base64 > /tmp/up && sha256sum < /tmp/up | cut -d" " -f1
+for i in 1 2 3 4; do
+	(wget -q -O- `+url+` | sha256sum | cut -d" " -f1 > /tmp/down$i) &
+	(wget -q -O /tmp/upsum$i --post-file=/tmp/up `+url+`) &
+done
+wait
+cat /tmp/down1 /tmp/down2 /tmp/down3 /tmp/down4 /tmp/upsum1 /tmp/upsum2 /tmp/upsum3 /tmp/upsum4`)
+	lines := strings.Fields(r.stdout)
+	if r.code != 0 || len(lines) != 9 {
+		t.Fatalf("%+v", r)
+	}
+	for i, got := range lines[1:] {
+		want := hex.EncodeToString(sum[:])
+		if i >= 4 {
+			want = lines[0]
+		}
+		if got != want {
+			t.Errorf("stream %d: sha256 %s, want %s", i, got, want)
+		}
+	}
+}
+
 // TestNetworkInternet resolves a name through the host's resolver and
 // fetches over TLS, as package managers do.
 func TestNetworkInternet(t *testing.T) {
