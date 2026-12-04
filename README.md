@@ -1874,7 +1874,9 @@ PATH or given with `--containerd`. runwhp works with neither unless asked.
   Linux options: `--privileged`, `--cap-*`, `--security-opt`, `--ulimit`,
   `--sysctl`, `--pids-limit` and `--device-cgroup-rule` reach no runtime, so a
   container has Docker's defaults, the seccomp profile and the device cgroup
-  among them; `--read-only` does reach the shim, and holds. A Linux spec, as
+  among them; `--read-only` does reach the shim, and holds.
+  `--annotation io.runwhp.privileged=true` runs a container unconfined, as
+  `--privileged` would. A Linux spec, as
   ctr writes one, is followed as runc would follow it: its capabilities,
   seccomp profile (or none), device rules, no_new_privs, rlimits, kernel
   parameters, masked and read-only paths, pids limit, and CPU quota as a

@@ -44,6 +44,10 @@ const (
 	// BindOwnerAnnotation names the owner of host files in bind mounts, as
 	// the label of its name does a container of runwhp's own.
 	BindOwnerAnnotation = container.BindOwnerLabel
+	// PrivilegedAnnotation runs the container unconfined, as run
+	// --privileged does, with "true": nerdctl on Windows sends no
+	// --privileged.
+	PrivilegedAnnotation = "io.runwhp.privileged"
 
 	stateDirAnnotation   = "nerdctl/state-dir"
 	hostnameAnnotation   = "nerdctl/hostname"
@@ -123,7 +127,25 @@ func Config(t Task) (*container.Config, error) {
 			return nil, err
 		}
 	}
+	if err := privileged(cfg, s.Annotations); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+// privileged leaves the container unconfined, as run --privileged does,
+// if PrivilegedAnnotation says so: every capability, no seccomp profile,
+// every device, and no masked or read-only paths, whatever the spec says.
+func privileged(cfg *container.Config, ann map[string]string) error {
+	switch v := ann[PrivilegedAnnotation]; v {
+	case "", "false":
+	case "true":
+		cfg.Privileged = true
+		cfg.MaskedPaths, cfg.ReadonlyPaths = nil, nil
+	default:
+		return fmt.Errorf("%s=%q: want true or false", PrivilegedAnnotation, v)
+	}
+	return nil
 }
 
 // confine gives the container the spec's capabilities, or, if it says

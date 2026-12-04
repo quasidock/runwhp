@@ -324,6 +324,40 @@ func TestNerdctlConfinement(t *testing.T) {
 	}
 }
 
+// TestPrivilegedAnnotation checks that io.runwhp.privileged=true leaves a
+// container unconfined, whether nerdctl or ctr wrote its spec.
+func TestPrivilegedAnnotation(t *testing.T) {
+	major := int64(7)
+	for _, s := range []*specs.Spec{
+		{Process: &specs.Process{Args: []string{"sh"}}, Windows: &specs.Windows{}},
+		{Process: &specs.Process{Args: []string{"sh"}, Capabilities: &specs.LinuxCapabilities{Bounding: []string{"CAP_KILL"}}},
+			Linux: &specs.Linux{
+				Seccomp:     &specs.LinuxSeccomp{DefaultAction: specs.ActErrno},
+				MaskedPaths: []string{"/proc/kcore"}, ReadonlyPaths: []string{"/proc/sys"},
+				Resources: &specs.LinuxResources{Devices: []specs.LinuxDeviceCgroup{{Allow: true, Type: "b", Major: &major, Access: "r"}}},
+			}},
+	} {
+		s.Annotations = map[string]string{PrivilegedAnnotation: "true"}
+		cfg, err := Config(Task{Spec: s, Rootfs: testRootfs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.Privileged || cfg.Caps() != nil || cfg.Seccomp() != nil || cfg.Devices() != nil || cfg.MaskedPaths != nil || cfg.ReadonlyPaths != nil {
+			t.Errorf("privileged %v caps %+v seccomp %+v devices %+v masked %q read-only %q",
+				cfg.Privileged, cfg.Caps(), cfg.Seccomp(), cfg.Devices(), cfg.MaskedPaths, cfg.ReadonlyPaths)
+		}
+
+		s.Annotations[PrivilegedAnnotation] = "false"
+		if cfg, err = Config(Task{Spec: s, Rootfs: testRootfs}); err != nil || cfg.Privileged || cfg.Caps() == nil {
+			t.Errorf("false: privileged %v, %v", cfg != nil && cfg.Privileged, err)
+		}
+		s.Annotations[PrivilegedAnnotation] = "yes"
+		if _, err = Config(Task{Spec: s, Rootfs: testRootfs}); err == nil {
+			t.Error("privileged=yes was taken")
+		}
+	}
+}
+
 func TestLinuxPath(t *testing.T) {
 	for in, want := range map[string]string{
 		`C:\data`: "/data", `c:\a\b\`: "/a/b", `\data`: "/data", "/data": "/data", `C:/x/../y`: "/y", `D:\`: "/",

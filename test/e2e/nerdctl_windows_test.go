@@ -231,6 +231,10 @@ func TestNerdctlRun(t *testing.T) {
 	expect(t, e.run("", "--rm", img, "sh", "-c", showSeccomp+"; mknod /d b 254 0 && (head -c1 /d) 2>/dev/null || echo disk-refused"),
 		"2 refused\ndisk-refused\n", 0)
 	expect(t, e.run("", "--rm", "--read-only", img, "sh", "-c", "touch /x 2>/dev/null || echo read-only"), "read-only\n", 0)
+	// io.runwhp.privileged=true runs it unconfined, as --privileged would.
+	expect(t, e.run("", "--rm", "--annotation", "io.runwhp.privileged=true", img, "sh", "-c",
+		showCaps+"; "+showSeccomp+"; mknod /d b 254 0 && head -c1 /d >/dev/null && echo disk-read; ls /dev/fuse"),
+		allCaps+" "+allCaps+" 0 \n0 unshare\ndisk-read\n/dev/fuse\n", 0)
 	// A spec from another snapshotter is refused, saying which to use.
 	r = e.cli("", append(append([]string{"run", "--rm", "--snapshotter", "native"}, nerdctlRun...), img, "true")...)
 	if r.code == 0 {

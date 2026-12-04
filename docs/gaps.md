@@ -382,8 +382,8 @@
 - nerdctl on Windows sends none of its Linux options to the shim: its
   `--privileged`, `--cap-*`, `--security-opt`, `--ulimit`, `--sysctl`,
   `--pids-limit` and `--device-cgroup-rule` change nothing, and a container
-  has Docker's defaults, with no way to run it unconfined. `--read-only`
-  holds. A Linux spec, as ctr writes one, is followed instead, and so is an
+  has Docker's defaults, unless annotated `io.runwhp.privileged=true`,
+  which runs it unconfined: nothing between the two. `--read-only` holds. A Linux spec, as ctr writes one, is followed instead, and so is an
   exec's process, its capabilities and no_new_privs; nerdctl's `exec
   --privileged` sets neither, so it runs as the container's processes do.
 - The API reports runwhp's own log as `json-file`, Docker's default, as
