@@ -37,6 +37,7 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 
 	"github.com/quasidock/runwhp/internal/nettrace"
+	"github.com/quasidock/runwhp/internal/virtio"
 )
 
 // The default network's addresses, after QEMU's user-mode networking. The
@@ -514,7 +515,9 @@ func (s *Stack) outbound() {
 		if nettrace.On {
 			start = time.Now()
 		}
-		frame := make([]byte, 0, pkt.Size())
+		// Output takes the frame for itself; the device gives a large one
+		// back to the pool once copied into the guest.
+		frame := virtio.GetFrame(pkt.Size())[:0]
 		for _, b := range pkt.AsSlices() {
 			frame = append(frame, b...)
 		}
