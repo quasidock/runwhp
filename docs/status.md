@@ -1,5 +1,15 @@
 # Status
 
+- **Iteration 36** (2026-12-05): network speed and reliability. 200 MB
+  crosses in 0.12 s out of a container rather than 0.24, in 0.17 s into it
+  rather than 0.33-0.50, and in 0.15 s between two containers rather than
+  0.23-0.28; round trips between containers are 50 us shorter. Under load,
+  a connection to the host no longer waits 11-69 s now and then: the stack
+  held a closed connection's ports for a minute and ignored a guest that
+  used them again. nerdctl's `--annotation io.runwhp.privileged=true` runs
+  a container unconfined, and `RUNWHP_TRACE=net` samples a container's
+  network counters. A guest still goes no faster than about 1.6 GB/s,
+  however many streams. See [Iteration 36 results](#iteration-36-results).
 - **Iteration 35** (2026-12-04): boot cost. `run --rm -m 512m alpine:3.20
   true` takes 105 ms rather than 153, at the default memory 141 rather than
   218, and with 50 layers 207 rather than 313; a kept container, `run -d`
@@ -10,6 +20,17 @@
   own, `6.18.64-3`, without the virtual terminal. `RUNWHP_TRACE=boot` shows
   where a run's time goes. See [How a run works](../README.md#how-a-run-works)
   and [Iteration 35 results](#iteration-35-results).
+- **Iteration 34** (2026-12-04): Docker's seccomp profile and device cgroup.
+  A container that is not privileged is held to both, as with Docker:
+  `unshare`, `keyctl`, `bpf` and reading its VM's disks through a node of
+  its own are refused. `--security-opt seccomp=`, `--device-cgroup-rule`
+  and `--privileged` give them back, by `run`, the Engine API and both
+  composes. A pure Go compiler turns the profile into the filters runc
+  would install, and init's fork child installs them. The shim follows a
+  Linux spec, as ctr writes one, as runc would; nerdctl on Windows sends
+  none of its Linux options, so its containers have Docker's defaults. See
+  [Capabilities and limits](../README.md#capabilities-and-limits) and
+  [Iteration 34 results](#iteration-34-results).
 - **Iteration 33** (2026-12-03): Docker's privileges and limits. A container
   that is not privileged has Docker's 14 capabilities and masked paths, where
   it had every capability but SYS_BOOT: `mount`, `ip link`, `iptables`,
@@ -3457,3 +3478,86 @@ profile's learning, prefaulting and the scan for unwritten chunks, the
 command line for either kernel, the shim's exec capabilities, and the
 watcher's own removals. End to end, the profile is exercised only as the
 matrix's stores, fresh for each test, start without one.
+
+## Iteration 36 results
+
+A container's network is two to three times faster than iteration 35's to
+and from the host, and about 1.6 times between two containers, and a
+connection to the host no longer stalls under load. `RUNWHP_TRACE=net`,
+the first commit, showed where a transfer's time went (see findings).
+
+- **Host sockets with 4 MiB buffers**, each way, for a guest's connections
+  and published ports: Windows's defaults held a transfer through the
+  loopback to 0.3-0.9 GB/s, run to run. Their copy moves 256 KiB at a
+  time, where `io.CopyBuffer` had let the sockets copy 32 KiB, and a guest
+  connection's receive window grows to 16 MiB, from gVisor's 1 MiB.
+- **One copy out of the guest.** The device hands the stack a frame's parts
+  in the guest's buffers, which the stack copies once, into its own buffer,
+  on the vCPU, where the frame was copied into a slice, queued, and copied
+  again. On a user-defined network the router does the same for frames to
+  the gateway.
+- **A lock for each of the network device's queues,** so that frames for
+  the guest no longer wait while its transmissions are served.
+- **Links between containers over winpipe,** as shared volumes' are: reads
+  and writes wait on the thread that made them, not on go-winio's
+  completion goroutine.
+- **Pooled frames:** frames of 32 KiB or more, between containers and from
+  the stack to the guest, come from a pool of 64 KiB buffers and go back to
+  it once written or copied, where each was a fresh slice for the
+  collector.
+- **TIME-WAIT of a second.** Under 8 guests' load, 2 or 3 downloads in some
+  1,100 from the host took 11-69 s: the guest reused the port of an earlier
+  connection that the stack had closed first and kept in gVisor's 60 s
+  TIME-WAIT, in which gVisor answers no SYN without a listener. The guest's
+  frames reach the stack in order, so a second is enough; with it, none
+  stalled, at 6 vCPUs a guest or 16.
+- **`io.runwhp.privileged`:** nerdctl sends the shim none of its Linux
+  options, so `--annotation io.runwhp.privileged=true` does what `run
+  --privileged` does.
+
+Two items of the plan were dropped on their spikes: multi-queue, as a
+guest's network went no faster with more vCPUs, interfaces or streams, and
+a kernel of iteration 36's own, as the guest was not what held it back. A
+goroutine draining the transmit queue, which had paid in the spike, made
+transfers slower once frames were copied out once.
+
+Commits on `dev`: the trace; the host sockets; the copy out of the guest
+with the queues' locks; winpipe; the pools, between containers and to the
+guest; the annotation; the parallel streams' e2e tests; and TIME-WAIT.
+
+**Reliability.** Beside the TIME-WAIT stall, 2,000 transfers of 200 MB
+between two containers, one at a time, took at most 0.94 s, 27 of them over
+0.5 s, with no retransmission; the slow ones kept a small window (see
+gaps). Beside 6 guests of 6 vCPUs under load, 2.5 vCPUs a logical
+processor, they take about a second, and at worst 7-8 s, as with iteration
+35's build; its loaded guests stalled 5 times in 5 minutes on the host,
+this build's not once. DNS lookups, inside and out, stayed under 1 s
+throughout. Iteration 32's 59.7 s stall between containers did not recur.
+
+**Benchmarks**, medians of two sets of 100 against iteration 35's build:
+
+| | Iteration 35 | Iteration 36 |
+| --- | --- | --- |
+| 200 MB out of a container, to the host | 234.8-236.6 ms | 120.6-124.1 ms |
+| 200 MB into a container, from the host | 331.6-503.1 ms | 166.9-170.0 ms |
+| 4 streams of 200 MB out | 695.3-775.1 ms | 475.7-480.9 ms |
+| 4 streams of 200 MB in | 962.1-1032.1 ms | 643.9-739.0 ms |
+| 200 MB to another container | 231.7-232.2 ms | 153.2-157.0 ms |
+| 200 MB from another container | 268.2-278.9 ms | 143.7-144.4 ms |
+| 4 streams to another container | 963.4-965.8 ms | 652.7-667.8 ms |
+| 4 streams from another container | 971.6-973.3 ms | 683.4-684.9 ms |
+| a 100-byte round trip to the host | 296.7-319.6 us | 309.4-325.5 us |
+| the same, to another container | 418.6-420.3 us | 370.2-374.5 us |
+| ping another container | 0.86-0.93 ms | 0.85-0.90 ms |
+| a DNS lookup | 0.71-0.72 ms | 0.70 ms |
+| `run --rm -m 512m alpine:3.20 true` | 101.2-102.1 ms | 101.5-103.0 ms |
+| `exec true` | 19.9-20.4 ms | 20.2-20.6 ms |
+
+Against the targets set at the start: out of a container took 0.51-0.52 of
+iteration 35's time, short of half; into it 0.33-0.51, its baseline's own
+spread; between containers 0.52-0.68, which the checkpoint had let go;
+and 4 streams at once move what one does, short of 1.5 times, the
+per-guest ceiling above. A run took 0.3-0.9 ms more, within its 1 ms. A
+round trip to the host took 6-13 us more, in medians whose runs vary by
+20 us, `exec` 0.2-0.3 ms more with the same tenth percentile, and the
+rest no more.

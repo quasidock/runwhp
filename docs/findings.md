@@ -1261,3 +1261,51 @@
   pass musl's 5 s timeout.
 - **nerdctl's `exec --privileged` sets no capabilities** in the process it
   sends the shim; ctr's exec copies the container's process.
+- **A guest's network goes no faster than about 1.6 GB/s, whatever it
+  has:** one vCPU or 8, one interface or two, one stream or four. Each frame
+  goes through one chain of copies, the guest's, the device's, the stack's
+  and the host socket's, one after another; iteration 36's first measure,
+  1-1.2 GB/s, was the same with every one of those. Multi-queue would add
+  queues to a chain that is not waiting on them.
+- **Windows's default socket buffers hold a TCP stream through the
+  loopback to 0.3-0.9 GB/s,** varying run to run, as each write waits for
+  the last to drain; 4 MiB buffers each way give 2.5-4 GB/s.
+- **`io.CopyBuffer` ignores its buffer** when the destination has
+  `ReadFrom` or the source `WriteTo`, as `*net.TCPConn` does, which then
+  copies in 32 KiB.
+- **gVisor's default receive window, 1 MiB, held a guest sending at 1 GB/s
+  to the window** for most of a transfer, by the guest's TCP_INFO
+  (`rwnd_limited`); letting it grow to 16 MiB as the host side reads took
+  that away.
+- **The guest is not what limits it:** `perf` in a guest sending at
+  1.6 GB/s found it 31% idle, 28% copying and 9% notifying the device, and
+  `mitigations=off`, other congestion controls and HyStart changed nothing.
+- **A goroutine of the device's own draining the transmit queue** freed the
+  vCPU while frames were copied out twice, but once they were copied once,
+  straight into the stack's buffers on the vCPU, it made a stream 5%
+  slower, between containers 10%, and round trips 50 us longer.
+- **A 100-byte round trip to the host varies by 20 us from run to run** of
+  50, the same build: 293 us one run, 313 the next.
+- **gVisor drops a SYN that comes on a connection in TIME-WAIT** unless a
+  listener takes it, and its TCP forwarder is none. The stack closes first
+  whenever the host's side does, a server that closes after its answer,
+  and then held the connection's addresses and ports for gVisor's 60 s; a
+  guest whose own side had closed could pick the same port to the same
+  place again, and its SYNs went unanswered until the minute was up.
+  Under 8 guests' load, 2 or 3 downloads in some 1,100 waited 11 to 69 s;
+  the guest's frames during them were its SYN, sent again and again.
+- **Some transfers between two containers keep a small window
+  throughout:** in about 3 of 100 transfers of 200 MB, the receiving guest
+  advertised 84 KiB, under two of its 64 KiB segments, from start to end,
+  without a loss, and the transfer took 0.6-0.9 s rather than 0.15; on the
+  build before the frame pools, the slow ones were window-limited for part
+  of the transfer only, and took at most 0.5 s. The receiver had sent
+  thousands of zero windows (`TCPToZeroWindowAdv`) over the run.
+- **Between two containers beside 6 loaded guests of 6 vCPUs,** 2.5 vCPUs
+  to each of the host's logical processors, 200 MB takes about a second
+  and at worst 7-8 s, some of them with retransmissions, as with
+  iteration 35's build.
+- **The Go profiler on Windows counts a thread blocked in a system call as
+  busy,** so a profile of runwhp overstates its pipe and socket calls.
+- **BusyBox's `wget --post-file` sends a file only up to its first zero
+  byte.**

@@ -204,7 +204,17 @@
   both the host's clock message and an idle link's end. None of some 2,800
   more transfers stalled: 1,800 with three pairs of guests at once, each under
   about 6 s, and 1,018 one at a time, each under 1.2 s. Neither iteration 31's
-  MSI-X nor an older bug is ruled out.
+  MSI-X nor an older bug is ruled out. In iteration 36, none of 2,000 more,
+  one at a time, took over 1 s, and none of 1,000 beside other loaded
+  guests over 8 s; the stall it found and fixed was in the stack, which
+  transfers between containers do not pass.
+- Now and then, about 3 times in 100, a transfer of 200 MB between two
+  containers takes 0.6-0.9 s rather than 0.15: the receiving guest keeps
+  its window at 84 KiB, under two segments, for the whole transfer, with no
+  loss.
+- The stack keeps a connection it closed first in TIME-WAIT for a second: a
+  guest that connects again from the same port to the same place sooner
+  waits a second, for its SYN's second try.
 - A `--rm` container whose runwhp died is removed, with its anonymous
   volumes, only when something lists the containers.
 - `network connect` and `disconnect` refuse a running container: its VM
@@ -421,7 +431,11 @@
   container's state file.
 - The network device has one queue pair and no segmentation offload, which
   the link's 65520-byte MTU makes up for in part: 200 MB crosses in about
-  0.4 s out of the container and 0.6-0.8 s into it on the test machine.
+  0.12 s out of the container, 0.17 s into it and 0.15 s to another
+  container on the test machine. A guest's network goes no faster than
+  about 1.6 GB/s however many streams, vCPUs or interfaces it has: 4
+  streams at once take as long as 4 one after another, so more queues would
+  not help.
 - runwhp's own prunes take no `--filter`, such as `until=` or `label=`;
   the API's take `label` for containers and volumes, and `dangling` for
   images, but no `until`. runwhp's `images` takes no filter but a

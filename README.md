@@ -827,9 +827,9 @@ finds the others through the store: its lease is a file under the
 network, which its runwhp holds open as long as the VM runs, so a runwhp
 that is killed leaves an address that the next container to boot takes.
 TCP, UDP, ICMP and any other IPv4 protocol pass between containers, from
-their own addresses. 200 MB crosses in about 0.45 s, and a ping takes
+their own addresses. 200 MB crosses in about 0.15 s, and a ping takes
 about 1 ms, the time to wake two guests rather than one; see
-[Iteration 18 results](docs/status.md#iteration-18-results).
+[Iteration 36 results](docs/status.md#iteration-36-results).
 
 **Connecting.** A VM cannot take a new network device while it runs, so
 `network connect` and `disconnect` refuse a running container. A stopped
@@ -2169,6 +2169,16 @@ one clock from the process's start, and then the VM's exits, as `--debug`
 prints them but without the kernel console's log, which would slow the boot
 it times. With it, or with `--debug`, `RUNWHP_KERNEL_ARGS` adds to the
 kernel's command line, such as `initcall_debug`.
+
+`RUNWHP_TRACE=net` writes a container's network counters, once a second
+while they change and once more at the end, to `PID-net.log` in
+`RUNWHP_TRACE_DIR`, or `%TMP%\runwhp-trace`: for each interface, the
+device's frames, notifications, interrupts and time each way and its
+backlog's most bytes; the stack's frames, queue and drops; and on a
+user-defined network, the links' records, flushes and drops and the
+router's counts. `RUNWHP_TRACE=net:pprof` also profiles the process's CPU
+while the network is open, into `PID-net.pprof`. `RUNWHP_TRACE` takes a
+comma-separated list, such as `boot,net`.
 
 ### Code layout
 
