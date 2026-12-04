@@ -25,6 +25,8 @@ type guestBoot struct {
 	// base is the initramfs but for the spec: init, its directories and
 	// the modules, made as the guest is made ready.
 	base []byte
+	// own is whether the kernel is runwhp's own, from the store.
+	own bool
 }
 
 // openKernel reads the bzImage at path, runwhp's own kernel from the store
@@ -115,10 +117,19 @@ func (g *guestBoot) initramfs(spec *guestspec.Spec) ([][]byte, error) {
 
 // guestCmdline is the kernel's command line: quiet unless debug. With debug
 // or a boot trace, RUNWHP_KERNEL_ARGS adds to it, initcall_debug say.
-func guestCmdline(debug bool) string {
-	line := baseCmdline + " quiet loglevel=3"
+//
+// Every driver of runwhp's own kernel probes asynchronously; of another
+// kernel, only virtio's: WSL's 6.6 panics now and then when the serial
+// port's two drivers probe it at once.
+func guestCmdline(debug, own bool) string {
+	line := baseCmdline + " driver_async_probe=" + virtioDrivers
+	if own {
+		line = baseCmdline + " driver_async_probe=*"
+	}
 	if debug {
-		line = baseCmdline + " loglevel=7"
+		line += " loglevel=7"
+	} else {
+		line += " quiet loglevel=3"
 	}
 	if extra := os.Getenv("RUNWHP_KERNEL_ARGS"); extra != "" && (debug || boottrace.On) {
 		line += " " + extra

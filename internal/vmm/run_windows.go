@@ -33,11 +33,15 @@ const (
 	// reach it, and no runwhp device needs them.
 	// page_reporting_order=9: report free RAM to the balloon in blocks of
 	// 2 MiB, the unit runwhp gives back, rather than the default 4 MiB.
-	// driver_async_probe=*: probe the devices on the vCPUs at once, not
-	// one after another on the boot's; each takes a millisecond or two of
-	// its device's register accesses, and init waits for those it needs.
-	baseCmdline = "console=ttyS0 nokaslr no5lvl swiotlb=noforce page_reporting.page_reporting_order=9 panic=-1 reboot=acpi driver_async_probe=*"
-	consoleTail = 200 // kernel console lines kept for error reports
+	// driver_async_probe, which guestCmdline adds: probe the devices on
+	// the vCPUs at once, not one after another on the boot's; each takes
+	// a millisecond or two of its device's register accesses, and init
+	// waits for those it needs.
+	baseCmdline = "console=ttyS0 nokaslr no5lvl swiotlb=noforce page_reporting.page_reporting_order=9 panic=-1 reboot=acpi"
+	// virtioDrivers are the drivers of runwhp's devices, by the names
+	// driver_async_probe takes.
+	virtioDrivers = "virtio-pci,virtio-mmio,virtio_blk,virtio_net,virtiofs,virtio_balloon,virtio_console,vmw_vsock_virtio_transport,9pnet_virtio"
+	consoleTail   = 200 // kernel console lines kept for error reports
 )
 
 // CheckDevices checks that the container's devices fit its guest, whose vCPUs

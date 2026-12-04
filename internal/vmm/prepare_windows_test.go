@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -113,4 +114,17 @@ func TestEarlyGuestNil(t *testing.T) {
 		t.Error("a nil early guest gave a guest")
 	}
 	e.Close()
+}
+
+func TestGuestCmdlineAsyncProbe(t *testing.T) {
+	own, other := guestCmdline(false, true), guestCmdline(false, false)
+	if !strings.Contains(own, " driver_async_probe=* ") {
+		t.Errorf("runwhp's kernel: %q", own)
+	}
+	if !strings.Contains(other, " driver_async_probe=virtio-pci,") || strings.Contains(other, "probe=*") {
+		t.Errorf("another kernel: %q", other)
+	}
+	if !strings.HasSuffix(guestCmdline(true, true), " loglevel=7") || !strings.HasSuffix(own, " quiet loglevel=3") {
+		t.Errorf("log levels: %q, %q", guestCmdline(true, true), own)
+	}
 }

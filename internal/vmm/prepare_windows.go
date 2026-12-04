@@ -94,7 +94,7 @@ func prepareGuest(ctx context.Context, root string, shape GuestShape, policy ima
 		p, err := vm.Prepare(vm.Plan{Memory: shape.Memory, CPUs: shape.CPUs, Prefault: prof.prefault(), Logf: logf})
 		ch <- prepared{p, err}
 	}()
-	g := &guestBoot{kernel: k}
+	g := &guestBoot{kernel: k, own: shape.Kernel == ""}
 	g.modules, err = readModules(shape.Modules)
 	if err == nil {
 		g.init, err = readInit(shape.Init)

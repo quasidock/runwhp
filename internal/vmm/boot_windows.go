@@ -443,7 +443,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	res, err := prep.Run(ctx, vm.Config{
 		Kernel:      guestFiles.kernel,
 		Initrd:      initrd,
-		Cmdline:     guestCmdline(cfg.Debug),
+		Cmdline:     guestCmdline(cfg.Debug, guestFiles.own),
 		Memory:      shape.Memory,
 		CPUs:        shape.CPUs,
 		Devices:     devices,

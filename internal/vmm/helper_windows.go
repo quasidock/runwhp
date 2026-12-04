@@ -109,7 +109,7 @@ func bootLayerServer(ctx context.Context, root string, paths []string, debug boo
 		_, err := prep.Run(vmCtx, vm.Config{
 			Kernel:      g.kernel,
 			Initrd:      initrd,
-			Cmdline:     guestCmdline(debug),
+			Cmdline:     guestCmdline(debug, g.own),
 			Memory:      serverMemory,
 			CPUs:        cpus,
 			Devices:     devices,
