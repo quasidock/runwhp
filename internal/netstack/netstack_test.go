@@ -756,6 +756,10 @@ func TestReceiveWindow(t *testing.T) {
 	if !moderate {
 		t.Error("receive buffers are not tuned")
 	}
+	var tw tcpip.TCPTimeWaitTimeoutOption
+	if err := s.stack.TransportProtocolOption(tcp.ProtocolNumber, &tw); err != nil || time.Duration(tw) != timeWait {
+		t.Errorf("TIME-WAIT lasts %v, %v; want %v", time.Duration(tw), err, timeWait)
+	}
 }
 
 // TestPipeCopiesInLargePieces checks that pipe copies in copyBuffer pieces

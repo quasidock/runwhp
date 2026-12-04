@@ -108,6 +108,47 @@ cat /tmp/down1 /tmp/down2 /tmp/down3 /tmp/down4 /tmp/upsum1 /tmp/upsum2 /tmp/ups
 	}
 }
 
+// TestNetworkPortReuse connects to the host from the same port again and
+// again, as a guest may once its side of a connection has closed, to a
+// server that closes first: the stack, which then holds the addresses for
+// a while, must not leave the next connection waiting for a minute.
+func TestNetworkPortReuse(t *testing.T) {
+	parallel(t)
+	runwhp(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Write([]byte("hi\n"))
+			c.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	r := run(t, "--add-host", hostGateway, alpine, "sh", "-c", `
+s=$(cut -d" " -f1 /proc/uptime)
+# Its input held open, nc leaves the server to close first.
+for i in 1 2 3 4; do sleep 0.2 | nc -p 40000 -w 20 host.docker.internal `+port+`; done
+e=$(cut -d" " -f1 /proc/uptime)
+awk -v s=$s -v e=$e "BEGIN { printf \"%.1f\n\", e - s }"`)
+	lines := strings.Fields(r.stdout)
+	if r.code != 0 || len(lines) != 5 || strings.Count(r.stdout, "hi\n") != 4 {
+		t.Fatalf("%+v", r)
+	}
+	var took float64
+	fmt.Sscan(lines[4], &took)
+	t.Logf("4 connections from one port in %.1f s", took)
+	if took > 10 {
+		t.Errorf("4 connections from one port took %.1f s", took)
+	}
+}
+
 // TestNetworkInternet resolves a name through the host's resolver and
 // fetches over TLS, as package managers do.
 func TestNetworkInternet(t *testing.T) {

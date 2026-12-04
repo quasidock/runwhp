@@ -89,6 +89,14 @@ const (
 	// starts at gVisor's default, 1 MiB, which held a guest sending at 1 GB/s
 	// to the window most of the time.
 	receiveBufferMax = 16 << 20
+	// timeWait is how long a connection the stack closed first keeps its
+	// addresses and ports, against a segment of it coming late: gVisor's
+	// 60 s is for a network, but the guest's frames come in order. The
+	// stack answers no SYN on them meanwhile, since none listens to take
+	// it, as the host's own stack would; and a guest picks a port again
+	// once its own side has closed, so that a connection to the same
+	// place waited, retrying, for the rest of the minute.
+	timeWait = time.Second
 )
 
 // Port is a guest port published on the host. A Host port of 0 asks for
@@ -314,6 +322,10 @@ func (s *Stack) setup() error {
 	}
 	moderate := tcpip.TCPModerateReceiveBufferOption(true)
 	if err := st.SetTransportProtocolOption(tcp.ProtocolNumber, &moderate); err != nil {
+		return fmt.Errorf("netstack: %s", err)
+	}
+	tw := tcpip.TCPTimeWaitTimeoutOption(timeWait)
+	if err := st.SetTransportProtocolOption(tcp.ProtocolNumber, &tw); err != nil {
 		return fmt.Errorf("netstack: %s", err)
 	}
 
