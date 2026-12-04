@@ -233,17 +233,9 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	}()
 	m := p.m
 
-	part, err := whp.CreatePartition()
-	if err != nil {
-		return nil, err
-	}
-	p.held = append(p.held, part.Close)
-	m.part = part
-	if err := m.configure(); err != nil {
-		return nil, err
-	}
-	boottrace.Mark("vm partition set up")
-
+	// The memory is reserved first so that it is freed last, once the
+	// partition is gone: the hypervisor then has no mappings of it to tear
+	// down as it goes, which at 8 GiB takes 5 ms more.
 	p.low, p.high = splitMemory(plan.Memory)
 	span := p.low
 	if p.high > 0 {
@@ -258,6 +250,17 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 			whp.FreeMemory(host)
 		}
 	})
+
+	part, err := whp.CreatePartition()
+	if err != nil {
+		return nil, err
+	}
+	p.held = append(p.held, part.Close)
+	m.part = part
+	if err := m.configure(); err != nil {
+		return nil, err
+	}
+	boottrace.Mark("vm partition set up")
 	// Nothing is committed or mapped yet: each chunk is, the first time
 	// the loader, a device or the guest touches it, or as it is prefaulted.
 	m.mem = newGuestMemory(mem, p.low, p.high, &hostBacking{part: part, base: host})
