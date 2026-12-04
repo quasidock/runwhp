@@ -157,6 +157,11 @@ type guestOpts struct {
 	// memory and cpus, if set, size the guest instead of the config.
 	memory uint64
 	cpus   int
+	// overlapRelease frees what the VM held of the host on a goroutine of
+	// its own as bootContainer returns, so that the caller's clean-up
+	// overlaps it; the caller waits for it with vm.WaitReleased before it
+	// exits.
+	overlapRelease bool
 }
 
 // bootContainer runs the VM of a container, configured by cfg, until it
@@ -362,6 +367,9 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		}()
 	}
 	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, cpus: cfg.CPUs, directVolumes: storage.direct}
+	// Init says when it has nothing left to do: what the container wrote
+	// has reached the host, and the rest is the kernel's reset.
+	status.onFinal = func() { handles.probe.Stop("init is done") }
 	// The balloon gives back to Windows the memory the guest reports free.
 	devices := []virtio.Device{console, vsock}
 	if !opts.noBalloon {
@@ -396,6 +404,11 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		consoleLine = func(line string) { fmt.Fprintln(bio.Diag, line) }
 	}
 
+	var release func(free func())
+	if opts.overlapRelease {
+		release = func(free func()) { go free() }
+	}
+
 	var term *ConsoleState
 	if cfg.TTY && bio.Terminal {
 		term, err = SetupConsole(cfg.Stdin, IsTerminal(os.Stdout))
@@ -417,6 +430,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		Probe:       handles.probe,
 		ConsoleLine: consoleLine,
 		Stopped:     hooks.stopped,
+		Release:     release,
 		Logf:        logf,
 	})
 	term.Restore() // before anything else is printed

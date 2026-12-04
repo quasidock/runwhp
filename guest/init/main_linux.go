@@ -81,9 +81,13 @@ func main() {
 		logf("%v", f.err)
 		status = guestspec.Status{Exit: f.code, Error: f.err.Error()}
 	}
-	ev := guestspec.Event{Exited: true, Exit: status.Exit, Error: status.Error}
+	stamp("exiting")
+	// What is meant to last reaches the host before the host hears that
+	// init is done, as it then stops the machine.
+	stopStorage()
+	ev := guestspec.Event{Exited: true, Exit: status.Exit, Error: status.Error, Final: true}
 	if trace.on {
-		stamp("exiting")
+		stamp("storage stopped")
 		ev.Trace = traced()
 	}
 	ctl.send(ev)
@@ -190,8 +194,8 @@ func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, e
 	return runProcess(&spec, user, ports, ctl, mem)
 }
 
+// shutdown resets the machine, if the host has not stopped it already.
 func shutdown() {
-	stopStorage()
 	err := syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART)
 	logf("reboot failed: %v", err)
 	for {

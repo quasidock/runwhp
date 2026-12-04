@@ -169,6 +169,8 @@ type eventWriter struct {
 	onTop     func(*guestspec.Processes)
 	onFreeze  func(*guestspec.Freeze)
 	onLimits  func(*guestspec.NewLimits)
+	// onFinal, when Exited says init has nothing left to do.
+	onFinal func()
 	// startedAt is when Started came, for RUNWHP_TRACE=boot.
 	startedAt time.Duration
 }
@@ -190,6 +192,9 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 			switch {
 			case ev.Exited:
 				w.status, w.ok = guestspec.Status{Exit: ev.Exit, Error: ev.Error}, true
+				if ev.Final && w.onFinal != nil {
+					w.onFinal()
+				}
 			case ev.Ready && w.onReady != nil:
 				w.onReady()
 			case ev.Started && w.onStarted != nil:

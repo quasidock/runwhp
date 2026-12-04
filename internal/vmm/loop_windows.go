@@ -14,6 +14,7 @@ import (
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/layer"
+	"github.com/quasidock/runwhp/internal/vm"
 	"golang.org/x/sys/windows"
 )
 
@@ -142,7 +143,7 @@ func (s *Supervisor) RunBackground(o Background) {
 		}
 		bootCfg := s.rec.Config
 		layer := StartLayer(s.rec.RW(), bootCfg.StorageSize, bootCfg.AutoRemove)
-		code, err := bootContainer(ctx, s.root, bootCfg, layer, guestOpts{}, image.PullNever, proxy, bb, hooks, o.Logf, time.Now())
+		code, err := bootContainer(ctx, s.root, bootCfg, layer, guestOpts{overlapRelease: true}, image.PullNever, proxy, bb, hooks, o.Logf, time.Now())
 		layer.Close()
 		if o.Park && hooks.waitStart && s.park(b, err) {
 			fmt.Fprintf(Diag, "%s the container waits for its start without a VM: %v\n", time.Now().Format(time.RFC3339), err)
@@ -189,6 +190,7 @@ func (s *Supervisor) RunBackground(o Background) {
 		}
 	}
 	s.finish()
+	vm.WaitReleased()
 }
 
 // Foreground says how RunForeground runs a container.
@@ -217,7 +219,10 @@ func (s *Supervisor) RunForeground(ctx context.Context, o Foreground) (int, erro
 	s.policy = s.rec.Config.Restart
 	s.backoff = o.Backoff
 	b := s.beginBoot(o.Proxy)
-	code, err := bootContainer(ctx, s.root, s.rec.Config, o.Layer, guestOpts{}, o.Policy, o.Proxy, o.IO, s.hooks(b, false), o.Logf, o.Start)
+	code, err := bootContainer(ctx, s.root, s.rec.Config, o.Layer, guestOpts{overlapRelease: true}, o.Policy, o.Proxy, o.IO, s.hooks(b, false), o.Logf, o.Start)
+	// What the VM held of the host is freed meanwhile, but before this
+	// returns.
+	defer vm.WaitReleased()
 	done := boottrace.Span("close writable layer")
 	o.Layer.Close()
 	done()

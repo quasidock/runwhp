@@ -419,6 +419,10 @@ type Event struct {
 	Exited bool   `json:"exited,omitempty"`
 	Exit   int    `json:"exit,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Final, with Exited: what the container wrote that is meant to last
+	// has reached the host, and init has nothing left to do but reset the
+	// machine, which the host may as well stop now.
+	Final bool `json:"final,omitempty"`
 	// Trace, with Exited and Spec.Trace, is when init reached each step.
 	Trace []Stamp `json:"trace,omitempty"`
 	// Stats answers Control.Stats.

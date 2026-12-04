@@ -70,8 +70,27 @@ type Config struct {
 	// devices drain: whatever holds up a device's writes to the host
 	// should stop holding them up then.
 	Stopped func()
+	// Release, if set, is given what frees the host's resources the
+	// machine held, its partition, vCPUs and memory, once the guest has
+	// run and its devices have drained, to call when it likes: freeing
+	// them takes milliseconds, which the caller can spend on its own
+	// clean-up. Until it has been called, Run waits before making another
+	// machine, as a process can have one at a time; WaitReleased waits for
+	// it too. Without Release, Run frees them before it returns.
+	Release func(free func())
 	// Logf receives VMM diagnostics. nil discards them.
 	Logf func(format string, a ...any)
+}
+
+// releasing is held from when Run hands its machine's resources to
+// Config.Release until they are freed.
+var releasing sync.Mutex
+
+// WaitReleased waits until the resources Run handed to Config.Release have
+// been freed.
+func WaitReleased() {
+	releasing.Lock()
+	releasing.Unlock()
 }
 
 // drainer is implemented by devices that work outside the vCPU threads.
@@ -181,14 +200,37 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	// The boot processor must run on one OS thread for its whole life.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	WaitReleased() // the last machine's
 	boottrace.Mark("vm run")
-	defer boottrace.Mark("vm torn down") // after every other deferred call
+
+	// held frees what the machine takes of the host, in the reverse of the
+	// order it was taken: as Run returns, or, once the guest has run,
+	// through cfg.Release.
+	var held []func()
+	ran := false
+	defer func() {
+		free := func() {
+			for i := len(held) - 1; i >= 0; i-- {
+				held[i]()
+			}
+			boottrace.Mark("vm released")
+		}
+		if !ran || cfg.Release == nil {
+			free()
+			return
+		}
+		releasing.Lock()
+		cfg.Release(func() {
+			defer releasing.Unlock()
+			free()
+		})
+	}()
 
 	part, err := whp.CreatePartition()
 	if err != nil {
 		return result, err
 	}
-	defer part.Close()
+	held = append(held, part.Close)
 	m.part = part
 	if err := m.configure(); err != nil {
 		return result, err
@@ -205,11 +247,11 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		return result, err
 	}
 	freeMemory := true
-	defer func() {
+	held = append(held, func() {
 		if freeMemory {
 			whp.FreeMemory(host)
 		}
-	}()
+	})
 	// Nothing is committed or mapped yet: each chunk is, the first time
 	// the loader, a device or the guest touches it.
 	m.mem = newGuestMemory(mem, low, high, &hostBacking{part: part, base: host})
@@ -224,7 +266,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	defer whp.FreeMemory(configAt)
+	held = append(held, func() { whp.FreeMemory(configAt) })
 	if err := whp.CommitMemory(configAt, size); err != nil {
 		return result, err
 	}
@@ -241,7 +283,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		if err := part.CreateVP(uint32(i)); err != nil {
 			return result, err
 		}
-		defer part.DeleteVP(uint32(i))
+		held = append(held, func() { part.DeleteVP(uint32(i)) })
 		m.cpus = append(m.cpus, &vcpu{m: m, index: uint32(i),
 			exits: map[uint32]int{}, exitTicks: map[uint32]int64{}, ioPorts: map[uint16]int{}, mmioOps: map[uint16]int{},
 			unknownPages: map[uint64]bool{}})
@@ -249,7 +291,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if cfg.Probe != nil {
 		// Detached before the VPs and the partition go.
 		cfg.Probe.attach(m)
-		defer cfg.Probe.attach(nil)
+		defer cfg.Probe.attach(nil) // before the resources are freed, by Run or not
 	}
 	apicIDs, err := m.prepareCPUs()
 	if err != nil {
@@ -268,7 +310,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		if v.emu, err = whp.NewEmulator(part, v.index, v.mmio); err != nil {
 			return result, err
 		}
-		defer v.emu.Close()
+		held = append(held, v.emu.Close)
 	}
 	m.logf("%s  ready: %d MiB RAM, %d vCPUs, kernel %s, initramfs %d KiB, %d virtio devices, tsc %d MHz, apic %d MHz",
 		since(), cfg.Memory>>20, cfg.CPUs, cfg.Kernel.Version, len(cfg.Initrd)>>10, len(cfg.Devices), tscHz/1e6, apicHz/1e6)
@@ -294,6 +336,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	m.cpus[0].loop()
 	loops.Done()
 	<-stopped
+	ran = true
 	boottrace.Mark("vm stopped")
 
 	result.Reason, result.Reset, err = m.stop.outcome()
@@ -340,6 +383,16 @@ func (p *Probe) attach(m *machine) {
 	p.mu.Lock()
 	p.m = m
 	p.mu.Unlock()
+}
+
+// Stop stops the guest, as if it had reset itself: init says when it has
+// nothing left to do, which spares the guest the kernel's own way there.
+func (p *Probe) Stop(reason string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m != nil {
+		p.m.stop.stop(reason, true, nil)
+	}
 }
 
 // Usage reports what the guest uses, or false if it is not running.
