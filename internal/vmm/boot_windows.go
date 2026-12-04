@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/disk"
 	"github.com/quasidock/runwhp/internal/fuse"
@@ -165,18 +166,26 @@ type guestOpts struct {
 func bootContainer(ctx context.Context, root string, cfg *container.Config, layer *PendingLayer, opts guestOpts, policy image.Policy, proxy *SignalProxy, bio BootIO, hooks bootHooks, logf func(string, ...any), start time.Time) (int, error) {
 	const fail = guestspec.ExitRuntime
 
+	done := boottrace.Span("open storage")
 	storage, err := openStorage(ctx, root, cfg, hooks.creating, logf)
+	done()
 	if err != nil {
 		return fail, err
 	}
-	defer storage.close()
+	defer func() {
+		defer boottrace.Span("close storage")()
+		storage.close()
+	}()
 
+	done = boottrace.Span("load kernel and init")
 	guestFiles, err := loadGuest(ctx, root, cfg.Kernel, cfg.Modules, cfg.Init, policy)
+	done()
 	if err != nil {
 		return fail, err
 	}
-
+	done = boottrace.Span("wait for writable layer")
 	lr := layer.get()
+	done()
 	if lr.err != nil {
 		return fail, lr.err
 	}
@@ -189,16 +198,21 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		logf("%4d ms  writable layer ready: %d GiB, kept %v, opened in %d ms", time.Since(start).Milliseconds(), layerSize>>30, keep, lr.took.Milliseconds())
 	}
 
+	done = boottrace.Span("open network")
 	network, err := openNetwork(root, cfg, !opts.noNIC, logf)
+	done()
 	if err != nil {
 		return fail, err
 	}
-	defer network.close(logf)
+	defer func() {
+		defer boottrace.Span("close network")()
+		network.close(logf)
+	}()
 
 	spec := guestspec.Spec{
 		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
 		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: len(storage.layers), Scratch: lr.file != nil, KeepLayer: keep,
-		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Stdin: cfg.Stdin, TTY: cfg.TTY,
+		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs,
 		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
 		WaitStart: hooks.waitStart, Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
@@ -236,7 +250,9 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 			spec.Rows, spec.Cols = DetachedRows, DetachedCols
 		}
 	}
+	done = boottrace.Span("make initramfs")
 	initrd, err := guestFiles.initramfs(&spec)
+	done()
 	if err != nil {
 		return fail, err
 	}
@@ -406,6 +422,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	term.Restore() // before anything else is printed
 	for _, s := range res.Stats {
 		logf("%s", s)
+		boottrace.Note(s)
 	}
 	failed := func() {
 		tail.print(bio.Diag)

@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/quasidock/runwhp/internal/boot"
+	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 )
@@ -65,10 +66,15 @@ func (g *guestBoot) initramfs(spec *guestspec.Spec) ([]byte, error) {
 	return boot.CPIO(append(files, g.modules...)), nil
 }
 
-// guestCmdline is the kernel's command line: quiet unless debug.
+// guestCmdline is the kernel's command line: quiet unless debug. With debug
+// or a boot trace, RUNWHP_KERNEL_ARGS adds to it, initcall_debug say.
 func guestCmdline(debug bool) string {
+	line := baseCmdline + " quiet loglevel=3"
 	if debug {
-		return baseCmdline + " loglevel=7"
+		line = baseCmdline + " loglevel=7"
 	}
-	return baseCmdline + " quiet loglevel=3"
+	if extra := os.Getenv("RUNWHP_KERNEL_ARGS"); extra != "" && (debug || boottrace.On) {
+		line += " " + extra
+	}
+	return line
 }

@@ -209,6 +209,9 @@ type Spec struct {
 	Reclaim Reclaim `json:"reclaim,omitzero"`
 	// Debug makes init describe what it does on the kernel console.
 	Debug bool `json:"debug,omitempty"`
+	// Trace has init note when it reaches each step of a boot, and send
+	// the notes with Exited, for RUNWHP_TRACE=boot.
+	Trace bool `json:"trace,omitempty"`
 	// SocketToken, made anew for each boot, opens each of init's
 	// connections to PipePort, so that the host takes them from init alone
 	// and not from the container's own processes, which cannot read the
@@ -416,6 +419,8 @@ type Event struct {
 	Exited bool   `json:"exited,omitempty"`
 	Exit   int    `json:"exit,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Trace, with Exited and Spec.Trace, is when init reached each step.
+	Trace []Stamp `json:"trace,omitempty"`
 	// Stats answers Control.Stats.
 	Stats *GuestStats `json:"stats,omitempty"`
 	// Top answers Control.Top.
@@ -425,6 +430,17 @@ type Event struct {
 	// Limits answers Control.Limits.
 	Limits *NewLimits `json:"limits,omitempty"`
 }
+
+// Stamp is when init reached a step of a boot, on the guest's monotonic
+// clock. The step named StampStarted is when it sent Started, which the host
+// notes as it reads it, and so places the others on its own clock.
+type Stamp struct {
+	Name string `json:"name"`
+	NS   int64  `json:"ns"`
+}
+
+// StampStarted names the Stamp init takes as it sends Started.
+const StampStarted = "started"
 
 // Processes is init's list of the container's processes: every process
 // in the guest but init itself and the kernel's own, as ps would show

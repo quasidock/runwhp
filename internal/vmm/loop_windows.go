@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
@@ -217,8 +218,13 @@ func (s *Supervisor) RunForeground(ctx context.Context, o Foreground) (int, erro
 	s.backoff = o.Backoff
 	b := s.beginBoot(o.Proxy)
 	code, err := bootContainer(ctx, s.root, s.rec.Config, o.Layer, guestOpts{}, o.Policy, o.Proxy, o.IO, s.hooks(b, false), o.Logf, o.Start)
+	done := boottrace.Span("close writable layer")
 	o.Layer.Close()
-	if restart, delay := s.endBoot(b, code, err); restart {
+	done()
+	done = boottrace.Span("end boot")
+	restart, delay := s.endBoot(b, code, err)
+	done()
+	if restart {
 		// As Docker's daemon would, a runwhp in the background starts it
 		// again, and this one exits with how it ended.
 		if o.BeforeHandOff != nil {
@@ -232,6 +238,8 @@ func (s *Supervisor) RunForeground(ctx context.Context, o Foreground) (int, erro
 		errorf("could not hand container %s over to start it again: %v", s.rec.Short(), herr)
 		s.stoppedRestarting()
 	}
+	done = boottrace.Span("finish")
 	s.finish()
+	done()
 	return code, err
 }

@@ -61,7 +61,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "runwhp-init must run as PID 1 inside a runwhp guest")
 		os.Exit(1)
 	}
-	begin := time.Now()
+	begin, beginNS := time.Now(), monotonic()
 	syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, "")
 	syscall.Mount("proc", "/proc", "proc", 0, "")
 	syscall.Mount("sysfs", "/sys", "sysfs", 0, "")
@@ -70,7 +70,7 @@ func main() {
 	raiseLimits()
 
 	ctl := newController(false)
-	status, err := start(begin, ctl)
+	status, err := start(begin, beginNS, ctl)
 	if err != nil {
 		var f *failure
 		if e, ok := err.(*failure); ok {
@@ -81,11 +81,16 @@ func main() {
 		logf("%v", f.err)
 		status = guestspec.Status{Exit: f.code, Error: f.err.Error()}
 	}
-	ctl.send(guestspec.Event{Exited: true, Exit: status.Exit, Error: status.Error})
+	ev := guestspec.Event{Exited: true, Exit: status.Exit, Error: status.Error}
+	if trace.on {
+		stamp("exiting")
+		ev.Trace = traced()
+	}
+	ctl.send(ev)
 	shutdown()
 }
 
-func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
+func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, error) {
 	var none guestspec.Status
 	data, err := os.ReadFile("/" + guestspec.SpecPath)
 	if err != nil {
@@ -96,6 +101,10 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 		return none, fmt.Errorf("reading %s: %w", guestspec.SpecPath, err)
 	}
 	debug = spec.Debug
+	if trace.on = spec.Trace; trace.on {
+		stampAt("main", beginNS)
+		stamp("spec read")
+	}
 	ctl.waitMode = spec.WaitStart
 	debugf("started %d ms after the kernel handed over", time.Since(begin).Milliseconds())
 	loadModules()
@@ -118,6 +127,7 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	if err != nil {
 		return none, err
 	}
+	stamp("ports open")
 	debugf("console ports open")
 
 	switch spec.Serve {
@@ -135,10 +145,12 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	if err := mountRoot(&spec); err != nil {
 		return none, err
 	}
+	stamp("root mounted")
 	debugf("root filesystem mounted from %d layers", spec.Layers)
 	if err := prepareRoot(&spec); err != nil {
 		return none, err
 	}
+	stamp("root prepared")
 	user, err := resolveUser(&spec)
 	if err != nil {
 		return none, err
@@ -146,6 +158,7 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	if err := mountAll(&spec, user); err != nil {
 		return none, err
 	}
+	stamp("mounts made")
 	// After the other mounts, so that a volume on /etc gets runwhp's
 	// files too, and a mount of the user's own /etc/hosts, say, wins.
 	if err := bindEtc(&spec); err != nil {
@@ -155,6 +168,7 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	// the cgroup hierarchy for itself.
 	mem := openMemFiles()
 	ctl.mem.Store(mem)
+	stamp("cgroups made")
 	bindCgroup(&spec)
 	if err := confinePaths(&spec); err != nil {
 		return none, err
@@ -162,6 +176,7 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	if err := enterRoot(); err != nil {
 		return none, err
 	}
+	stamp("root entered")
 	// Before the process starts, so that a created container can be copied
 	// into.
 	startRootServer(&spec, user)
@@ -171,6 +186,7 @@ func start(begin time.Time, ctl *controller) (guestspec.Status, error) {
 	// And the breakers, so that the shared volumes' servers let the
 	// container cache what they give it.
 	startBreakers(&spec)
+	stamp("servers started")
 	return runProcess(&spec, user, ports, ctl, mem)
 }
 

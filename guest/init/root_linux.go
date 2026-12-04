@@ -90,6 +90,7 @@ func mountRoot(spec *guestspec.Spec) error {
 	if err != nil {
 		return err
 	}
+	stamp("disks found")
 
 	lower := make([]string, 0, spec.Layers)
 	for i := spec.Layers - 1; i >= 0; i-- {
@@ -141,6 +142,7 @@ func mountRoot(spec *guestspec.Spec) error {
 	if err := syscall.Mount("overlay", root, "overlay", 0, opts); err != nil {
 		return fmt.Errorf("mounting overlay: %w", err)
 	}
+	stamp("overlay mounted")
 	// The mount points init makes for itself go in a layer of their own,
 	// as Docker's go in its init layer, so they are not the container's
 	// changes.
@@ -148,6 +150,7 @@ func mountRoot(spec *guestspec.Spec) error {
 	if err != nil {
 		return err
 	}
+	stamp("init layer planned")
 	if len(plan) > 0 {
 		if err := syscall.Unmount(root, 0); err != nil {
 			return fmt.Errorf("unmounting overlay: %w", err)
@@ -253,6 +256,7 @@ func prepareRoot(spec *guestspec.Spec) error {
 	if spec.Hostname != "" || len(spec.Hosts) > 0 {
 		writeEtc("hosts", hostsFile(spec))
 	}
+	stamp("kernel file systems mounted")
 	if err := loopbackUp(); err != nil {
 		logf("bringing up lo: %v", err)
 	}
@@ -272,6 +276,7 @@ func prepareRoot(spec *guestspec.Spec) error {
 		if err := configureNetworks(spec.Networks); err != nil {
 			return err
 		}
+		stamp("networks configured")
 	}
 	if spec.Serve == "" {
 		networkSysctls()
@@ -279,6 +284,7 @@ func prepareRoot(spec *guestspec.Spec) error {
 			return err
 		}
 	}
+	stamp("sysctls set")
 	if r := spec.Resolv; r != nil {
 		writeEtc("resolv.conf", resolvFile(r, <-embedded))
 	}

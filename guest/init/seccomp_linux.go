@@ -35,6 +35,7 @@ func startConfinement(spec *guestspec.Spec) {
 	confineJobs.wg.Go(func() {
 		t := time.Now()
 		confineJobs.seccomp = loadSeccomp(spec)
+		stamp("seccomp filter made")
 		debugf("seccomp filter made in %v", time.Since(t))
 	})
 	if spec.Devices != nil {
@@ -42,6 +43,7 @@ func startConfinement(spec *guestspec.Spec) {
 		confineJobs.wg.Go(func() {
 			t := time.Now()
 			confineJobs.devicesFD, confineJobs.devices = loadDeviceProgram(spec.Devices)
+			stamp("device program loaded")
 			debugf("device program loaded in %v", time.Since(t))
 		})
 	}
@@ -65,6 +67,7 @@ func waitConfinement() error {
 		t := time.Now()
 		err = cgroup.attachDevices(confineJobs.devicesFD)
 		unix.Close(confineJobs.devicesFD)
+		stamp("device program attached")
 		debugf("device program attached in %v", time.Since(t))
 	}
 	if err != nil {

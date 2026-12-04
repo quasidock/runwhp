@@ -30,6 +30,7 @@ import (
 	"unsafe"
 
 	"github.com/quasidock/runwhp/internal/boot"
+	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/virtio"
 	"github.com/quasidock/runwhp/internal/whp"
 )
@@ -180,6 +181,8 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	// The boot processor must run on one OS thread for its whole life.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	boottrace.Mark("vm run")
+	defer boottrace.Mark("vm torn down") // after every other deferred call
 
 	part, err := whp.CreatePartition()
 	if err != nil {
@@ -190,6 +193,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if err := m.configure(); err != nil {
 		return result, err
 	}
+	boottrace.Mark("vm partition set up")
 
 	low, high := splitMemory(cfg.Memory)
 	span := low
@@ -251,10 +255,12 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if err != nil {
 		return result, err
 	}
+	boottrace.Mark("vm vcpus created")
 	layout, err := boot.Load(m.mem, low, high, cfg.Kernel, cfg.Initrd, cfg.Cmdline, devices, apicIDs)
 	if err != nil {
 		return result, err
 	}
+	boottrace.Mark("vm kernel loaded")
 	if err := m.setBootRegisters(layout); err != nil {
 		return result, err
 	}
@@ -284,9 +290,11 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		close(stopped)
 	}()
 	go m.cancelOnStop(ctx, stopped)
+	boottrace.Mark("vm vcpus run")
 	m.cpus[0].loop()
 	loops.Done()
 	<-stopped
+	boottrace.Mark("vm stopped")
 
 	result.Reason, result.Reset, err = m.stop.outcome()
 	m.portMu.Lock()
@@ -305,6 +313,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	} else {
 		m.logf("%s  devices drained", since())
 	}
+	boottrace.Mark("vm drained")
 	result.Stats = m.stats()
 	if err == nil && ctx.Err() == nil && len(m.virtio) > 0 && !slices.ContainsFunc(m.virtio, (*virtio.Transport).Driven) {
 		err = fmt.Errorf("the guest stopped (%s) with no driver for its devices: its kernel needs CONFIG_VIRTIO_PCI, CONFIG_PCI_MSI and CONFIG_PCI_MMCONFIG built in", result.Reason)
@@ -557,6 +566,9 @@ func (v *vcpu) fault(exit *whp.ExitContext) error {
 	} else {
 		v.lastFault, v.faultRepeats = [2]uint64{gpa, rip}, 0
 	}
+	if boottrace.On {
+		defer boottrace.Span(fmt.Sprintf("vm fault %#x on CPU %d, rip %#x", gpa&^(2<<20-1), v.index, rip))()
+	}
 	_, err := v.m.mem.Fault(gpa)
 	return err
 }
@@ -611,6 +623,7 @@ func (m *machine) portOut(port uint16, val uint32) {
 		m.rtcIndex = byte(val) & 0x7f
 	case port == boot.ResetPort && byte(val) == boot.ResetValue:
 		// The FADT reset register, which is also the i8042 reset pulse.
+		boottrace.Mark("vm reset written")
 		m.stop.stop("guest requested reset", true, nil)
 	case port == boot.SleepControlPort:
 		// The FADT sleep control register: soft-off is the only state the

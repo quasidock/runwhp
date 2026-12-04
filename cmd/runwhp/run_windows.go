@@ -23,6 +23,7 @@ import (
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 
+	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -318,6 +319,7 @@ func runForeground(spec *runSpec, name string, policy image.Policy) int {
 	defer signal.Stop(sigs)
 	go proxy.Run(sigs)
 	code, err := run(ctx, spec, name, policy, proxy)
+	boottrace.Report(os.Stderr)
 	if err != nil {
 		if ctx.Err() != nil {
 			errorf("interrupted")
@@ -342,7 +344,10 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 		logf = func(format string, a ...any) { fmt.Fprintf(os.Stderr, "[vmm] "+format+"\n", a...) }
 	}
 	start := time.Now()
+	boottrace.Mark("run")
+	done := boottrace.Span("sweep store")
 	sweepStore(root, logf)
+	done()
 	// A --rm container's writable layer is a scratch disk, made while the
 	// image is resolved; a kept one is made in the container's directory
 	// once there is one.
@@ -356,13 +361,17 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	if err != nil {
 		return fail, err
 	}
+	done = boottrace.Span("resolve spec")
 	cfg, err := resolveSpec(ctx, root, spec, policy, os.Stderr, logf)
+	done()
 	if err != nil {
 		release()
 		return fail, err
 	}
 	store := container.Open(root)
+	done = boottrace.Span("record container")
 	rec, err := store.CreateWith(cfg, name, container.State{Pid: os.Getpid(), Output: container.OutputTerminal})
+	done()
 	if err != nil {
 		dropNewVolumes(store, cfg, spec)
 	}
@@ -374,7 +383,9 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 		layer = vmm.StartLayer(rec.RW(), cfg.StorageSize, false)
 		defer layer.Close()
 	}
+	done = boottrace.Span("supervise")
 	sup, err := vmm.Supervise(root, store, rec, container.OutputTerminal)
+	done()
 	if err != nil {
 		layer.Close()
 		store.Remove(rec)

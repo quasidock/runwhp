@@ -64,6 +64,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		}
 	}
 
+	stamp("clock set")
 	env := processEnv(spec.Env, spec.Hostname, user, spec.TTY)
 
 	cwd := spec.Cwd
@@ -87,9 +88,11 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 			return guestspec.Status{}, fail(guestspec.ExitRuntime, "limiting the container: %v", err)
 		}
 	}
+	stamp("limits set")
 	if err := waitConfinement(); err != nil {
 		return guestspec.Status{}, fail(guestspec.ExitRuntime, "%v", err)
 	}
+	stamp("confined")
 	if spec.ReadOnly {
 		// Now that the working directory is there.
 		if err := makeRootReadOnly(spec); err != nil {
@@ -101,6 +104,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	if err != nil {
 		return guestspec.Status{}, err
 	}
+	stamp("stdio made")
 	ctl.setTerminal(streams.master)
 	attr := &syscall.ProcAttr{
 		Dir:   cwd,
@@ -125,6 +129,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	}
 	mainPid.Store(int32(pid))
 	ctl.start(pid)
+	stamp(guestspec.StampStarted)
 	ctl.send(guestspec.Event{Started: true, Pid: pid})
 	execs := startExecServer(spec)
 	stopReclaim := make(chan struct{})
@@ -135,11 +140,13 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	}()
 
 	status := guestspec.Status{Exit: exitCode(<-done)}
+	stamp("process ended")
 	close(stopReclaim)
 	<-reclaimed
 	debugf("process exited with %d", status.Exit)
 	ctl.exited()
 	cleanUp()
+	stamp("cleaned up")
 	// From here on the output waits for no attached runwhp, only for the
 	// log, or for the file, pipe or console of a run in the foreground.
 	ctl.send(guestspec.Event{Ended: true})
@@ -147,6 +154,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	if !streams.wait(2 * time.Second) {
 		logf("some process still has the container's output open; reporting without it")
 	}
+	stamp("output flushed")
 	return status, nil
 }
 

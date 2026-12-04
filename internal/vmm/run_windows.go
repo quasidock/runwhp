@@ -13,8 +13,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/boot"
+	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
@@ -164,6 +166,8 @@ type eventWriter struct {
 	onTop     func(*guestspec.Processes)
 	onFreeze  func(*guestspec.Freeze)
 	onLimits  func(*guestspec.NewLimits)
+	// startedAt is when Started came, for RUNWHP_TRACE=boot.
+	startedAt time.Duration
 }
 
 func (w *eventWriter) Write(p []byte) (int, error) {
@@ -177,6 +181,9 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 		}
 		var ev guestspec.Event
 		if err := json.Unmarshal(w.buf[:i], &ev); err == nil {
+			if boottrace.On {
+				w.trace(&ev)
+			}
 			switch {
 			case ev.Exited:
 				w.status, w.ok = guestspec.Status{Exit: ev.Exit, Error: ev.Error}, true
@@ -199,6 +206,25 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 		w.buf = w.buf[i+1:]
 	}
 	return len(p), nil
+}
+
+// trace notes init's events for RUNWHP_TRACE=boot, and places its stamps
+// by when Started came.
+func (w *eventWriter) trace(ev *guestspec.Event) {
+	switch {
+	case ev.Ready:
+		boottrace.Mark("event ready")
+	case ev.Started:
+		w.startedAt = boottrace.Now()
+		boottrace.Mark("event started")
+	case ev.Ended:
+		boottrace.Mark("event ended")
+	case ev.Exited:
+		boottrace.Mark("event exited")
+		if w.startedAt != 0 {
+			boottrace.Guest(ev.Trace, w.startedAt)
+		}
+	}
 }
 
 // get returns how the container ended, once init has said.
