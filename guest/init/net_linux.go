@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -55,9 +56,58 @@ func configureNetworks(ns []guestspec.Network) error {
 			}
 		}
 	}
+	if err := nameInterfaces(ifaces); err != nil {
+		return err
+	}
 	for i, n := range ns {
 		if err := configureInterface(ifaces[i], n); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// nameInterfaces names the interfaces eth0, eth1 and so on in the spec's
+// order, as Docker names a container's networks. The kernel numbers them as
+// their drivers probe them, which with driver_async_probe is in any order.
+// They are still down, as the kernel allows a rename only then.
+func nameInterfaces(ifaces []net.Interface) error {
+	want := func(i int) string { return fmt.Sprintf("eth%d", i) }
+	fd := -1
+	rename := func(i int, name string) error {
+		var req struct {
+			name, newname [unix.IFNAMSIZ]byte
+			_             [8]byte // the rest of struct ifreq
+		}
+		copy(req.name[:], ifaces[i].Name)
+		copy(req.newname[:], name)
+		if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.SIOCSIFNAME, uintptr(unsafe.Pointer(&req))); e != 0 {
+			return fmt.Errorf("renaming network interface %s to %s: %w", ifaces[i].Name, name, e)
+		}
+		ifaces[i].Name = name
+		return nil
+	}
+	for i := range ifaces {
+		if ifaces[i].Name == want(i) {
+			continue
+		}
+		if fd < 0 {
+			var err error
+			if fd, err = unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0); err != nil {
+				return err
+			}
+			defer unix.Close(fd)
+		}
+		// Out of the way first, so that each name it wants is free.
+		if err := rename(i, fmt.Sprintf("rename%d", ifaces[i].Index)); err != nil {
+			return err
+		}
+	}
+	for i := range ifaces {
+		if ifaces[i].Name != want(i) {
+			if err := rename(i, want(i)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
