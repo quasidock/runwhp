@@ -306,7 +306,10 @@ func TestUntarAsGoArchive(t *testing.T) {
 	if err := untar(bytes.NewReader(data), openRoot(t, got), untarOptions{noOverwriteDirNonDir: true}); err != nil {
 		t.Fatal(err)
 	}
-	if w, g := treeOf(t, want), treeOf(t, got); !reflect.DeepEqual(w, g) {
+	// The roots are not the archive's: each has the time its last file
+	// was made in it, which the two extractions need not share. Compare
+	// what is below them.
+	if w, g := treeOf(t, want)[1:], treeOf(t, got)[1:]; !reflect.DeepEqual(w, g) {
 		t.Errorf("trees differ:\n got %q\nwant %q", g, w)
 	}
 
