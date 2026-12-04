@@ -401,6 +401,30 @@ func TestRemoveWhileRefreshed(t *testing.T) {
 	}
 }
 
+// TestEndedWhileLocked settles a container whose runwhp died while another
+// process holds its lock for a moment, as a refresh or a look at it does:
+// Resolve takes that for its runwhp, Ended waits it out.
+func TestEndedWhileLocked(t *testing.T) {
+	s := Open(testRoot(t))
+	c := mustCreate(t, s, "", "")
+	l, _ := s.Lock(c)
+	l.WriteState(State{Status: Running, Pid: 1})
+	if r, err := s.Resolve(c.ID); err != nil || r.State.Status != Running {
+		t.Fatalf("resolve while locked: %+v, %v", r, err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		l.Close()
+	}()
+	e, err := s.Ended(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.State.Status != Stopped || e.State.ExitCode != 255 {
+		t.Errorf("state %+v", e.State)
+	}
+}
+
 func TestListSweeps(t *testing.T) {
 	s := Open(testRoot(t))
 	keep := mustCreate(t, s, "", "keep")

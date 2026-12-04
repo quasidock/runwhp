@@ -375,6 +375,21 @@ func (s *Store) ids() ([]string, error) {
 	return ids, nil
 }
 
+// Ended is Resolve for the ID of a container whose runwhp the caller knows
+// to have gone, as wait does once it lets the lock go: another process
+// holding the lock a moment, as one does to look at it or to record how it
+// ended, is waited out rather than taken for its runwhp.
+func (s *Store) Ended(id string) (*Container, error) {
+	c, err := s.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if c.State.Active() && !c.inUse() {
+		s.settle(c, true)
+	}
+	return c, nil
+}
+
 // refresh brings c's state up to date with whether a runwhp still holds
 // its lock. A container whose runwhp died without recording how it ended
 // is recorded as stopped.
@@ -382,10 +397,17 @@ func (s *Store) refresh(c *Container) {
 	if !c.State.Active() || c.Locked() {
 		return
 	}
+	s.settle(c, false)
+}
+
+// settle records how c ended, its runwhp gone, unless another process has;
+// with retry, it tries for the lock a few times, as another may hold it a
+// moment.
+func (s *Store) settle(c *Container, retry bool) {
 	if c.State.Status == Creating && time.Since(c.Config.Created) < creatingGrace {
 		return
 	}
-	l, err := s.lock(c, false)
+	l, err := s.lock(c, retry)
 	if err != nil {
 		return
 	}

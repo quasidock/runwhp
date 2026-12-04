@@ -437,7 +437,7 @@ func waitContainer(ctx context.Context, store *container.Store, ref string) (int
 	if err := waitUnlocked(c, 10*time.Second); err != nil {
 		return 0, err
 	}
-	if c, err = store.Resolve(c.ID); err != nil {
+	if c, err = store.Ended(c.ID); err != nil {
 		return 0, err
 	}
 	if c.State.Active() {
