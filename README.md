@@ -1930,7 +1930,11 @@ configuration, [`kernel/runwhp.config`](kernel/runwhp.config), applies over
 | Later work | Host file sharing: virtio-fs, which bind mounts now use, and 9p, which nothing uses yet; vsock, which `runwhp exec` uses; the virtio balloon with free page reporting, which gives back the memory a guest frees |
 
 CPU vulnerability mitigations stay at upstream's defaults. The kernel is
-LZ4-compressed, which decompresses fastest.
+LZ4-compressed, which decompresses fastest. To boot sooner it has no virtual
+terminal or VGA console, as COM1 is the console, and it initialises most of
+memory's page structures after boot. Turning the terminal off takes
+`CONFIG_EXPERT`, which lets `allnoconfig` turn off options upstream keeps
+on, so `runwhp.config` names those too.
 
 **Where it comes from.** CI publishes each build to
 `ghcr.io/quasidock/runwhp-kernel` as an OCI artifact, tagged with the
