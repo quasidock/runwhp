@@ -29,6 +29,7 @@
 package netswitch
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"net/netip"
@@ -78,9 +79,10 @@ type Directory interface {
 
 // Links carry frames to peers.
 type Links interface {
-	// Send queues frame for p, taking ownership of it, which may be shared
-	// with other peers' sends: none may change it. It must not block: a
-	// frame that cannot be queued is dropped, as a switch drops one.
+	// Send queues frame for p, taking ownership of it: it gives the frame
+	// to virtio.PutFrame once written or dropped, so no other send may
+	// share it. It must not block: a frame that cannot be queued is
+	// dropped, as a switch drops one.
 	Send(p Peer, frame []byte, off virtio.Offload)
 }
 
@@ -172,8 +174,12 @@ func (r *Router) FromGuest(frame []byte, off virtio.Offload) {
 		r.dropped.Add(1)
 	case dst == broadcast || dst[0] == 0x01 && dst[1] == 0x00 && dst[2] == 0x5e:
 		peers := r.Dir.Peers()
-		for _, p := range peers {
-			r.Links.Send(p, frame, off)
+		for i, p := range peers {
+			f := frame
+			if i < len(peers)-1 {
+				f = bytes.Clone(frame)
+			}
+			r.Links.Send(p, f, off)
 		}
 		r.flooded.Add(1)
 	default:
@@ -217,7 +223,7 @@ func (r *Router) FromGuestParts(parts [][]byte, off virtio.Offload) {
 	for _, p := range parts {
 		size += len(p)
 	}
-	frame := make([]byte, 0, size)
+	frame := virtio.GetFrame(size)[:0]
 	for _, p := range parts {
 		frame = append(frame, p...)
 	}

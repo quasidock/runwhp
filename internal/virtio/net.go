@@ -3,6 +3,7 @@ package virtio
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -131,6 +132,37 @@ type Net struct {
 	stopped      bool
 }
 
+const (
+	// maxPooledFrame is the size of the pool's buffers: the largest frame,
+	// an IPv4 packet of 64 KiB.
+	maxPooledFrame = 14 + 65535
+	// minPooledFrame is the smallest frame GetFrame takes from the pool, so
+	// that a frame's buffer is never more than twice its size: what waits
+	// for the guest, or for a link, is bounded in bytes of frames.
+	minPooledFrame = 32 << 10
+)
+
+var framePool = sync.Pool{New: func() any { return new([maxPooledFrame]byte) }}
+
+// GetFrame returns n bytes, not zeroed, for a frame. A large frame comes
+// from a pool of buffers, to which PutFrame returns it: a guest receiving
+// at 1 GB/s otherwise has the collector free 15,000 frames a second.
+func GetFrame(n int) []byte {
+	if n < minPooledFrame || n > maxPooledFrame {
+		return make([]byte, n)
+	}
+	return framePool.Get().(*[maxPooledFrame]byte)[:n]
+}
+
+// PutFrame returns a frame to the pool, if it came from there, once
+// nothing refers to it any longer. Deliver and DeliverWith call it on
+// every frame they are given, once they have copied or dropped it.
+func PutFrame(frame []byte) {
+	if cap(frame) == maxPooledFrame {
+		framePool.Put((*[maxPooledFrame]byte)(frame[:maxPooledFrame]))
+	}
+}
+
 // netFrame is a frame waiting for the guest.
 type netFrame struct {
 	data []byte
@@ -185,9 +217,10 @@ func (n *Net) Notify(t *Transport, q int) {
 	}
 }
 
-// Deliver sends one Ethernet frame to the guest, taking ownership of it. It
-// never blocks: a frame the guest has no room for waits in the backlog, or is
-// dropped when the backlog is full.
+// Deliver sends one Ethernet frame to the guest, taking ownership of it: it
+// gives the frame to PutFrame once done with it. It never blocks: a frame
+// the guest has no room for waits in the backlog, or is dropped when the
+// backlog is full.
 func (n *Net) Deliver(frame []byte) { n.DeliverWith(frame, Offload{}) }
 
 // DeliverWith is Deliver for a frame whose checksum may be partial, as
@@ -198,6 +231,7 @@ func (n *Net) DeliverWith(frame []byte, off Offload) {
 	t := n.t.Load()
 	if t == nil || !off.Fits(len(frame)) || !t.DoQueue(netRxQueue, func() { n.deliver(t, netFrame{frame, off}) }) {
 		n.RxDropped.Add(1)
+		PutFrame(frame)
 	}
 }
 
@@ -220,6 +254,7 @@ func (n *Net) deliver(t *Transport, f netFrame) {
 	}
 	if n.stopped || n.pendingBytes+len(f.data) > limit {
 		n.RxDropped.Add(1)
+		PutFrame(f.data)
 		return
 	}
 	n.pending = append(n.pending, f)
@@ -232,6 +267,9 @@ func (n *Net) deliver(t *Transport, f netFrame) {
 
 func (n *Net) dropPending() {
 	n.RxDropped.Add(uint64(len(n.pending)))
+	for _, f := range n.pending {
+		PutFrame(f.data)
+	}
 	clear(n.pending)
 	n.pending = n.pending[:0]
 	n.pendingBytes = 0
@@ -373,6 +411,7 @@ func (n *Net) flush(t *Transport) {
 			break
 		}
 		n.pendingBytes -= len(n.pending[0].data)
+		PutFrame(n.pending[0].data)
 		n.pending[0] = netFrame{}
 		n.pending = n.pending[1:]
 	}

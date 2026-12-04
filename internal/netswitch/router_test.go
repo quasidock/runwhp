@@ -312,3 +312,19 @@ func TestRouterFromGuestParts(t *testing.T) {
 		t.Errorf("%d frames to LocalParts, want 2", len(local))
 	}
 }
+
+// A flooded frame goes to each peer as a frame of its own, since each link
+// gives its frame back to the pool once written.
+func TestRouterFloodCopies(t *testing.T) {
+	tr := newTestRouter(t, peerIP, peer2)
+	frame := ether(broadcast, tr.Self.MAC, etherIPv4, ipv4Packet(60))
+	want := bytes.Clone(frame)
+	tr.fromGuest(frame, virtio.Offload{})
+	s := tr.links.take()
+	if len(s) != 2 || !bytes.Equal(s[0].frame, want) || !bytes.Equal(s[1].frame, want) {
+		t.Fatalf("flooded %+v", s)
+	}
+	if &s[0].frame[0] == &s[1].frame[0] {
+		t.Error("two links share a frame")
+	}
+}

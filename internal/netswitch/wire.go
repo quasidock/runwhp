@@ -78,7 +78,7 @@ func readRecord(r io.Reader) ([]byte, virtio.Offload, error) {
 		return nil, virtio.Offload{}, fmt.Errorf("bad record header % x", h)
 	}
 	off := virtio.Offload{NeedsCsum: h[4] == 1, Start: binary.LittleEndian.Uint16(h[6:]), Offset: binary.LittleEndian.Uint16(h[8:])}
-	frame := make([]byte, n)
+	frame := virtio.GetFrame(int(n))
 	if _, err := io.ReadFull(r, frame); err != nil {
 		return nil, virtio.Offload{}, err
 	}
@@ -232,6 +232,7 @@ func (s *Sender) Send(p Peer, frame []byte, off virtio.Offload) {
 	l := s.link(p)
 	if l == nil {
 		s.dropped.Add(1)
+		virtio.PutFrame(frame)
 		return
 	}
 	budget := int64(s.Budget)
@@ -241,6 +242,7 @@ func (s *Sender) Send(p Peer, frame []byte, off virtio.Offload) {
 	if l.bytes.Add(int64(len(frame))) > budget {
 		l.bytes.Add(-int64(len(frame)))
 		s.dropped.Add(1)
+		virtio.PutFrame(frame)
 		return
 	}
 	select {
@@ -251,6 +253,7 @@ func (s *Sender) Send(p Peer, frame []byte, off virtio.Offload) {
 	default:
 		l.bytes.Add(-int64(len(frame)))
 		s.dropped.Add(1)
+		virtio.PutFrame(frame)
 	}
 }
 
@@ -328,7 +331,9 @@ func (l *link) run(key string) {
 	defer idle.Stop()
 	write := func(r record) error {
 		l.bytes.Add(-int64(len(r.frame)))
-		if err := writeRecord(w, r.frame, r.off); err != nil {
+		err := writeRecord(w, r.frame, r.off)
+		virtio.PutFrame(r.frame)
+		if err != nil {
 			return err
 		}
 		s.sent.Add(1)
@@ -356,6 +361,7 @@ func (l *link) run(key string) {
 			if time.Now().Before(retryAt) {
 				l.bytes.Add(-int64(len(r.frame)))
 				s.dropped.Add(1)
+				virtio.PutFrame(r.frame)
 				continue
 			}
 			var err error
@@ -366,6 +372,7 @@ func (l *link) run(key string) {
 				backoff = min(2*backoff, maxBackoff)
 				l.bytes.Add(-int64(len(r.frame)))
 				s.dropped.Add(1)
+				virtio.PutFrame(r.frame)
 				if s.Failed != nil {
 					s.Failed(l.peer)
 				}
@@ -451,6 +458,7 @@ func (l *link) drain() {
 		case r := <-l.q:
 			l.bytes.Add(-int64(len(r.frame)))
 			l.s.dropped.Add(1)
+			virtio.PutFrame(r.frame)
 		default:
 			return
 		}

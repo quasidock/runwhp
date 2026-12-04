@@ -536,3 +536,41 @@ func TestNetDeliverWhileTransmitting(t *testing.T) {
 		t.Error("frame differs")
 	}
 }
+
+// Large frames come from the pool and go back to it once the device has
+// copied them: what the guest gets is the frame as it was delivered.
+func TestNetFramePool(t *testing.T) {
+	if f := GetFrame(100); len(f) != 100 || cap(f) != 100 {
+		t.Errorf("small frame: len %d cap %d", len(f), cap(f))
+	}
+	if f := GetFrame(maxPooledFrame + 1); cap(f) != maxPooledFrame+1 {
+		t.Errorf("oversized frame: cap %d", cap(f))
+	}
+	PutFrame(make([]byte, 10)) // not the pool's: ignored
+
+	dev, d, _ := newNet(t)
+	rx := postRx(d, 8, 8192)
+	d.kick(netRxQueue)
+	frame := GetFrame(40000)
+	if len(frame) != 40000 || cap(frame) != maxPooledFrame {
+		t.Fatalf("pooled frame: len %d cap %d", len(frame), cap(frame))
+	}
+	want := pattern(40000, 8)
+	copy(frame, want)
+	dev.Deliver(frame)
+	for range 4 { // whatever the pool hands out next may be that buffer
+		clear(GetFrame(40000))
+	}
+	u := d.collect(netRxQueue)
+	var got []byte
+	for i, e := range u {
+		b := d.mem[rx[i] : rx[i]+uint64(e.len)]
+		if i == 0 {
+			b = b[NetHeaderLen:]
+		}
+		got = append(got, b...)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("the guest got %d bytes, not the frame", len(got))
+	}
+}
