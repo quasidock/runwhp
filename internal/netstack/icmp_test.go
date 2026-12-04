@@ -241,3 +241,26 @@ func TestSystemPing(t *testing.T) {
 		t.Fatalf("got %+v, %v", r, err)
 	}
 }
+
+// A frame handed over in parts reaches the stack whole, and one larger
+// than the stack takes is dropped.
+func TestInjectParts(t *testing.T) {
+	f := &fakePinger{}
+	tap := newICMPTap()
+	g := newGuestWith(t, Config{Ping: f.ping}, 0, tap.tap)
+	dst := netip.MustParseAddr("192.0.2.1")
+	data := []byte("in three parts")
+	frame := echoFrame(Default, Guest, dst, 64, 7, 1, data)
+	g.host.InjectParts([][]byte{frame[:5], frame[5:30], frame[30:]})
+
+	ip := tap.next(t, 5*time.Second)
+	if h := checkICMP(t, ip, dst, Guest, header.ICMPv4EchoReply); h.Ident() != 7 || !bytes.Equal(h.Payload(), data) {
+		t.Errorf("reply ident %d data %q", h.Ident(), h.Payload())
+	}
+
+	dropped := g.host.inDropped.Load()
+	g.host.InjectParts([][]byte{make([]byte, 40<<10), make([]byte, 40<<10)})
+	if g.host.inDropped.Load() != dropped+1 {
+		t.Error("an oversized frame was not dropped")
+	}
+}

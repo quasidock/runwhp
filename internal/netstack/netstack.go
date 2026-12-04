@@ -376,6 +376,39 @@ func (s *Stack) Inject(frame []byte) {
 	}
 }
 
+// InjectParts is Inject for a frame in parts, which it copies into a buffer
+// of the stack's own and hands to the stack at once, on the caller's
+// goroutine: the frame costs one copy, and no wait for the stack's own
+// goroutine. The caller may reuse the parts when it returns. It must not
+// be mixed with Inject for frames whose order matters.
+func (s *Stack) InjectParts(parts [][]byte) {
+	var start time.Time
+	if nettrace.On {
+		start = time.Now()
+	}
+	size := 0
+	for _, p := range parts {
+		size += len(p)
+	}
+	if size > buffer.MaxChunkSize || s.ctx.Err() != nil {
+		s.inDropped.Add(1)
+		return
+	}
+	v := buffer.NewViewSize(size)
+	b := v.AsSlice()
+	n := 0
+	for _, p := range parts {
+		n += copy(b[n:], p)
+	}
+	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithView(v)})
+	s.link.InjectInbound(0, pkt) // the Ethernet layer reads the type
+	pkt.DecRef()
+	if nettrace.On {
+		s.inFrames.Add(1)
+		s.inNanos.Add(int64(time.Since(start)))
+	}
+}
+
 // Close stops publishing, closes every connection, and stops the stack.
 func (s *Stack) Close() {
 	s.mu.Lock()

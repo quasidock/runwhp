@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 )
 
-// netFrames collects what a Net hands to Recv. Recv runs with the transport
-// locked, and the tests read it after their kick returns, so no lock is needed.
+// netFrames collects what a Net hands to Recv. Recv runs on the kicking
+// goroutine, and the tests read it after their kick returns, so no lock is
+// needed.
 type netFrames struct {
 	got  [][]byte
 	offs []Offload
@@ -443,5 +445,94 @@ func TestNetDeliverOffload(t *testing.T) {
 	dev.DeliverWith(make([]byte, 20), Offload{NeedsCsum: true, Start: 14, Offset: 6})
 	if dev.RxDropped.Load() != 1 {
 		t.Error("a frame its offload does not fit was not dropped")
+	}
+}
+
+// With RecvParts, a frame reaches the host as the parts of it in the
+// guest's buffers, its header read across descriptors.
+func TestNetTransmitParts(t *testing.T) {
+	dev, d, _ := newNet(t)
+	var got [][]byte
+	var offs []Offload
+	dev.RecvParts = func(parts [][]byte, off Offload) {
+		var f []byte
+		for _, p := range parts {
+			f = append(f, p...)
+		}
+		got = append(got, f)
+		offs = append(offs, off)
+	}
+	one, two := pattern(100, 5), pattern(3000, 6)
+
+	// The header split over two descriptors, the second holding the
+	// frame's first bytes too, and the frame's rest in a third; with a
+	// partial checksum.
+	a, b := d.alloc(5), d.alloc(7+40)
+	d.mem[a] = netHdrNeedsCsum
+	le.PutUint16(d.mem[b+1:], 34) // csum_start, at header offset 6
+	le.PutUint16(d.mem[b+3:], 16) // csum_offset, at 8
+	copy(d.mem[b+7:], one[:40])
+	c := d.alloc(60)
+	copy(d.mem[c:], one[40:])
+	d.add(netTxQueue, buf{a, 5, false}, buf{b, 7 + 40, false}, buf{c, 60, false})
+
+	// Header and frame in one descriptor.
+	e := d.alloc(NetHeaderLen + 3000)
+	copy(d.mem[e+NetHeaderLen:], two)
+	d.add(netTxQueue, buf{e, NetHeaderLen + 3000, false})
+
+	// A header alone carries no frame; one asking for segmentation is
+	// dropped.
+	d.add(netTxQueue, buf{d.alloc(NetHeaderLen), NetHeaderLen, false})
+	g := d.alloc(NetHeaderLen + 10)
+	d.mem[g+1] = 1 // VIRTIO_NET_HDR_GSO_TCPV4
+	d.add(netTxQueue, buf{g, NetHeaderLen + 10, false})
+
+	d.kick(netTxQueue)
+	if u := d.collect(netTxQueue); len(u) != 4 {
+		t.Fatalf("used = %+v", u)
+	}
+	if len(got) != 2 || !bytes.Equal(got[0], one) || !bytes.Equal(got[1], two) {
+		t.Fatalf("got %d frames", len(got))
+	}
+	if want := (Offload{NeedsCsum: true, Start: 34, Offset: 16}); offs[0] != want || offs[1] != (Offload{}) {
+		t.Errorf("offloads %+v", offs)
+	}
+	if dev.TxFrames.Load() != 2 || dev.TxBytes.Load() != 3100 || dev.TxDropped.Load() != 1 {
+		t.Errorf("tx %d frames, %d bytes, %d dropped", dev.TxFrames.Load(), dev.TxBytes.Load(), dev.TxDropped.Load())
+	}
+}
+
+// Frames reach the guest while its transmissions are being served: each
+// queue has a lock of its own.
+func TestNetDeliverWhileTransmitting(t *testing.T) {
+	dev, d, _ := newNet(t)
+	rx := postRx(d, 1, 2000)
+	d.kick(netRxQueue)
+
+	held, release := make(chan struct{}), make(chan struct{})
+	go d.tr.DoQueue(netTxQueue, func() {
+		close(held)
+		<-release
+	})
+	<-held
+	frame := pattern(500, 7)
+	delivered := make(chan struct{})
+	go func() {
+		dev.Deliver(frame)
+		close(delivered)
+	}()
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Error("Deliver waited for the transmit queue")
+	}
+	close(release)
+	<-delivered
+	if u := d.collect(netRxQueue); len(u) != 1 || u[0].len != NetHeaderLen+500 {
+		t.Fatalf("used = %+v", u)
+	}
+	if !bytes.Equal(d.mem[rx[0]+NetHeaderLen:rx[0]+NetHeaderLen+500], frame) {
+		t.Error("frame differs")
 	}
 }

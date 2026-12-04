@@ -1,6 +1,7 @@
 package netswitch
 
 import (
+	"bytes"
 	"encoding/binary"
 	"net/netip"
 	"sync"
@@ -270,5 +271,44 @@ func TestMAC(t *testing.T) {
 	}
 	if ip, ok := ipOfMAC(m[:]); !ok || ip.String() != "172.18.0.10" {
 		t.Errorf("back to %v %v", ip, ok)
+	}
+}
+
+// FromGuestParts hands IPv4 frames for the gateway, and types no peer
+// takes, to LocalParts, and joins the rest for FromGuest.
+func TestRouterFromGuestParts(t *testing.T) {
+	tr := newTestRouter(t, peerIP)
+	var local [][]byte
+	tr.LocalParts = func(parts [][]byte) {
+		var f []byte
+		for _, p := range parts {
+			f = append(f, p...)
+		}
+		local = append(local, f)
+	}
+	self := tr.Self.MAC
+	split := func(f []byte) [][]byte { return [][]byte{f[:3], f[3:13], f[13:]} }
+	off := virtio.Offload{NeedsCsum: true, Start: 34, Offset: 16}
+
+	toGW := ether(MAC(gwIP), self, etherIPv4, ipv4Packet(60))
+	ipv6 := ether(broadcast, self, 0x86dd, ipv4Packet(60))
+	tr.FromGuestParts(split(toGW), virtio.Offload{})
+	tr.FromGuestParts(split(ipv6), virtio.Offload{})
+	if len(local) != 2 || !bytes.Equal(local[0], toGW) || !bytes.Equal(local[1], ipv6) {
+		t.Fatalf("to LocalParts: %d frames", len(local))
+	}
+
+	toPeer := ether(MAC(peerIP), self, etherIPv4, ipv4Packet(60))
+	tr.FromGuestParts(split(toPeer), off)
+	if s := tr.links.take(); len(s) != 1 || !bytes.Equal(s[0].frame, toPeer) || s[0].off != off {
+		t.Fatalf("to a peer: %+v", s)
+	}
+	// Short frames and ARP go the way FromGuest sends them.
+	tr.FromGuestParts([][]byte{{1, 2}, {3}}, virtio.Offload{})
+	if l := tr.takeLocal(); len(l) != 1 || !bytes.Equal(l[0], []byte{1, 2, 3}) {
+		t.Errorf("short frame to Local: %q", l)
+	}
+	if len(local) != 2 {
+		t.Errorf("%d frames to LocalParts, want 2", len(local))
 	}
 }

@@ -93,7 +93,7 @@ func openNetwork(root string, cfg *container.Config, devices bool, logf func(str
 	}
 	// The stack checks no checksums, so a frame's offload means nothing
 	// to it.
-	dev.Recv = func(frame []byte, _ virtio.Offload) { stack.Inject(frame) }
+	dev.RecvParts = func(parts [][]byte, _ virtio.Offload) { stack.InjectParts(parts) }
 	n.nics = append(n.nics, &guestNIC{dev: dev, stack: stack})
 	n.specs = append(n.specs, guestspec.Network{
 		MAC:     net.HardwareAddr(netstack.GuestMAC[:]).String(),
@@ -275,10 +275,10 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 		}
 		nic.router = &netswitch.Router{
 			Self: l.Peer(), Gateway: l.Net.Gateway, GatewayMAC: netswitch.MAC(l.Net.Gateway),
-			Local: nic.stack.Inject, Deliver: nic.dev.DeliverWith, Dir: nic.dir, Links: nic.sender,
+			Local: nic.stack.Inject, LocalParts: nic.stack.InjectParts, Deliver: nic.dev.DeliverWith, Dir: nic.dir, Links: nic.sender,
 		}
 		nic.router.Start()
-		nic.dev.Recv = nic.router.FromGuest
+		nic.dev.RecvParts = nic.router.FromGuestParts
 		routers[l.Net.ID] = nic
 
 		spec := guestspec.Network{

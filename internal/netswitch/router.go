@@ -95,6 +95,9 @@ type Router struct {
 	GatewayMAC [6]byte
 	// Local hands a frame to the local stack; it must not block.
 	Local func(frame []byte)
+	// LocalParts, if set, is Local for FromGuestParts: it gets the frame's
+	// parts, to copy from before it returns.
+	LocalParts func(parts [][]byte)
 	// Deliver hands a frame to the guest; it must not block.
 	Deliver func(frame []byte, off virtio.Offload)
 	Dir     Directory
@@ -187,6 +190,38 @@ func (r *Router) FromGuest(frame []byte, off virtio.Offload) {
 		r.Links.Send(p, frame, off)
 		r.toPeers.Add(1)
 	}
+}
+
+// FromGuestParts is FromGuest for a frame still in the guest's buffers, as
+// parts valid only during the call. An IPv4 frame for the gateway, or one
+// of a type no peer takes, goes to LocalParts, which copies it once; the
+// rest are joined into a slice of their own and routed by FromGuest.
+func (r *Router) FromGuestParts(parts [][]byte, off virtio.Offload) {
+	var h [14]byte
+	n := 0
+	for _, p := range parts {
+		n += copy(h[n:], p)
+		if n == len(h) {
+			break
+		}
+	}
+	if r.LocalParts != nil && n == len(h) {
+		typ := binary.BigEndian.Uint16(h[12:14])
+		if typ != etherARP && (typ != etherIPv4 || [6]byte(h[0:6]) == r.GatewayMAC) {
+			r.toLocal.Add(1)
+			r.LocalParts(parts)
+			return
+		}
+	}
+	size := 0
+	for _, p := range parts {
+		size += len(p)
+	}
+	frame := make([]byte, 0, size)
+	for _, p := range parts {
+		frame = append(frame, p...)
+	}
+	r.FromGuest(frame, off)
 }
 
 func (r *Router) local(frame []byte) {

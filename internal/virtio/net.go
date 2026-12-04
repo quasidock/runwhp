@@ -85,17 +85,23 @@ func (o Offload) Complete(frame []byte) Offload {
 // so. It offers no segmentation offload; the link's MTU is large enough as
 // it is.
 //
-// Transmitted frames are copied out on the vCPU thread and handed to Recv.
+// Transmitted frames are handed to Recv, or RecvParts, on the vCPU thread.
 // Frames for the guest go through Deliver from any goroutine; while the
-// guest has no receive buffers posted they wait in a bounded backlog.
+// guest has no receive buffers posted they wait in a bounded backlog. Each
+// queue has a lock of its own, so that delivering frames holds up no
+// transmission, nor the other way round.
 type Net struct {
 	MAC [6]byte
 	MTU uint16
 	// Recv receives each frame the guest transmits, without its virtio
 	// header, and what the header said of its checksum. The slice is Recv's
-	// to keep. Recv is called with the transport locked, on the vCPU thread,
-	// so it must not block and must not call Deliver.
+	// to keep. Recv is called with the transmit queue locked, on the vCPU
+	// thread, so it must not block and must not call Deliver.
 	Recv func(frame []byte, off Offload)
+	// RecvParts, if set, takes Recv's place, saving a copy: it gets each
+	// frame as its parts in the guest's own buffers, which it must copy
+	// from before it returns. It is called as Recv is.
+	RecvParts func(parts [][]byte, off Offload)
 	// Backlog caps the bytes held for the guest while it has no room to
 	// receive them; frames beyond it are dropped. Zero means 4 MiB.
 	Backlog int
@@ -119,7 +125,7 @@ type Net struct {
 	// were not filled in, marked valid.
 	guestChecksums atomic.Bool
 
-	// Guarded by the transport's lock.
+	// Guarded by the receive queue's lock.
 	pending      []netFrame
 	pendingBytes int
 	stopped      bool
@@ -133,6 +139,11 @@ type netFrame struct {
 
 func (n *Net) DeviceID() uint32 { return 1 }
 func (n *Net) NumQueues() int   { return 2 }
+
+// ParallelQueues implements ParallelDevice: frames for the guest are
+// delivered under the receive queue's lock alone, while the guest's
+// transmissions are served under the transmit queue's.
+func (n *Net) ParallelQueues() {}
 
 func (n *Net) Features() uint64 {
 	return FeatVersion1 | netFeatCsum | netFeatGuestCsum | netFeatMAC | netFeatMTU | netFeatMrgRxbuf
@@ -185,7 +196,7 @@ func (n *Net) Deliver(frame []byte) { n.DeliverWith(frame, Offload{}) }
 // does not, the device finishes it. A frame off does not fit is dropped.
 func (n *Net) DeliverWith(frame []byte, off Offload) {
 	t := n.t.Load()
-	if t == nil || !off.Fits(len(frame)) || !t.Do(func() { n.deliver(t, netFrame{frame, off}) }) {
+	if t == nil || !off.Fits(len(frame)) || !t.DoQueue(netRxQueue, func() { n.deliver(t, netFrame{frame, off}) }) {
 		n.RxDropped.Add(1)
 	}
 }
@@ -239,7 +250,15 @@ func (n *Net) transmit(t *Transport) {
 		if !ok {
 			break
 		}
-		if err == nil {
+		if err == nil && n.RecvParts != nil {
+			if parts, size, off, ok := txParts(ch.Buffers); !ok {
+				n.TxDropped.Add(1)
+			} else if size > 0 {
+				n.TxFrames.Add(1)
+				n.TxBytes.Add(uint64(size))
+				n.RecvParts(parts, off)
+			}
+		} else if err == nil {
 			if frame, off, ok := txFrame(gather(ch.Buffers, 0)); !ok {
 				n.TxDropped.Add(1)
 			} else if frame != nil {
@@ -275,6 +294,39 @@ func txFrame(b []byte) (frame []byte, off Offload, ok bool) {
 		off = Offload{NeedsCsum: true, Start: le.Uint16(hdr[6:]), Offset: le.Uint16(hdr[8:])}
 	}
 	return frame, off, off.Fits(len(frame))
+}
+
+// txParts is txFrame for a chain whose frame stays in the guest's buffers:
+// it reads the header, which may span buffers, and returns the parts of
+// the frame after it and their size. A chain with no frame gives size 0.
+func txParts(bufs []Buffer) (parts [][]byte, size int, off Offload, ok bool) {
+	var hdr [NetHeaderLen]byte
+	h := 0
+	for _, b := range bufs {
+		if b.Writable {
+			continue
+		}
+		d := b.Data
+		if h < NetHeaderLen {
+			k := copy(hdr[h:], d)
+			h += k
+			d = d[k:]
+		}
+		if len(d) > 0 {
+			parts = append(parts, d)
+			size += len(d)
+		}
+	}
+	if size == 0 {
+		return nil, 0, Offload{}, true
+	}
+	if hdr[1] != 0 { // gso_type
+		return nil, 0, Offload{}, false
+	}
+	if hdr[0]&netHdrNeedsCsum != 0 {
+		off = Offload{NeedsCsum: true, Start: le.Uint16(hdr[6:]), Offset: le.Uint16(hdr[8:])}
+	}
+	return parts, size, off, off.Fits(size)
 }
 
 // gather copies the device-readable buffers of a chain, less the first skip
