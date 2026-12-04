@@ -733,3 +733,76 @@ func TestOtherAddresses(t *testing.T) {
 		t.Errorf("published port: got %q", got)
 	}
 }
+
+// TestReceiveWindow checks that a guest connection's receive window may
+// grow to 16 MiB, tuned to what the host side reads.
+func TestReceiveWindow(t *testing.T) {
+	s, err := New(Config{Output: func([]byte) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var rcv tcpip.TCPReceiveBufferSizeRangeOption
+	if err := s.stack.TransportProtocolOption(tcp.ProtocolNumber, &rcv); err != nil {
+		t.Fatal(err)
+	}
+	if rcv.Max < receiveBufferMax || rcv.Default > rcv.Max {
+		t.Errorf("receive buffer range = %+v, want up to %d", rcv, receiveBufferMax)
+	}
+	var moderate tcpip.TCPModerateReceiveBufferOption
+	if err := s.stack.TransportProtocolOption(tcp.ProtocolNumber, &moderate); err != nil {
+		t.Fatal(err)
+	}
+	if !moderate {
+		t.Error("receive buffers are not tuned")
+	}
+}
+
+// TestPipeCopiesInLargePieces checks that pipe copies in copyBuffer pieces
+// even between connections whose ReadFrom or WriteTo would copy in 32 KiB.
+func TestPipeCopiesInLargePieces(t *testing.T) {
+	src := &chunkReader{left: 4 * copyBuffer}
+	dst := &largestWrite{}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	pipe(&wg, dst, src)
+	if dst.largest != copyBuffer {
+		t.Errorf("largest write = %d, want %d", dst.largest, copyBuffer)
+	}
+}
+
+// chunkReader is a net.Conn that reads left zero bytes, as much as asked
+// each time.
+type chunkReader struct {
+	net.Conn
+	left int
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if r.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), r.left)
+	r.left -= n
+	return n, nil
+}
+
+func (r *chunkReader) Close() error { return nil }
+
+// largestWrite is a net.Conn noting its largest write, with a ReadFrom that
+// pipe must not use.
+type largestWrite struct {
+	net.Conn
+	largest int
+}
+
+func (w *largestWrite) Write(p []byte) (int, error) {
+	w.largest = max(w.largest, len(p))
+	return len(p), nil
+}
+
+func (w *largestWrite) ReadFrom(r io.Reader) (int64, error) {
+	panic("ReadFrom used")
+}
+
+func (w *largestWrite) Close() error { return nil }

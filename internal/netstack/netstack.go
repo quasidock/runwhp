@@ -75,6 +75,19 @@ const (
 	dialTimeout  = 30 * time.Second
 	udpIdle      = 60 * time.Second
 	tcpInFlight  = 256
+
+	// hostSocketBuffer is each host TCP socket's send and receive buffer.
+	// Windows's defaults held a transfer through the loopback to well under
+	// 1 GB/s, unevenly, as each write waited for the last to drain.
+	hostSocketBuffer = 4 << 20
+	// copyBuffer is what one read and one write move between a guest's
+	// connection and the host's.
+	copyBuffer = 256 << 10
+	// receiveBufferMax is the most a guest connection's receive window
+	// grows to, as the stack tunes it to what the host side reads; it
+	// starts at gVisor's default, 1 MiB, which held a guest sending at 1 GB/s
+	// to the window most of the time.
+	receiveBufferMax = 16 << 20
 )
 
 // Port is a guest port published on the host. A Host port of 0 asks for
@@ -290,6 +303,18 @@ func (s *Stack) setup() error {
 	st.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: nicID}})
 	sack := tcpip.TCPSACKEnabled(true)
 	st.SetTransportProtocolOption(tcp.ProtocolNumber, &sack)
+	var rcv tcpip.TCPReceiveBufferSizeRangeOption
+	if err := st.TransportProtocolOption(tcp.ProtocolNumber, &rcv); err != nil {
+		return fmt.Errorf("netstack: %s", err)
+	}
+	rcv.Max = max(rcv.Max, receiveBufferMax)
+	if err := st.SetTransportProtocolOption(tcp.ProtocolNumber, &rcv); err != nil {
+		return fmt.Errorf("netstack: %s", err)
+	}
+	moderate := tcpip.TCPModerateReceiveBufferOption(true)
+	if err := st.SetTransportProtocolOption(tcp.ProtocolNumber, &moderate); err != nil {
+		return fmt.Errorf("netstack: %s", err)
+	}
 
 	st.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(st, 0, tcpInFlight, s.forwardTCP).HandlePacket)
 	st.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(st, s.forwardUDP).HandlePacket)
@@ -659,6 +684,12 @@ func (s *Stack) splice(a, b net.Conn) {
 		b.Close()
 		return
 	}
+	for _, c := range []net.Conn{a, b} {
+		if tc, ok := c.(*net.TCPConn); ok {
+			tc.SetReadBuffer(hostSocketBuffer)
+			tc.SetWriteBuffer(hostSocketBuffer)
+		}
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go pipe(&wg, a, b)
@@ -671,7 +702,9 @@ func (s *Stack) splice(a, b net.Conn) {
 
 func pipe(wg *sync.WaitGroup, dst, src net.Conn) {
 	defer wg.Done()
-	if _, err := io.CopyBuffer(dst, src, make([]byte, 64<<10)); err != nil {
+	// Hidden from io.CopyBuffer, the host socket's ReadFrom and WriteTo,
+	// which ignore the buffer and copy in 32 KiB.
+	if _, err := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, make([]byte, copyBuffer)); err != nil {
 		abort(src)
 		abort(dst)
 		return
