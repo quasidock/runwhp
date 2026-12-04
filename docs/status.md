@@ -3505,12 +3505,14 @@ the first commit, showed where a transfer's time went (see findings).
   the stack to the guest, come from a pool of 64 KiB buffers and go back to
   it once written or copied, where each was a fresh slice for the
   collector.
-- **TIME-WAIT of a second.** Under 8 guests' load, 2 or 3 downloads in some
+- **TIME-WAIT of 200 ms.** Under 8 guests' load, 2 or 3 downloads in some
   1,100 from the host took 11-69 s: the guest reused the port of an earlier
   connection that the stack had closed first and kept in gVisor's 60 s
   TIME-WAIT, in which gVisor answers no SYN without a listener. The guest's
-  frames reach the stack in order, so a second is enough; with it, none
-  stalled, at 6 vCPUs a guest or 16.
+  frames reach the stack in order, so a moment is enough; with a second,
+  none stalled, at 6 vCPUs a guest or 16. A second proved too long in the
+  e2e matrix: the guest's SYN, sent again a second on, now and then came as
+  the TIME-WAIT ended, and gVisor reset it, so 200 ms it is.
 - **`io.runwhp.privileged`:** nerdctl sends the shim none of its Linux
   options, so `--annotation io.runwhp.privileged=true` does what `run
   --privileged` does.

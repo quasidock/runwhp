@@ -212,7 +212,7 @@
   containers takes 0.6-0.9 s rather than 0.15: the receiving guest keeps
   its window at 84 KiB, under two segments, for the whole transfer, with no
   loss.
-- The stack keeps a connection it closed first in TIME-WAIT for a second: a
+- The stack keeps a connection it closed first in TIME-WAIT for 200 ms: a
   guest that connects again from the same port to the same place sooner
   waits a second, for its SYN's second try.
 - A `--rm` container whose runwhp died is removed, with its anonymous

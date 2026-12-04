@@ -95,8 +95,11 @@ const (
 	// stack answers no SYN on them meanwhile, since none listens to take
 	// it, as the host's own stack would; and a guest picks a port again
 	// once its own side has closed, so that a connection to the same
-	// place waited, retrying, for the rest of the minute.
-	timeWait = time.Second
+	// place waited, retrying, for the rest of the minute. It is well
+	// short of the guest's first retry of a SYN, a second on: one that
+	// comes as the TIME-WAIT ends is answered with a reset, as gVisor
+	// hands what came meanwhile to a listener, and there is none.
+	timeWait = 200 * time.Millisecond
 )
 
 // Port is a guest port published on the host. A Host port of 0 asks for

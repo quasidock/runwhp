@@ -1294,6 +1294,10 @@
   place again, and its SYNs went unanswered until the minute was up.
   Under 8 guests' load, 2 or 3 downloads in some 1,100 waited 11 to 69 s;
   the guest's frames during them were its SYN, sent again and again.
+- **A segment that comes as gVisor's TIME-WAIT ends is answered with a
+  reset** when no listener takes it, a forwarder's SYN among them: a guest
+  retrying its SYN a second on, against a TIME-WAIT of a second, was now
+  and then refused under load, about once in 230 tries.
 - **Some transfers between two containers keep a small window
   throughout:** in about 3 of 100 transfers of 200 MB, the receiving guest
   advertised 84 KiB, under two of its 64 KiB segments, from start to end,
