@@ -33,7 +33,10 @@ const (
 	// reach it, and no runwhp device needs them.
 	// page_reporting_order=9: report free RAM to the balloon in blocks of
 	// 2 MiB, the unit runwhp gives back, rather than the default 4 MiB.
-	baseCmdline = "console=ttyS0 nokaslr no5lvl swiotlb=noforce page_reporting.page_reporting_order=9 panic=-1 reboot=acpi"
+	// driver_async_probe=*: probe the devices on the vCPUs at once, not
+	// one after another on the boot's; each takes a millisecond or two of
+	// its device's register accesses, and init waits for those it needs.
+	baseCmdline = "console=ttyS0 nokaslr no5lvl swiotlb=noforce page_reporting.page_reporting_order=9 panic=-1 reboot=acpi driver_async_probe=*"
 	consoleTail = 200 // kernel console lines kept for error reports
 )
 

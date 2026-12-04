@@ -4,12 +4,10 @@ package main
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
-	"time"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
@@ -171,19 +169,8 @@ func prepareVolumes(spec *guestspec.Spec) error {
 // mountSharedVolume mounts volume i, served by the volume's own guest, at
 // dir, and returns a descriptor of it, which stopStorage syncs.
 func mountSharedVolume(i int, dir string) (int, error) {
-	tag := guestspec.VolumeFSTag(i)
-	// The device is probed as the kernel boots; give it a moment all the
-	// same.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		err := syscall.Mount(tag, dir, "virtiofs", 0, "")
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.ENOENT) || time.Now().After(deadline) {
-			return -1, fmt.Errorf("mounting shared volume %d: %w", i, err)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if err := mountVirtiofs(guestspec.VolumeFSTag(i), dir); err != nil {
+		return -1, fmt.Errorf("mounting shared volume %d: %w", i, err)
 	}
 	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {

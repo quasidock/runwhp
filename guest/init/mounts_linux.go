@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/passwd"
@@ -140,7 +141,7 @@ func mountShares(tag, dir string, owner passwd.User) (int, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return -1, err
 	}
-	if err := syscall.Mount(tag, dir, "virtiofs", 0, ""); err != nil {
+	if err := mountVirtiofs(tag, dir); err != nil {
 		return -1, fmt.Errorf("mounting the host's files (%s): %w", tag, err)
 	}
 	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
@@ -152,6 +153,21 @@ func mountShares(tag, dir string, owner passwd.User) (int, error) {
 		return fd, fmt.Errorf("setting the owner of the host's files (%s): %w", tag, err)
 	}
 	return fd, nil
+}
+
+// mountVirtiofs mounts the virtio-fs device tagged tag at dir. A built-in
+// driver has probed every device before init runs, but one loaded as a
+// module, as WSL's kernel has it, probes them as the kernel gets to it:
+// a tag not there yet is given a moment.
+func mountVirtiofs(tag, dir string) error {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := syscall.Mount(tag, dir, "virtiofs", 0, "")
+		if err == nil || !errors.Is(err, syscall.ENOENT) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // shareSource is where a bind mount's share is, under the mount of its
