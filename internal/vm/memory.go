@@ -287,7 +287,7 @@ func (g *guestMemory) Committed() (now, peak uint64) {
 // stats summarizes the memory's life for the VMM's statistics.
 func (g *guestMemory) stats() string {
 	now, peak := g.Committed()
-	return fmt.Sprintf("memory: %d MiB, committed peak %d MiB, now %d MiB; %d faults, %d chunks mapped, %d given back (%d MiB), %d partial chunks discarded (%d KiB)",
-		(g.low+g.high)>>20, peak>>20, now>>20, g.faults.Load(), g.maps.Load(), g.unmaps.Load(), g.unmaps.Load()*ChunkSize>>20,
+	return fmt.Sprintf("memory: %d MiB, committed peak %d MiB, now %d MiB; %d faults, %d chunks prefaulted, %d chunks mapped, %d given back (%d MiB), %d partial chunks discarded (%d KiB)",
+		(g.low+g.high)>>20, peak>>20, now>>20, g.faults.Load(), g.prefaulted.Load(), g.maps.Load(), g.unmaps.Load(), g.unmaps.Load()*ChunkSize>>20,
 		g.discards.Load(), g.discarded.Load()>>10)
 }

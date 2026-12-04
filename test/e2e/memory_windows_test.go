@@ -120,8 +120,11 @@ func TestMemoryCommittedLazily(t *testing.T) {
 	if peak > limit {
 		t.Errorf("a %d MiB guest committed %d MiB to run true; want at most %d", total, peak, limit)
 	}
-	if !strings.Contains(r.stderr, "memfault=") {
-		t.Error("no memory faults counted")
+	// Chunks are mapped as the guest faults on them, or ahead of that as
+	// the boot profile says it will.
+	n := regexp.MustCompile(`(\d+) faults, (\d+) chunks prefaulted`).FindStringSubmatch(r.stderr)
+	if n == nil || n[1] == "0" && n[2] == "0" {
+		t.Errorf("no memory faulted or prefaulted, in:\n%s", r.stderr)
 	}
 }
 

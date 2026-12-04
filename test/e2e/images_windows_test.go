@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/quasidock/runwhp/internal/container"
 )
 
 // TestTag names an image anew, runs it by that name and by its ID, and
@@ -158,7 +161,9 @@ func TestLoadArchives(t *testing.T) {
 	if r := s.ok(runArgs(busybox, "echo", "ok")...); r.stdout != "ok\n" {
 		t.Errorf("run of the image loaded from stdin: %q", r.stdout)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(s.root, "tmp")); len(entries) != 0 {
+	// The --rm runs' containers wait in tmp for the next sweep.
+	entries, _ := os.ReadDir(filepath.Join(s.root, "tmp"))
+	if entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return strings.HasPrefix(e.Name(), container.TrashPrefix) }); len(entries) != 0 {
 		t.Errorf("load left %d files in tmp", len(entries))
 	}
 }
