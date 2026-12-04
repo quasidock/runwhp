@@ -1,5 +1,15 @@
 # Status
 
+- **Iteration 35** (2026-12-04): boot cost. `run --rm -m 512m alpine:3.20
+  true` takes 105 ms rather than 153, at the default memory 141 rather than
+  218, and with 50 layers 207 rather than 313; a kept container, `run -d`
+  and `start` take 10-47 ms less, and `exec` the same. runwhp makes the
+  guest ready while it resolves the container, boots its kernel without the
+  kernel's decompressor, maps ahead the memory boots touch, probes devices
+  at once and ends the VM as soon as init is done. It needs a kernel of its
+  own, `6.18.64-3`, without the virtual terminal. `RUNWHP_TRACE=boot` shows
+  where a run's time goes. See [How a run works](../README.md#how-a-run-works)
+  and [Iteration 35 results](#iteration-35-results).
 - **Iteration 33** (2026-12-03): Docker's privileges and limits. A container
   that is not privileged has Docker's 14 capabilities and masked paths, where
   it had every capability but SYS_BOOT: `mount`, `ip link`, `iptables`,
@@ -3339,3 +3349,111 @@ refused but by `--device-cgroup-rule` or `--privileged`; nerdctl's containers;
 and, in unit tests, each comparison, action and rule split, the fork child's
 every attribute, and the device program in WSL's Docker. They do not cover a
 container made by an older runwhp, checked by hand.
+
+## Iteration 35 results
+
+A run starts and ends sooner. Iteration 34's 3 ms over iteration 33 is won
+back many times over: the boot trace, the first commit, showed where the
+time went (see findings), and each step below took a share of it.
+
+- **The guest is made ready early.** From the start of `run`, and in a
+  detached runwhp as it boots a container, goroutines load the kernel,
+  create the partition, reserve RAM, create the vCPUs, place the kernel and
+  archive init and its modules, while the store resolves, records and locks
+  the container; the spec follows as a second archive. No vCPU runs before
+  the container is recorded and locked, as before.
+- **No decompressor.** runwhp unpacks its own kernel's LZ4 payload once, into
+  a `vmlinux` beside the bzImage in the store, and boots it at its 64-bit
+  entry: the guest's clock starts 12 ms after its first vCPU rather than 24.
+  Another kernel still boots as a bzImage.
+- **A boot profile** names the 2 MiB chunks boots touch before their process
+  starts, and a goroutine maps them ahead of the guest. A chunk joins once
+  two boots in a row touched it, and leaves once a boot left it all zeros.
+- **Devices probe at once,** with `driver_async_probe`: every driver of
+  runwhp's kernel, and virtio's of another. Init names the network
+  interfaces `eth0`, `eth1` and so on itself, in their order, which the
+  probes no longer keep.
+- **A run ends as soon as init is done.** Init freezes the storage before it
+  reports the exit, marked final, and the host stops the VM as it reads
+  that; the partition is deleted before the guest's RAM is freed, beside
+  it, and both beside the writable layer's close and the container's
+  removal. A removed `--rm` container's files go to the store's `tmp`,
+  which the next run empties as it boots.
+- **Kernel `6.18.64-3`:** no virtual terminal or VGA console, 7 ms of every
+  boot, and page structures set up after boot, 10 ms at the default memory.
+
+Side items: an exec through the shim now has its process's capabilities and
+no_new_privs, as runc gives them; TestBindWatchOwnWrites's flake was the
+watcher reporting a directory the guest had removed itself (fixed, with the
+test waiting for its watch); and TestUntarAsGoArchive compared a root's
+mtime it should not have.
+
+Commits on `dev`: the trace; async probe; ending at init's exit; trash; the
+early guest, profile and vmlinux; the release order, in two; the watcher;
+the shim's exec; the archive test; the two archives; the kernel's
+configuration; the e2e tests' memory and trash; interface names; the
+profile's candidates; another kernel's probes; `start` and `delete` racing a
+container's runwhp; TestRestartLeak, in two; and the pin.
+
+**Benchmarks**, medians of 100 runs in two sets against iteration 34's build,
+each with its own kernel:
+
+| | Iteration 34 | Iteration 35 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 153.1-153.6 ms | 105.1-105.4 ms |
+| the same, default memory | 217.4-217.7 ms | 140.7-141.1 ms |
+| the same, 50 layers, 512 MiB | 312.5-314.3 ms | 206.7-207.3 ms |
+| the same, 5 layers, 512 MiB | 165.3-166.5 ms | 111.7-112.3 ms |
+| a kept container, `run` | 172.4-174.4 ms | 126.7-127.9 ms |
+| `run -d`, until it returns | 172.7-173.2 ms | 143.9-144.7 ms |
+| `start` of a stopped container | 53.4-53.9 ms | 43.2-43.5 ms |
+| `exec true` | 24.0-24.1 ms | 24.0-24.1 ms |
+
+Against iteration 33's build, the first row was 151.8 ms, iteration 34's 155.4
+and this one's 107.2, in 100 runs of each. The targets agreed at the
+checkpoint, 115, 165 and 230 ms for the first three rows, are met by 10-24 ms.
+With the trace, at 512 MiB, runwhp's `main` comes 17 ms after the process's
+start, the first vCPU runs 20 ms later, the kernel takes 34 ms (62 at the
+default memory) and init 11, and the report comes 8.5 ms after the process
+exits.
+
+By hand:
+
+- A container made by iteration 34's build, started by this one, kept its
+  files.
+- A `--rm` run leaves its container's directory in `tmp`, and the next run
+  removes it; `list` and the other commands that do not sweep leave it.
+- The booted kernel's `/proc/config.gz` is `kernel/full.config`.
+
+The whole suite passes with the default, 1 and 16 vCPUs, and on the WSL kernel
+with its vsock modules, nerdctl's tests included: two runs of the matrix in a
+row on the final code, taking 203 and 204 s by default, 181 and 184 s with
+one vCPU, 344 and 346 s with 16, and 246 and 259 s on WSL's kernel, and
+nerdctl's tests 22-23 s each time. The runs before found:
+
+- **WSL's kernel panicked** now and then with every driver probed at once:
+  a third of its suite failed in one run. Another kernel now probes only
+  virtio's drivers so.
+- **`eth0` and `eth1` swapped** with async probe, in three of ten runs on two
+  networks; init renames them.
+- **The boot profile only grew,** to 256 MiB committed with 16 vCPUs; it now
+  keeps what boots write.
+- **`start` refused a container another `start` was booting,** and `delete
+  -f` failed when the container's runwhp exited as it asked; both handle it
+  now, as Docker does.
+- **Tests:** TestMemoryCommittedLazily counted memory exits a prefaulted boot
+  does not take, and allows 16 MiB more for the kernel's 4; TestLoadArchives
+  found the trash in `tmp`; TestRestartLeak sampled the commit at a guest's
+  peak, then missed the moment between guests under load, and now takes the
+  least over 1.5 s with 200 ms between boots.
+- **Not runwhp's:** TestBuildx's parallel builds hit "Access is denied" on
+  buildx's activity file, as in iteration 34; and ghcr.io refused tokens and
+  stalled the Dev Containers features for a quarter of an hour, failing
+  TestDockerImages's kernel pull. TestNetworkInternet timed out on DNS twice
+  with 16 vCPUs, as iteration 34's build does under that load.
+
+The new tests cover the vmlinux's parsing and LZ4, the loader with parts, the
+profile's learning, prefaulting and the scan for unwritten chunks, the
+command line for either kernel, the shim's exec capabilities, and the
+watcher's own removals. End to end, the profile is exercised only as the
+matrix's stores, fresh for each test, start without one.

@@ -362,9 +362,18 @@
   unmasked paths, no seccomp profile and every device, until it is made
   again. One created by an older runwhp, its VM already up, gets the profile
   and the device cgroup once it has stopped and started again.
-- A container's start costs about 3 ms more than in iteration 33 (2 ms more
-  at the 25th percentile): its larger init, and the device program's load,
-  beside init's other boot work.
+- A boot maps ahead the guest RAM its profile names, all of it at once, so a
+  guest's commit reaches what its boot needs at the start of the boot rather
+  than over it. The profile follows what boots write, but a boot that
+  touches chunks the last did not commits a few MiB more than it needs.
+- runwhp's kernel initialises most page structures after boot, which commits
+  about 4 MiB more with 16 vCPUs (236-252 MiB of a 7852 MiB guest, against
+  236-242 MiB).
+- A kernel other than runwhp's probes only virtio's drivers asynchronously,
+  as WSL's 6.6 panics now and then when the serial port's two drivers probe
+  it at once; runwhp's probes all of them so.
+- A `--rm` container's files stay in the store's `tmp` until the next runwhp
+  sweeps the store, and take their space until then.
 - In a privileged `exec`, `/proc/self` names a process the container's
   `/proc` does not have, so `grep x /proc/self/status` fails there; it did in
   iteration 33 too.
@@ -374,8 +383,9 @@
   `--privileged`, `--cap-*`, `--security-opt`, `--ulimit`, `--sysctl`,
   `--pids-limit` and `--device-cgroup-rule` change nothing, and a container
   has Docker's defaults, with no way to run it unconfined. `--read-only`
-  holds. A Linux spec, as ctr writes one, is followed instead. The shim
-  passes over an exec's capabilities and no_new_privs.
+  holds. A Linux spec, as ctr writes one, is followed instead, and so is an
+  exec's process, its capabilities and no_new_privs; nerdctl's `exec
+  --privileged` sets neither, so it runs as the container's processes do.
 - The API reports runwhp's own log as `json-file`, Docker's default, as
   docker-py looks for it; it is not Docker's JSON-lines file, so tools
   that read Docker's log files themselves, rather than through the API,

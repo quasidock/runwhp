@@ -1216,3 +1216,48 @@
   microsecond for them. A run still takes about 3 ms more: about 1.5 ms with
   neither filter, the larger init's, and about 1.5 ms more with the device
   program. Loading it without the JIT, or with RCU expedited, changed nothing.
+- **Where a run's time went, by `RUNWHP_TRACE=boot`:** iteration 34's
+  `run --rm -m 512m alpine:3.20 true`, 152 ms, was 13 ms before runwhp's
+  `main`; 20 ms of the store's work, the record, the supervisor and reading
+  the kernel and init, one after another, before the partition; 7 ms setting
+  up the VM; 24 ms of the guest's LZ4 decompressor before its clock started;
+  49 ms of kernel, 102 ms at the default memory; 12 ms of init; and 19 ms from
+  the process's end to the report, 10 of them freeing the VM. `--debug`'s
+  `loglevel=7` makes about 28,000 port exits, so it cannot time a boot.
+- **The kernel's decompressor is a fifth of a boot,** and LZ4 is already the
+  fastest it has. runwhp unpacks the payload itself, once, about 22 MB of
+  ELF, and boots at the ELF's 64-bit entry, `startup_64`, with the zero page
+  as the decompressor would leave it; a non-relocatable kernel needs no
+  relocations. The guest's clock then starts 12 ms after its first vCPU
+  runs rather than 24.
+- **`chr_dev_init` costs 7 ms of every boot, whatever the memory:** it is the
+  virtual terminal's setup, which `CONFIG_VT=n` takes away, and which takes
+  `CONFIG_EXPERT`. With `EXPERT`, `allnoconfig` turns off what upstream keeps
+  on unless asked, `PRINTK`, `FUTEX`, `SHMEM`, `BLOCK` and 48 more, so a
+  fragment over it has to name them; `EXPERT` also selects `DEBUG_KERNEL`,
+  which turns nothing on by itself.
+- **`DEFERRED_STRUCT_PAGE_INIT` saves 10 ms at the default memory,** 7852
+  MiB here, and 1.5 ms at 512 MiB, and commits about 4 MiB more with 16
+  vCPUs. Together with no VT, a run took 157 ms rather than 177 at the
+  default memory, and 114 rather than 121 with 512 MiB, booting a bzImage.
+- **`driver_async_probe=*` saves 7 ms with 512 MiB and 60 ms with 50
+  layers,** each disk's probe a millisecond or two of register accesses,
+  but reorders `eth0` and `eth1`, which init now names itself, and makes
+  WSL's 6.6 panic now and then: the serial port's PNP driver re-registers
+  COM1 while serial core still sets it up, a NULL dereference in
+  `serial_core_unregister_port`. A list of virtio's drivers keeps nearly
+  all of the gain.
+- **A WHv partition goes faster before its memory than after,** and the two
+  overlap: deleting the partition first and freeing the guest's RAM beside
+  it took the default memory's release from 24 to 17 ms.
+- **A boot touches nearly the same 2 MiB chunks each time,** 115-120 of them
+  with 16 vCPUs, and mapping them ahead of the guest, a few at a time,
+  spares a boot its memory exits. A profile of every boot's faults only
+  grows, though, as a chunk mapped ahead never faults: taking a chunk once
+  two boots in a row have touched it, and dropping one a boot left all
+  zeros, keeps it to what boots write.
+- **With eight guests of 16 vCPUs at once,** a fetch from the internet takes
+  4-5 s and sometimes 20, iteration 34's build too, and a name lookup can
+  pass musl's 5 s timeout.
+- **nerdctl's `exec --privileged` sets no capabilities** in the process it
+  sends the shim; ctr's exec copies the container's process.

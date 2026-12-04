@@ -2004,9 +2004,18 @@ bzImage.
    layers it is about to use.
 2. runwhp records the container in the store, takes its lock and serves
    its pipe; for `create`, `run -d` and `start`, a runwhp of its own does
-   this and what follows, detached from the caller. It loads its kernel from
-   the store, fetching it first if this is the first run, and writes an
-   initramfs holding `runwhp-init` and a JSON spec of the process.
+   this and what follows, detached from the caller. From its start, on
+   goroutines of its own, runwhp makes the guest ready beside that work: it
+   loads its kernel from the store, fetching it first if this is the first
+   run, creates the hypervisor's partition, reserves guest RAM, creates the
+   vCPUs, places the kernel and archives `runwhp-init` and any modules. Once
+   the container is recorded, its JSON spec is archived after them, as a
+   second archive, which the kernel unpacks after the first. No vCPU runs
+   before the container is recorded and locked. runwhp's own kernel boots
+   without its decompressor: the first boot unpacks the bzImage's LZ4
+   payload, once, into `kernels\sha256\<digest>\vmlinux` beside it, and
+   each boot reads that ELF's segments into guest RAM and starts it at its
+   64-bit entry; any other kernel boots as a bzImage.
    Meanwhile it opens the writable layer: the container's `rw.ext4`, made
    the first time with a journal, or with `--rm` a scratch disk made for
    the run. Either is a sparse file holding an ext4 file system runwhp
@@ -2022,7 +2031,12 @@ bzImage.
    each 2 MiB of it is committed, mapped into the guest and populated the
    first time runwhp's loader, a device or the guest touches it, the last
    as an exit for an unmapped address, after which the instruction runs
-   again. Each access to a device's registers is an exit to runwhp, on the
+   again. A boot profile in the store, `boot\prefault-<hash>` for each
+   kernel, initramfs size, memory and vCPU count, names the chunks boots
+   touch before their process starts, and a goroutine maps those ahead of
+   the guest, so that a boot takes few such exits. A chunk joins it once
+   two boots in a row have touched it, and leaves it when a boot leaves it
+   unwritten, as its zeros show. Each access to a device's registers is an exit to runwhp, on the
    vCPU's thread; the guest's kernel makes them with plain movs, which
    runwhp decodes itself, from the instruction bytes the exit carries.
    Anything else goes to `WinHvEmulation.dll`, several times slower.
@@ -2115,11 +2129,17 @@ bzImage.
    those chunks back to Windows. When the process
    exits, init kills whatever is left, `runwhp exec`'s processes included,
    tells the host so, waits for the last output to reach the ports for as
-   long as it moves, reports how it ended, and
-   resets the machine, which ends the VMM. First it freezes each volume's
-   file system, and a kept writable layer's, which writes it back and
-   empties its journal, and writes back the bind mounts' file systems, but
-   not a scratch disk's, which is about to be thrown away.
+   long as it moves, freezes each volume's file system, and a kept writable
+   layer's, which writes it back and empties its journal, and writes back
+   the bind mounts' file systems, but not a scratch disk's, which is about
+   to be thrown away. Then it reports how the process ended, as final: the
+   host stops the machine as it reads that, rather than waiting for the
+   guest's kernel to reset it. runwhp deletes the partition and frees guest
+   RAM on goroutines, beside closing the writable layer and removing a
+   `--rm` container, and waits for that before it exits or boots the
+   container again. A removed `--rm` container's directory goes to the
+   store's `tmp`, which the next runwhp to sweep the store empties as it
+   works.
 9. `runwhp exec` asks the container's runwhp, on its pipe, to connect it
    to init's exec server, on vsock port 1024; runwhp dials it over the
    virtio socket device and passes bytes both ways without reading them.
@@ -2139,6 +2159,14 @@ bzImage.
     recall of what the container caches of them comes on port 1031, to
     init's breakers, which claimed their role then too; see [Shared
     volumes](#shared-volumes).
+
+`RUNWHP_TRACE=boot` prints where a foreground run's time went, on stderr:
+when each step of the store's work, the guest's preparation, the boot,
+init's own steps, the run and the teardown began and how long it took, on
+one clock from the process's start, and then the VM's exits, as `--debug`
+prints them but without the kernel console's log, which would slow the boot
+it times. With it, or with `--debug`, `RUNWHP_KERNEL_ARGS` adds to the
+kernel's command line, such as `initcall_debug`.
 
 ### Code layout
 
