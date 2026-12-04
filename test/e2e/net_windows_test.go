@@ -131,18 +131,28 @@ func TestNetworkPortReuse(t *testing.T) {
 		}
 	}()
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	// Each connection's line has its exit, its output and the guest's TCP
+	// counters that changed meanwhile, but for segments in and out.
 	r := run(t, "--add-host", hostGateway, alpine, "sh", "-c", `
+tcp() { awk '$1 == "Tcp:" || $1 == "TcpExt:" { if (k[$1]) { for (i = 2; i <= NF; i++) print n[$1, i], $i } else { for (i = 2; i <= NF; i++) n[$1, i] = $i; k[$1] = 1 } }' /proc/net/snmp /proc/net/netstat; }
 s=$(cut -d" " -f1 /proc/uptime)
 # Its input held open, nc leaves the server to close first.
-for i in 1 2 3 4; do sleep 0.2 | nc -p 40000 -w 20 host.docker.internal `+port+`; done
+for i in 1 2 3 4; do
+	tcp > /tmp/a
+	o=$(sleep 0.2 | nc -v -p 40000 -w 20 host.docker.internal `+port+` 2>&1)
+	rc=$?
+	tcp > /tmp/b
+	echo "$i rc=$rc [$o] at $(cut -d" " -f1 /proc/uptime) {$(awk 'NR == FNR { a[$1] = $2; next } $2 != a[$1] && $1 !~ /Segs$|CurrEstab/ { printf "%s+%d ", $1, $2 - a[$1] }' /tmp/a /tmp/b)}" | tr "\n" " "
+	echo
+done
 e=$(cut -d" " -f1 /proc/uptime)
-awk -v s=$s -v e=$e "BEGIN { printf \"%.1f\n\", e - s }"`)
-	lines := strings.Fields(r.stdout)
-	if r.code != 0 || len(lines) != 5 || strings.Count(r.stdout, "hi\n") != 4 {
+awk -v s=$s -v e=$e "BEGIN { printf \"took %.1f\n\", e - s }"`)
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if r.code != 0 || len(lines) != 5 || strings.Count(r.stdout, "rc=0 [") != 4 || strings.Count(r.stdout, "hi]") != 4 {
 		t.Fatalf("%+v", r)
 	}
 	var took float64
-	fmt.Sscan(lines[4], &took)
+	fmt.Sscanf(lines[4], "took %f", &took)
 	t.Logf("4 connections from one port in %.1f s", took)
 	if took > 10 {
 		t.Errorf("4 connections from one port took %.1f s", took)
