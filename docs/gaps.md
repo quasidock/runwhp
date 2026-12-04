@@ -212,6 +212,13 @@
   containers takes 0.6-0.9 s rather than 0.15: the receiving guest keeps
   its window at 84 KiB, under two segments, for the whole transfer, with no
   loss.
+- TestNetworkPortReuse failed twice in iteration 36's e2e matrix, at 16
+  vCPUs, before and after its TIME-WAIT went to 200 ms: one of four
+  connections from the same port to the host got no answer, and took no
+  longer than the rest. It did not fail again in 6 runs of that
+  configuration. Its loop beside loaded guests failed once in 228 tries
+  with a TIME-WAIT of a second, as a reset as it ends would, and not in
+  180 with 200 ms. The test now reports each connection.
 - The stack keeps a connection it closed first in TIME-WAIT for 200 ms: a
   guest that connects again from the same port to the same place sooner
   waits a second, for its SYN's second try.

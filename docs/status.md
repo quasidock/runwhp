@@ -3527,6 +3527,17 @@ Commits on `dev`: the trace; the host sockets; the copy out of the guest
 with the queues' locks; winpipe; the pools, between containers and to the
 guest; the annotation; the parallel streams' e2e tests; and TIME-WAIT.
 
+The e2e matrix took six runs to pass twice in a row, and found, beside two
+tests of this iteration's that raced, two old faults of the store, both
+fixed: `wait` took another process looking at a container whose runwhp
+had died for that runwhp, and said it had not said how the container
+ended; and `delete` failed with "Access is denied" when something, a
+scanner say, opened a container's files once they were moved aside,
+though the container was gone. They now wait such a moment out, and
+leave what cannot be deleted yet in the store's trash. One run's runwhp
+never ended, in Windows, and one test's connection now and then goes
+unanswered (see gaps).
+
 **Reliability.** Beside the TIME-WAIT stall, 2,000 transfers of 200 MB
 between two containers, one at a time, took at most 0.94 s, 27 of them over
 0.5 s, with no retransmission; the slow ones kept a small window (see
