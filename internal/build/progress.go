@@ -27,7 +27,20 @@ func NewProgress(w io.Writer, now func() time.Time) *Progress {
 	if now == nil {
 		now = time.Now
 	}
-	return &Progress{w: w, now: now}
+	return &Progress{w: &lineWriter{w: w}, now: now}
+}
+
+// lineWriter writes for one vertex at a time, as stages build at once:
+// each of Progress's writes is one or more whole lines.
+type lineWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lineWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // next numbers a new vertex.

@@ -302,21 +302,35 @@ func (b *builder) dispatchCopy(ctx context.Context, s *stage, c copyCmd) (err er
 		return copyInto(ctx, r, srcs, dest, opts)
 	}}
 	if srcKey != "" {
-		// Another stage's or image's files, read from a guest of its own
-		// before the step's boots, and spooled meanwhile.
-		var spool *spoolFS
+		// Another stage's or image's files, read from a guest of its own:
+		// on another worker, booting as the step's own guest does, if one
+		// is free; else on the stage's, before the step's guest boots, and
+		// spooled meanwhile.
+		var release func()
 		defer func() {
-			if spool != nil {
-				spool.close()
+			if release != nil {
+				release()
 			}
 		}()
 		step.Prepare = func(ctx context.Context) error {
-			r, err := b.w.Open(ctx, sourceLayers)
+			if w, ok := b.pool.tryGet(ctx); ok {
+				live := openLive(ctx, w, sourceLayers)
+				fsys = live
+				release = func() {
+					live.close()
+					b.pool.put(w)
+				}
+				return nil
+			}
+			r, err := s.w.Open(ctx, sourceLayers)
 			if err != nil {
 				return err
 			}
 			defer r.Close()
-			spool, err = newSpool(ctx, rootSource{r}, srcs, b.o.TempDir)
+			spool, err := newSpool(ctx, rootSource{r}, srcs, b.o.TempDir)
+			if spool != nil {
+				release = spool.close
+			}
 			fsys = spool
 			return err
 		}

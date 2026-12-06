@@ -1,0 +1,314 @@
+package build
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sync"
+
+	"github.com/quasidock/runwhp/internal/buildtrace"
+)
+
+// Forker is a Worker that can make more workers, each running its guests
+// beside the others': a process runs one guest at a time, so each is a
+// process of its own. A worker Fork made is closed, as an io.Closer, when
+// the build is done with it.
+type Forker interface {
+	Fork(ctx context.Context) (Worker, error)
+}
+
+// pool lends a build's workers out, one to a stage at a time, forking more
+// as they are wanted, up to max.
+type pool struct {
+	fork Forker // nil if the first worker cannot fork
+
+	mu      sync.Mutex
+	free    []Worker
+	forked  []Worker
+	n, max  int
+	changed chan struct{} // closed when a worker is given back
+	forkErr error         // why forking failed, which stops it
+}
+
+func newPool(w Worker, max int) *pool {
+	p := &pool{free: []Worker{w}, n: 1, max: max, changed: make(chan struct{})}
+	p.fork, _ = w.(Forker)
+	if p.fork == nil || p.max < 1 {
+		p.max = 1
+	}
+	return p
+}
+
+// get takes a free worker, or forks one, or waits for one to be given back.
+func (p *pool) get(ctx context.Context) (Worker, error) {
+	for {
+		w, ok, wait := p.take(ctx)
+		if ok {
+			return w, nil
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// tryGet takes a free worker, or forks one, if it can at once.
+func (p *pool) tryGet(ctx context.Context) (Worker, bool) {
+	w, ok, _ := p.take(ctx)
+	return w, ok
+}
+
+// take takes a free worker or forks one; failing both, it returns what to
+// wait on for a worker to come back.
+func (p *pool) take(ctx context.Context) (Worker, bool, <-chan struct{}) {
+	p.mu.Lock()
+	if len(p.free) > 0 {
+		w := p.free[0]
+		p.free = p.free[1:]
+		p.mu.Unlock()
+		return w, true, nil
+	}
+	if p.n >= p.max || p.forkErr != nil {
+		wait := p.changed
+		p.mu.Unlock()
+		return nil, false, wait
+	}
+	p.n++
+	p.mu.Unlock()
+	rec := buildtrace.Begin("fork")
+	w, err := p.fork.Fork(ctx)
+	if err != nil {
+		rec.Note("error", err)
+	}
+	rec.End()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil {
+		// The build goes on with the workers it has.
+		p.n--
+		if ctx.Err() == nil {
+			p.forkErr = err
+			p.max = p.n
+		}
+		return nil, false, p.changed
+	}
+	p.forked = append(p.forked, w)
+	return w, true, nil
+}
+
+// put gives w back.
+func (p *pool) put(w Worker) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.free = append(p.free, w)
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+// close closes the workers forked.
+func (p *pool) close() error {
+	p.mu.Lock()
+	forked := p.forked
+	p.forked = nil
+	p.mu.Unlock()
+	var errs []error
+	for _, w := range forked {
+		if c, ok := w.(io.Closer); ok {
+			if err := c.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// deps are the stages s waits for: its base, and those it copies from.
+func (s *stage) deps() []*stage {
+	var out []*stage
+	if s.base != nil {
+		out = append(out, s.base)
+	}
+	for _, c := range s.commands {
+		if c.from != nil {
+			out = append(out, c.from)
+		}
+	}
+	return out
+}
+
+// dispatchAll builds the reachable stages: one after another with one
+// worker, or each as soon as the stages it needs are built, on a worker of
+// its own, with more.
+func (b *builder) dispatchAll(ctx context.Context) error {
+	var run []*stage
+	for _, s := range b.stages {
+		if s.reachable {
+			run = append(run, s)
+		}
+	}
+	if b.pool.max <= 1 || len(run) == 1 {
+		for _, s := range run {
+			w, err := b.pool.get(ctx)
+			if err != nil {
+				return err
+			}
+			s.w = w
+			err = b.dispatchStage(ctx, s)
+			b.pool.put(w)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(map[*stage]chan struct{}, len(run))
+	for _, s := range run {
+		done[s] = make(chan struct{})
+	}
+	var (
+		wg    sync.WaitGroup
+		once  sync.Once
+		first error
+	)
+	for _, s := range run {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := func() error {
+				rec := buildtrace.Begin("stage " + s.name)
+				defer rec.End()
+				end := rec.Span("deps")
+				for _, d := range s.deps() {
+					select {
+					case <-done[d]:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				end()
+				end = rec.Span("worker")
+				w, err := b.pool.get(ctx)
+				end()
+				if err != nil {
+					return err
+				}
+				defer b.pool.put(w)
+				s.w = w
+				return b.dispatchStage(ctx, s)
+			}()
+			if err != nil {
+				// The first stage to fail says why; the others stop.
+				once.Do(func() {
+					first = err
+					cancel()
+				})
+				return
+			}
+			close(done[s])
+		}()
+	}
+	wg.Wait()
+	return first
+}
+
+// leaseCaches holds the cache volumes p mounts until the function it
+// returns is called: a volume is one guest's at a time, and stages may
+// build at once. Taken in order of their IDs, no two steps wait on each
+// other.
+func (b *builder) leaseCaches(p *Process) func() {
+	if p == nil {
+		return func() {}
+	}
+	var ids []string
+	for _, m := range p.Mounts {
+		if m.Kind == "cache" {
+			ids = append(ids, m.ID)
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	held := make([]*sync.Mutex, 0, len(ids))
+	for _, id := range ids {
+		v, _ := b.caches.LoadOrStore(id, &sync.Mutex{})
+		m := v.(*sync.Mutex)
+		m.Lock()
+		held = append(held, m)
+	}
+	return func() {
+		for _, m := range held {
+			m.Unlock()
+		}
+	}
+}
+
+// liveSource is a root that a worker of its own opens while the step that
+// copies from it boots: COPY --from's source, read as the step copies,
+// with nothing spooled.
+type liveSource struct {
+	ready chan struct{}
+	r     SourceRoot
+	err   error
+}
+
+// openLive starts opening layers on w.
+func openLive(ctx context.Context, w Worker, layers []string) *liveSource {
+	l := &liveSource{ready: make(chan struct{})}
+	go func() {
+		defer close(l.ready)
+		l.r, l.err = w.Open(ctx, layers)
+		if l.err != nil {
+			l.err = fmt.Errorf("opening the root copied from: %w", l.err)
+		}
+	}()
+	return l
+}
+
+func (l *liveSource) root(ctx context.Context) (rootSource, error) {
+	select {
+	case <-l.ready:
+	case <-ctx.Done():
+		return rootSource{}, ctx.Err()
+	}
+	if l.err != nil {
+		return rootSource{}, l.err
+	}
+	return rootSource{l.r}, nil
+}
+
+func (l *liveSource) glob(ctx context.Context, pattern string) ([]string, error) {
+	r, err := l.root(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return r.glob(ctx, pattern)
+}
+
+func (l *liveSource) stat(ctx context.Context, p string) (srcStat, error) {
+	r, err := l.root(ctx)
+	if err != nil {
+		return srcStat{}, err
+	}
+	return r.stat(ctx, p)
+}
+
+func (l *liveSource) walk(ctx context.Context, p string, fn walkFunc) error {
+	r, err := l.root(ctx)
+	if err != nil {
+		return err
+	}
+	return r.walk(ctx, p, fn)
+}
+
+// close waits for the open to end, and closes the root.
+func (l *liveSource) close() {
+	<-l.ready
+	if l.r != nil {
+		l.r.Close()
+	}
+}

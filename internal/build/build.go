@@ -33,6 +33,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
@@ -83,6 +84,11 @@ type Options struct {
 	Now func() time.Time
 	// TempDir is where a build spools files; the system's if empty.
 	TempDir string
+	// Workers is how many workers may run guests at once, if the Worker
+	// is a Forker: independent stages then build at once, and COPY
+	// --from reads its source from a worker of its own. 0 or 1 builds a
+	// stage at a time.
+	Workers int
 }
 
 // Secret is a RUN --mount=type=secret's source: a file on the host.
@@ -202,8 +208,15 @@ type builder struct {
 	progress *Progress
 	epoch    *time.Time
 	proxy    []string // the proxy arguments' environment, kept out of history
-	// usedArgs are the build arguments some ARG declared.
+	// usedArgs are the build arguments some ARG declared, under argsMu, as
+	// stages may build at once.
 	usedArgs map[string]bool
+	argsMu   sync.Mutex
+	// pool lends workers to stages.
+	pool *pool
+	// caches holds a *sync.Mutex for each cache volume, by ID: a step
+	// that mounts it holds it.
+	caches sync.Map
 }
 
 // stage is one stage's state as the build goes.
@@ -228,6 +241,8 @@ type stage struct {
 	cmdTotal    int
 	// imageID is the base image's ID, for a stage FROM an image.
 	imageID string
+	// w is the worker the stage builds on.
+	w Worker
 }
 
 // command is an instruction to dispatch, with the stage it copies from.
@@ -285,13 +300,10 @@ func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, erro
 	if err := b.resolve(ctx, target); err != nil {
 		return nil, b.located(err)
 	}
-	for _, s := range b.stages {
-		if !s.reachable {
-			continue
-		}
-		if err := b.dispatchStage(ctx, s); err != nil {
-			return nil, b.located(err)
-		}
+	b.pool = newPool(w, o.Workers)
+	defer b.pool.close()
+	if err := b.dispatchAll(ctx); err != nil {
+		return nil, b.located(err)
 	}
 	raw, err := b.finish(target)
 	if err != nil {
@@ -889,7 +901,9 @@ func (b *builder) dispatchArg(s *stage, c *instructions.ArgCommand) error {
 		}
 		if hasValue {
 			arg.Value = &v
+			b.argsMu.Lock()
 			b.usedArgs[arg.Key] = true
+			b.argsMu.Unlock()
 		} else if hasDefault {
 			ev, err := b.expand(*arg.Value, s.env)
 			if err != nil {
@@ -983,7 +997,9 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 		if step.Build != nil && len(pending) == 0 {
 			l, err = step.Build(ctx)
 		} else {
-			l, err = b.w.Step(ctx, step)
+			release := b.leaseCaches(step.Run)
+			l, err = s.w.Step(ctx, step)
+			release()
 		}
 		if err != nil {
 			return false, err

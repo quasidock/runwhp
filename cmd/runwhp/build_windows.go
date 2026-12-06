@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -303,7 +304,9 @@ func buildImage(ctx context.Context, root string, req buildRequest, out io.Write
 	}
 	is := image.Open(root)
 	worker := &build.VM{Root: root, Images: is, Policy: policy, Memory: req.memory, CPUs: req.cpus,
-		StorageSize: defaultDiskSize, Kernel: kernel, Debug: req.debug}
+		StorageSize: defaultDiskSize, Kernel: kernel, Debug: req.debug,
+		Spawn: func(ctx context.Context) (build.GuestHost, error) { return spawnBuildWorker(ctx, root) }}
+	opts.Workers = buildWorkers()
 	res, err := build.Build(ctx, worker, buildcache.Open(root), opts)
 	if err != nil {
 		return nil, err
@@ -331,6 +334,16 @@ func buildImage(ctx context.Context, root string, req buildRequest, out io.Write
 	}
 	v.End(nil)
 	return res, nil
+}
+
+// buildWorkers is how many guests a build runs at once, each in a process
+// of its own: RUNWHP_BUILD_WORKERS, or one for every four logical
+// processors, from one to four, as each guest has up to four vCPUs.
+func buildWorkers() int {
+	if n, err := strconv.Atoi(os.Getenv("RUNWHP_BUILD_WORKERS")); err == nil && n > 0 {
+		return n
+	}
+	return min(4, max(1, runtime.NumCPU()/4))
 }
 
 // buildSecret is a --secret: its id, and the file that holds it.
