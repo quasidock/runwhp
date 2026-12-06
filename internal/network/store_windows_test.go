@@ -412,6 +412,24 @@ func TestDirectory(t *testing.T) {
 	if got := d.Resolve("web"); len(got) != 1 {
 		t.Errorf("DNS after a restart: %v", got)
 	}
+
+	// A replica that joins under the same alias is in DNS's answers once
+	// the snapshot is no longer fresh, though the name was found.
+	a1, _ := s.Join(container.NewID(), "", "p", []Request{{Network: n.ID, Name: n.Name, Aliases: []string{"w"}}})
+	defer a1[0].Release()
+	advance(time.Second)
+	if got := d.Resolve("w"); len(got) != 1 {
+		t.Errorf("one replica: %v", got)
+	}
+	a2, _ := s.Join(container.NewID(), "", "p", []Request{{Network: n.ID, Name: n.Name, Aliases: []string{"w"}}})
+	defer a2[0].Release()
+	if got := d.Resolve("w"); len(got) != 1 {
+		t.Errorf("a fresh snapshot was read again: %v", got)
+	}
+	advance(dnsFresh + time.Millisecond)
+	if got := d.Resolve("w"); len(got) != 2 {
+		t.Errorf("two replicas: %v", got)
+	}
 }
 
 func TestLabels(t *testing.T) {

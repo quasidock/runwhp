@@ -303,7 +303,7 @@ services:
   q: {image: "%ALPINE%", command: [sleep, 1d]}
 `)})
 	p.ok("up", "-d", "--scale", "w=3")
-	// A replica just booted may be missing from answers for up to 2 s.
+	// DNS reads the replicas again when its snapshot is 250 ms old.
 	var got string
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(250 * time.Millisecond) {
 		got = strings.TrimSpace(p.ok("exec", "-T", "q", "sh", "-c", "nslookup w 2>&1 | grep -c '^Address: 172'").stdout)
@@ -312,7 +312,7 @@ services:
 		}
 	}
 	if got != "3" {
-		t.Errorf("w resolves to %s addresses, want 3", got)
+		t.Errorf("w resolves to %s addresses, want 3:\n%s", got, p.ok("exec", "-T", "q", "nslookup", "w").stdout)
 	}
 	r := p.ok("up", "-d", "--scale", "w=1")
 	if !strings.Contains(r.stderr, " Container e2esc-w-3 Removed \n") || !strings.Contains(r.stderr, " Container e2esc-w-2 Removed \n") {

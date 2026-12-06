@@ -16,7 +16,8 @@ import (
 // How a Directory keeps up: a snapshot older than staleAfter is read again
 // in the background when used, and one that misses an address is read
 // again in the background at most every missInterval. DNS, which may wait,
-// reads it again at once on a miss once it is older than dnsFresh.
+// reads it again at once when it is older than dnsFresh: a name may have
+// more containers than the snapshot knows, as replicas of a service start.
 const (
 	staleAfter   = 2 * time.Second
 	missInterval = 50 * time.Millisecond
@@ -149,15 +150,10 @@ func (d *Directory) Failed(netswitch.Peer) { d.missed() }
 // Resolve implements netswitch.NameDirectory.
 func (d *Directory) Resolve(name string) []netip.Addr {
 	key := strings.ToLower(name)
-	sn := d.current()
-	if ips := sn.byName[key]; len(ips) > 0 {
-		return ips
-	}
-	if d.now().Sub(sn.at) > dnsFresh {
+	if sn := d.snap.Load(); d.now().Sub(sn.at) > dnsFresh {
 		d.Refresh()
-		return d.snap.Load().byName[key]
 	}
-	return nil
+	return d.snap.Load().byName[key]
 }
 
 // NameOf implements netswitch.NameDirectory.
