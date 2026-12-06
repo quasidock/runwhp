@@ -192,8 +192,15 @@ type Stack struct {
 	tcpFlows, udpFlows, publishedConns, dnsQueries atomic.Uint64
 	refused, dialFailures, inDropped               atomic.Uint64
 	timeWaitReused                                 atomic.Uint64
-	pingsSent, pingsDropped                        atomic.Uint64
-	udpFlowsIn, udpInDropped                       atomic.Uint64
+
+	// aborted holds the connections in TIME-WAIT reuseTimeWait ended,
+	// until the reset each sends as it ends is dropped; naborted counts
+	// them. See dropAbortReset.
+	abortMu                  sync.Mutex
+	aborted                  map[stack.TransportEndpointID]time.Time
+	naborted                 atomic.Int32
+	pingsSent, pingsDropped  atomic.Uint64
+	udpFlowsIn, udpInDropped atomic.Uint64
 
 	// For RUNWHP_TRACE=net: frames each way, the inbound queue's most, and
 	// the time the inbound and outbound goroutines spent on frames.
@@ -381,9 +388,10 @@ func (f logEmitter) Emit(_ int, _ gvlog.Level, _ time.Time, format string, a ...
 // reuseTimeWait ends the stack's connection in TIME-WAIT that frame, from
 // the guest, would start again, if it is a SYN and there is one, so that
 // the SYN reaches the forwarder rather than waiting on the connection.
-// Abort takes the connection out of the stack before it returns; it sends
-// the guest a reset its new connection's SYN-SENT ignores, as the reset
-// acknowledges nothing it sent.
+// Abort takes the connection out of the stack before it returns. It also
+// sends the guest a reset, which outbound drops: Linux in SYN-SENT ignores
+// a reset that acknowledges nothing it sent, but then sends its SYN again
+// a few milliseconds on, as the forwarder may not have answered yet.
 func (s *Stack) reuseTimeWait(frame []byte) {
 	if len(frame) < header.EthernetMinimumSize+header.IPv4MinimumSize ||
 		header.Ethernet(frame).Type() != header.IPv4ProtocolNumber {
@@ -405,9 +413,52 @@ func (s *Stack) reuseTimeWait(frame []byte) {
 	}
 	ep, ok := s.stack.FindTransportEndpoint(ipv4.ProtocolNumber, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
 	if ok && ep.EndpointState() == tcp.StateTimeWait {
+		s.abortMu.Lock()
+		if s.aborted == nil {
+			s.aborted = map[stack.TransportEndpointID]time.Time{}
+		}
+		if _, ok := s.aborted[id]; !ok {
+			s.naborted.Add(1)
+		}
+		s.aborted[id] = time.Now()
+		s.abortMu.Unlock()
 		ep.Abort()
 		s.timeWaitReused.Add(1)
 	}
+}
+
+// dropAbortReset reports whether frame, for the guest, is the reset of a
+// connection reuseTimeWait ended, which is not sent; it forgets one whose
+// reset has not come in a few seconds.
+func (s *Stack) dropAbortReset(frame []byte) bool {
+	if len(frame) < header.EthernetMinimumSize+header.IPv4MinimumSize ||
+		header.Ethernet(frame).Type() != header.IPv4ProtocolNumber {
+		return false
+	}
+	ip := header.IPv4(frame[header.EthernetMinimumSize:])
+	if !ip.IsValid(len(ip)) || ip.TransportProtocol() != header.TCPProtocolNumber {
+		return false
+	}
+	seg := header.TCP(ip.Payload())
+	if len(seg) < header.TCPMinimumSize || seg.Flags()&header.TCPFlagRst == 0 {
+		return false
+	}
+	id := stack.TransportEndpointID{
+		LocalPort:     seg.SourcePort(),
+		LocalAddress:  ip.SourceAddress(),
+		RemotePort:    seg.DestinationPort(),
+		RemoteAddress: ip.DestinationAddress(),
+	}
+	s.abortMu.Lock()
+	defer s.abortMu.Unlock()
+	_, drop := s.aborted[id]
+	for k, at := range s.aborted {
+		if k == id || time.Since(at) > 5*time.Second {
+			delete(s.aborted, k)
+			s.naborted.Add(-1)
+		}
+	}
+	return drop
 }
 
 // Inject hands the stack a frame from the guest, which the stack keeps. It
@@ -571,6 +622,10 @@ func (s *Stack) outbound() {
 			frame = append(frame, b...)
 		}
 		pkt.DecRef()
+		if s.naborted.Load() > 0 && s.dropAbortReset(frame) {
+			virtio.PutFrame(frame)
+			continue
+		}
 		s.cfg.Output(frame)
 		if nettrace.On {
 			s.outFrames.Add(1)

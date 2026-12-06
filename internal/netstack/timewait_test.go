@@ -8,11 +8,13 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -80,13 +82,21 @@ func closeFirstServer(t *testing.T) net.Listener {
 // TestReconnectInTimeWait connects again and again from one port to one
 // place, at times around the end of the TIME-WAIT of the connection
 // before: a SYN that came during it waited for the guest's retry, a second
-// on, and one that came as it ended was refused.
+// on, and one that came as it ended was refused. The guest is sent no
+// reset: Linux sends its SYN again soon after one.
 func TestReconnectInTimeWait(t *testing.T) {
 	timeWait = 60 * time.Millisecond
 	t.Cleanup(func() { timeWait = 200 * time.Millisecond })
 	ln := closeFirstServer(t)
 	r := &redirect{target: ln.Addr().String()}
-	g := newGuest(t, Config{Dial: r.dial})
+	var resets atomic.Int32
+	g := newGuestWith(t, Config{Dial: r.dial}, 0, func(frame []byte) {
+		ip := header.IPv4(frame[header.EthernetMinimumSize:])
+		if header.Ethernet(frame).Type() == header.IPv4ProtocolNumber && ip.TransportProtocol() == header.TCPProtocolNumber &&
+			header.TCP(ip.Payload()).Flags()&header.TCPFlagRst != 0 {
+			resets.Add(1)
+		}
+	})
 	// The guest's side closes second, but gVisor keeps it a while too.
 	gtw := tcpip.TCPTimeWaitTimeoutOption(time.Millisecond)
 	if err := g.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &gtw); err != nil {
@@ -133,6 +143,9 @@ func TestReconnectInTimeWait(t *testing.T) {
 		c.Close()
 		// Next time from 0 to 1.5 TIME-WAITs on, as the guest's side closes.
 		time.Sleep(time.Duration(i%16) * timeWait / 10)
+	}
+	if n := resets.Load(); n != 0 {
+		t.Errorf("the guest was sent %d resets", n)
 	}
 	if n := g.host.timeWaitReused.Load(); n == 0 {
 		t.Error("no connection in TIME-WAIT was reused")
