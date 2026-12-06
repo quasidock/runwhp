@@ -3,6 +3,8 @@
 package hostfs
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -196,5 +198,62 @@ func TestPendingClosedHandle(t *testing.T) {
 	}
 	if fs.npend.Load() != 0 {
 		t.Errorf("%d pending left", fs.npend.Load())
+	}
+}
+
+// TestRenameReleasesLate moves a directory while the RELEASEs of files
+// just written in it are still on their way, as the guest sends them in
+// the background: Windows refused the move, "Access is denied", in
+// iteration 38's e2e matrix.
+func TestRenameReleasesLate(t *testing.T) {
+	dir := testDir(t)
+	fs := newFS(t, Share{Path: dir})
+	share := walk(t, fs, "0")
+	mtime := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	d, err := fs.Mkdir(ctx, share.Node, "d", 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type open struct{ node, fh uint64 }
+	var opens []open
+	for i := 0; i < 20; i++ {
+		e, fh := tarFile(t, fs, d.Node, fmt.Sprintf("f%d", i), mtime, 0o640)
+		opens = append(opens, open{e.Node, fh})
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		for _, o := range opens {
+			fs.Release(o.node, o.fh)
+		}
+	}()
+	if err := fs.Rename(ctx, share.Node, "d", share.Node, "d2", 0); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if st := hostStat(t, filepath.Join(dir, "d2", "f7")); st.mode&0o7777 != 0o640 {
+		t.Errorf("moved file: mode %o", st.mode&0o7777)
+	}
+}
+
+// TestRenameHeldOpen moves a directory with a file in it the guest keeps
+// open, which Windows refuses for as long as it is.
+func TestRenameHeldOpen(t *testing.T) {
+	dir := testDir(t)
+	fs := newFS(t, Share{Path: dir})
+	share := walk(t, fs, "0")
+	dirMoveWait = 100 * time.Millisecond
+	t.Cleanup(func() { dirMoveWait = 2 * time.Second })
+	d, err := fs.Mkdir(ctx, share.Node, "d", 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, fh := tarFile(t, fs, d.Node, "f", time.Now(), 0o640)
+	defer fs.Release(e.Node, fh)
+	start := time.Now()
+	err = fs.Rename(ctx, share.Node, "d", share.Node, "d2", 0)
+	if !errors.Is(err, fuse.EACCES) {
+		t.Fatalf("rename: %v, want EACCES", err)
+	}
+	if took := time.Since(start); took < dirMoveWait || took > dirMoveWait+time.Second {
+		t.Errorf("refused after %v", took)
 	}
 }

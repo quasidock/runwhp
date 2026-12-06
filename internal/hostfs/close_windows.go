@@ -90,6 +90,14 @@ func (fs *FS) finish(h *handle) {
 	h.mu.Unlock()
 }
 
+// closing says whether a released handle is still open.
+func (fs *FS) closing() bool {
+	c := &fs.closer
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count > 0
+}
+
 // drainCloses waits until no released handle is left open.
 func (fs *FS) drainCloses() {
 	c := &fs.closer

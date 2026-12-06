@@ -409,7 +409,14 @@ func (fs *FS) unlink(parent uint64, name string, dir bool) error {
 	}
 	end(st.key)
 	end = func(...fileID) {}
-	if err := remove(h); err != nil {
+	err = remove(h)
+	if err != nil && isDir && errors.Is(errno(err), fuse.ENOTEMPTY) && fs.closing() {
+		// Without POSIX semantics a file a closer holds open keeps its
+		// name until it is closed.
+		fs.drainCloses()
+		err = remove(h)
+	}
+	if err != nil {
 		return errno(err)
 	}
 	fs.mu.Lock()
@@ -487,13 +494,20 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 	if replace {
 		f |= windows.FILE_RENAME_REPLACE_IF_EXISTS
 	}
-	err = setInfo(h, classRenameX, nameInfo(f, dst))
-	if err != nil && unsupported(err) {
-		var b uint32
-		if replace {
-			b = 1
+	move := func() error {
+		err := setInfo(h, classRenameX, nameInfo(f, dst))
+		if err != nil && unsupported(err) {
+			var b uint32
+			if replace {
+				b = 1
+			}
+			err = setInfo(h, classRename, nameInfo(b, dst))
 		}
-		err = setInfo(h, classRename, nameInfo(b, dst))
+		return err
+	}
+	err = move()
+	if err != nil && st.isDir() && errors.Is(errno(err), fuse.EACCES) {
+		err = fs.moveDirAgain(move)
 	}
 	if err != nil && oldErr == nil && old.isDir() && st.isDir() && replace && old.key != st.key {
 		// Linux replaces an empty directory; Windows refuses to.
@@ -526,6 +540,34 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 		fs.moveLocked(n, np, baseName(dst))
 	}
 	return nil
+}
+
+// dirMoveWait is how long a directory's move Windows refuses is tried
+// again; a variable for tests.
+var dirMoveWait = 2 * time.Second
+
+// moveDirAgain tries again to move a directory, which Windows refused as a
+// file under it was open. The guest closes a file, then sends its RELEASE
+// in the background: one may come after the move, queued in the guest or
+// on a worker of the device, and the closer it goes to may not have
+// closed it yet. A scanner such as Defender may hold a new file open
+// briefly too. A file the guest holds open still makes it fail, after
+// dirMoveWait, as Linux would not.
+func (fs *FS) moveDirAgain(move func() error) error {
+	traceDirMoveAgain.Add(1)
+	deadline := time.Now().Add(dirMoveWait)
+	var err error
+	for wait := time.Millisecond; ; wait = min(2*wait, 50*time.Millisecond) {
+		fs.drainCloses()
+		if err = move(); err == nil || !errors.Is(errno(err), fuse.EACCES) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			fs.logf("moving a directory: refused for %v: %v", dirMoveWait, err)
+			return err
+		}
+		time.Sleep(wait)
+	}
 }
 
 func (fs *FS) removeEmptyDir(p path) error {
