@@ -342,6 +342,141 @@ func TestBindManyFiles(t *testing.T) {
 	}
 }
 
+// TestBindTarMetadata extracts, with GNU tar, files of several owners,
+// modes and old times into a bind mount. tar sets them on each file it
+// holds open, which runwhp writes as the file closes: a second container,
+// and the host, see them all. rm -rf then removes the lot.
+func TestBindTarMetadata(t *testing.T) {
+	parallel(t)
+	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	type file struct {
+		name       string
+		mode       int64
+		uid, gid   int
+		dir        bool
+		wantStat   string // as stat -c '%n %a %u:%g %Y' gives it
+		wantHostRO bool
+	}
+	files := []file{
+		{name: "t", mode: 0o755, dir: true},
+		{name: "t/ro", mode: 0o444, uid: 1000, gid: 1000, wantHostRO: true},
+		{name: "t/suid", mode: 0o4755},
+		{name: "t/sgid", mode: 0o2750, gid: 50},
+		{name: "t/plain", mode: 0o640, uid: 1234, gid: 5678},
+		{name: "t/sub", mode: 0o700, uid: 1000, dir: true},
+		{name: "t/sub/x", mode: 0o600, uid: 1000, gid: 1000},
+	}
+	for i := range 200 {
+		files = append(files, file{name: fmt.Sprintf("t/many/f%d", i), mode: 0o644, uid: 33, gid: 33})
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	madeMany := false
+	for _, f := range files {
+		if strings.HasPrefix(f.name, "t/many/") && !madeMany {
+			madeMany = true
+			tw.WriteHeader(&tar.Header{Name: "t/many/", Typeflag: tar.TypeDir, Mode: 0o755, ModTime: old})
+		}
+		h := &tar.Header{Name: f.name, Mode: f.mode, Uid: f.uid, Gid: f.gid, ModTime: old, Typeflag: tar.TypeReg, Size: int64(len(f.name))}
+		if f.dir {
+			h.Name, h.Typeflag, h.Size = f.name+"/", tar.TypeDir, 0
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if !f.dir {
+			tw.Write([]byte(f.name))
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	src := shared(t, map[string]string{"t.tar": buf.String()})
+	dir := shared(t, nil)
+	expect(t, run(t, "-v", src+":/src:ro", "-v", dir+":/d", debian, "tar", "-xpf", "/src/t.tar", "-C", "/d"), "", 0)
+
+	var names []string
+	var want strings.Builder
+	for _, f := range files {
+		names = append(names, "/d/"+f.name)
+		fmt.Fprintf(&want, "/d/%s %o %d:%d %d\n", f.name, f.mode, f.uid, f.gid, old.Unix())
+	}
+	r := runWithInput(t, strings.NewReader(strings.Join(names, "\n")+"\n"), "-i", "-v", dir+":/d", debian,
+		"sh", "-c", "xargs stat -c '%n %a %u:%g %Y'")
+	if r.code != 0 {
+		t.Fatalf("stat: exit %d: %s", r.code, r.stderr)
+	}
+	got, wantLines := strings.Split(r.stdout, "\n"), strings.Split(want.String(), "\n")
+	for i, bad := 0, 0; i < max(len(got), len(wantLines)) && bad < 5; i++ {
+		g, w := "", ""
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(wantLines) {
+			w = wantLines[i]
+		}
+		if g != w {
+			t.Errorf("container sees %q, want %q", g, w)
+			bad++
+		}
+	}
+
+	for _, f := range files {
+		if t.Failed() {
+			break // what is wrong in the container is likely wrong here
+		}
+		fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.name)))
+		if err != nil {
+			t.Errorf("host: %v", err)
+			continue
+		}
+		if !fi.ModTime().Equal(old) {
+			t.Errorf("host: %s modified %v, want %v", f.name, fi.ModTime().UTC(), old)
+		}
+		if ro := !f.dir && fi.Mode().Perm()&0o200 == 0; ro != f.wantHostRO {
+			t.Errorf("host: %s read-only %v", f.name, ro)
+		}
+		if !f.dir {
+			if got := readHost(t, filepath.Join(dir, filepath.FromSlash(f.name))); got != f.name {
+				t.Errorf("host: %s holds %q", f.name, got)
+			}
+		}
+	}
+
+	expect(t, run(t, "-v", dir+":/d", debian, "sh", "-c", "rm -rf /d/t && ls -A /d"), "", 0)
+	if _, err := os.Stat(filepath.Join(dir, "t")); !os.IsNotExist(err) {
+		t.Errorf("t is still on the host: %v", err)
+	}
+}
+
+// TestBindRenameAfterWrite writes files in a directory and at once moves
+// the directory, which Windows refuses while a file in it is open, then
+// empties and removes another the same way: the files closed after the
+// container's close returned must not get in the way.
+func TestBindRenameAfterWrite(t *testing.T) {
+	parallel(t)
+	dir := shared(t, nil)
+	r := run(t, "-v", dir+":/d", alpine, "sh", "-c", `
+		mkdir /d/w /d/r
+		for i in $(seq 300); do echo $i > /d/w/f$i; echo $i > /d/r/f$i; done
+		mv /d/w /d/moved && cat /d/moved/f150
+		rm /d/r/f* && rmdir /d/r && echo removed
+		ls /d`)
+	expect(t, r, "150\nremoved\nmoved\n", 0)
+	ents, err := os.ReadDir(filepath.Join(dir, "moved"))
+	if err != nil || len(ents) != 300 {
+		t.Errorf("host sees %d files in moved: %v", len(ents), err)
+	}
+	if got := readHost(t, filepath.Join(dir, "moved", "f300")); got != "300\n" {
+		t.Errorf("moved/f300 on the host: %q", got)
+	}
+	for _, name := range []string{"w", "r"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s still on the host: %v", name, err)
+		}
+	}
+}
+
 // TestBindDelegated writes to a delegated bind mount, whose writes the guest
 // caches, in small pieces: everything is on the host after the run.
 func TestBindDelegated(t *testing.T) {
