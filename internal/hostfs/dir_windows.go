@@ -31,6 +31,9 @@ type dirEntry struct {
 	// WSL metadata, and READDIRPLUS should stat the file.
 	full  bool
 	share *share // set for the entries of the root of all shares
+	// pend is set when what is pending of the file may be written after
+	// the listing was taken and before the entry is sent; see list.
+	pend bool
 }
 
 func (fs *FS) Opendir(c fuse.Context, id uint64) (uint64, error) {
@@ -106,13 +109,18 @@ func (fs *FS) Readdir(c fuse.Context, id, fh, off uint64, plus bool, add func(fu
 		}
 		e := &d.ents[i-2]
 		st := e.st
-		if plus && e.full && e.share == nil {
+		var held *pending
+		if plus && (e.full || e.pend) && e.share == nil {
+			// e.pend: something was pending of the file as the listing
+			// was taken, maybe written since.
+			held = fs.holdPending(e.st.key)
 			if full, err := statPath(dirPath.child(e.host)); err == nil {
 				st = full
 			}
 		}
 		de.Name = guestName(e.host)
 		de.Entry.Attr = fs.attr(&st)
+		releasePending(held)
 		if !plus {
 			if !add(de) {
 				return nil
@@ -165,6 +173,21 @@ func (fs *FS) list(d *dirHandle, p path) error {
 	if d.self, err = statHandle(h); err != nil {
 		return errno(err)
 	}
+	// Files whose pending may be written before their entries are sent:
+	// those pending once the listing is taken, and if any was written as
+	// it was taken, every file the listing found no metadata on. See
+	// Readdir.
+	applies := fs.applies.Load()
+	defer func() {
+		pend, written := fs.pendingKeys(), fs.applies.Load() != applies
+		if pend == nil && !written {
+			return
+		}
+		for i := range d.ents {
+			e := &d.ents[i]
+			e.pend = pend[e.st.key] || written && !e.full
+		}
+	}()
 	buf := buffer(64 << 10)
 	for {
 		// FILE_ID_BOTH_DIR_INFO, whose ids are the ones stats report.

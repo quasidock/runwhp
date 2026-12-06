@@ -19,13 +19,16 @@ import (
 //
 // Until then the guest sees them as set, as attr lays them over what
 // Windows says; Windows programs see the file as it was made, for as long
-// as the guest holds it open.
+// as the guest holds it open. Whatever stats the file holds its pending
+// across the stat and the overlay, through holdPending: else a stat
+// taken before the write, laid over by nothing after it, shows neither.
 type pending struct {
-	mu sync.Mutex // held while it is written
+	mu sync.Mutex // held while it is written, and while the file is stat'ed
 	pendingState
 }
 
 type pendingState struct {
+	ver   uint64 // counts changes, so that apply writes the last one
 	h     *handle
 	valid uint32 // fuse.SetUID, SetGID, SetMode and the time bits that are set
 	uid   uint32
@@ -40,6 +43,43 @@ type pendingState struct {
 // pendingBits are the changes a pending may hold.
 const pendingBits = fuse.SetUID | fuse.SetGID | fuse.SetMode | fuse.SetAtime | fuse.SetMtime |
 	fuse.SetAtimeNow | fuse.SetMtimeNow | fuse.SetCtime | fuse.SetHandle | fuse.SetKillSuidgid
+
+// holdPending keeps what is pending of the file key, if anything, from
+// being written until releasePending: a stat of the file meanwhile, and
+// the overlay after it, then both come before the write or both after.
+// It is taken before the stat, and with neither fs.mu nor pendMu held.
+func (fs *FS) holdPending(key fileID) *pending {
+	if fs.npend.Load() == 0 {
+		return nil
+	}
+	fs.pendMu.Lock()
+	p := fs.pend[key]
+	fs.pendMu.Unlock()
+	if p != nil {
+		p.mu.Lock()
+	}
+	return p
+}
+
+func releasePending(p *pending) {
+	if p != nil {
+		p.mu.Unlock()
+	}
+}
+
+// pendingKeys returns the files with something pending, or nil if none.
+func (fs *FS) pendingKeys() map[fileID]bool {
+	if fs.npend.Load() == 0 {
+		return nil
+	}
+	fs.pendMu.Lock()
+	defer fs.pendMu.Unlock()
+	keys := make(map[fileID]bool, len(fs.pend))
+	for k := range fs.pend {
+		keys[k] = true
+	}
+	return keys
+}
 
 // overlay lays pending changes to the file st describes over a.
 func (fs *FS) overlay(st *fileStat, a *fuse.Attr) {
@@ -89,12 +129,15 @@ func (fs *FS) setPending(id uint64, in fuse.SetattrIn) (a fuse.Attr, ok bool, er
 	if h == nil {
 		return a, false, nil
 	}
+	held := fs.holdPending(h.key)
 	var st fileStat
 	if ok, err := h.use(func(wh windows.Handle) (err error) { st, err = statHandle(wh); return err }); !ok || err != nil {
+		releasePending(held)
 		return a, false, nil
 	}
 	now := filetime(time.Now())
 	cur := fs.attr(&st) // as the guest sees it, what is pending laid over
+	releasePending(held)
 	fs.pendMu.Lock()
 	p := fs.pend[st.key]
 	if p == nil {
@@ -103,6 +146,7 @@ func (fs *FS) setPending(id uint64, in fuse.SetattrIn) (a fuse.Attr, ok bool, er
 		fs.pend[st.key] = p
 		fs.npend.Add(1)
 	}
+	p.ver++
 	if in.Valid&fuse.SetUID != 0 {
 		p.valid |= fuse.SetUID
 		p.uid = in.UID
@@ -183,20 +227,68 @@ func (fs *FS) settle(key fileID) {
 	}
 }
 
+// applyWritten, set by tests, runs as apply has written a pending and
+// before it drops it.
+var applyWritten func(key fileID)
+
 // apply writes p, pending of the file key, through its handle: the WSL
 // metadata in one call, and the times and read-only attribute in another.
+// A change setPending makes to p as it is written is written in turn.
 func (fs *FS) apply(key fileID, p *pending) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	fs.pendMu.Lock()
-	if fs.pend[key] != p {
+	for {
+		fs.pendMu.Lock()
+		if fs.pend[key] != p {
+			fs.pendMu.Unlock()
+			return // written already
+		}
+		q := p.pendingState
 		fs.pendMu.Unlock()
-		return // written already
+		fs.write(key, &q)
+		if applyWritten != nil {
+			applyWritten(key)
+		}
+		fs.pendMu.Lock()
+		if p.ver == q.ver {
+			if fs.pend[key] == p {
+				delete(fs.pend, key)
+				fs.npend.Add(-1)
+				fs.applies.Add(1)
+			}
+			q.h.pend = nil
+			fs.pendMu.Unlock()
+			return
+		}
+		fs.pendMu.Unlock()
 	}
-	q := p.pendingState
-	fs.pendMu.Unlock()
+}
+
+// write writes q, pending of the file key, through its handle, or by the
+// file's name if a closer has closed it since setPending found it open.
+func (fs *FS) write(key fileID, q *pendingState) {
 	end := fs.mineFile(key, q.h.lower)
 	defer end()
+	var byName windows.Handle
+	defer func() {
+		if byName != 0 {
+			closeHandle(byName)
+		}
+	}()
+	use := func(f func(windows.Handle) error) error {
+		ok, err := q.h.use(f)
+		if ok {
+			return err
+		}
+		if byName == 0 {
+			h, err := fs.openKey(q.h.share, key)
+			if err != nil {
+				return err
+			}
+			byName = h
+		}
+		return f(byName)
+	}
 	if q.h.share.eas && q.valid&(fuse.SetUID|fuse.SetGID|fuse.SetMode) != 0 {
 		var eas []ea
 		if q.valid&fuse.SetUID != 0 {
@@ -206,7 +298,7 @@ func (fs *FS) apply(key fileID, p *pending) {
 			eas = append(eas, eaU32("$LXGID", q.gid))
 		}
 		eas = append(eas, eaU32("$LXMOD", q.mode))
-		if _, err := q.h.use(func(h windows.Handle) error { return setEA(h, eaBuffer(eas...)) }); err != nil {
+		if err := use(func(h windows.Handle) error { return setEA(h, eaBuffer(eas...)) }); err != nil {
 			fs.logf("writing the owner and mode of a new file: %v", err)
 		}
 	}
@@ -225,17 +317,34 @@ func (fs *FS) apply(key fileID, p *pending) {
 		}
 	}
 	if q.atime != 0 || q.mtime != 0 || attrs != 0 {
-		if _, err := q.h.use(func(h windows.Handle) error { return setBasic(h, q.atime, q.mtime, attrs) }); err != nil {
+		if err := use(func(h windows.Handle) error { return setBasic(h, q.atime, q.mtime, attrs) }); err != nil {
 			fs.logf("writing the times of a new file: %v", err)
 		}
 	}
-	fs.pendMu.Lock()
-	if fs.pend[key] == p {
-		delete(fs.pend, key)
-		fs.npend.Add(-1)
+}
+
+// openKey opens the file key of sh by the name the guest knows it by, to
+// write its metadata, and checks it is still that file.
+func (fs *FS) openKey(sh *share, key fileID) (windows.Handle, error) {
+	fs.mu.Lock()
+	n := fs.byKey[nodeKey{sh, key}]
+	var p path
+	if n != nil {
+		p = fs.pathLocked(n)
 	}
-	q.h.pend = nil
-	fs.pendMu.Unlock()
+	fs.mu.Unlock()
+	if n == nil {
+		return 0, fuse.ENOENT
+	}
+	h, _, err := open(p, statAccess|windows.FILE_WRITE_EA|windows.FILE_WRITE_ATTRIBUTES, windows.FILE_OPEN, 0, 0, nil)
+	if err != nil {
+		return 0, err
+	}
+	if st, err := statHandle(h); err != nil || st.key != key {
+		closeHandle(h)
+		return 0, fuse.ENOENT
+	}
+	return h, nil
 }
 
 // GetattrHandle describes the file the guest holds open as fh, as fstat(2)
@@ -245,11 +354,15 @@ func (fs *FS) GetattrHandle(c fuse.Context, id, fh uint64) (fuse.Attr, error) {
 	if err != nil || h.h == 0 {
 		return fs.getattr(id)
 	}
+	held := fs.holdPending(h.key)
 	var st fileStat
 	if ok, err := h.use(func(wh windows.Handle) (err error) { st, err = statHandle(wh); return err }); !ok || err != nil {
+		releasePending(held)
 		return fs.getattr(id)
 	}
-	return fs.attr(&st), nil
+	a := fs.attr(&st)
+	releasePending(held)
+	return a, nil
 }
 
 // SetattrKills says Setattr clears the setuid and setgid bits itself.

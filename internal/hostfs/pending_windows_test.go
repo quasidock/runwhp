@@ -239,6 +239,10 @@ func TestPendingConcurrent(t *testing.T) {
 					t.Errorf("%s: lookup %o, %v", name, l.Attr.Mode, err)
 				}
 				fs.Release(e.Node, fh)
+				// By name now, as a closer may be writing the file.
+				if a, err := fs.Getattr(ctx, e.Node); err != nil || a.Mode&0o7777 != 0o640 || a.UID != 0 {
+					t.Errorf("%s: getattr after release %o owner %d, %v", name, a.Mode, a.UID, err)
+				}
 			}
 		}()
 	}

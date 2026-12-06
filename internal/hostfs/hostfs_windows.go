@@ -140,7 +140,9 @@ type FS struct {
 	pendMu sync.Mutex
 	pend   map[fileID]*pending
 	npend  atomic.Int32
-	closer closer
+	// applies counts pendings written and dropped; see list.
+	applies atomic.Uint64
+	closer  closer
 
 	// dirs holds the directories runwhp knows of, by folded host path;
 	// dirsUp counts the shares watched, and dirsOff is set once a watch
@@ -468,6 +470,20 @@ func (fs *FS) Lookup(c fuse.Context, parent uint64, name string) (fuse.Entry, er
 			return fuse.Entry{}, fuse.ENOENT
 		}
 	}
+	var held *pending
+	if fs.npend.Load() != 0 {
+		fs.mu.Lock()
+		n := fs.byName[nameKey{p.id, strings.ToLower(baseName(target))}]
+		var key fileID
+		if n != nil {
+			key = n.key
+		}
+		fs.mu.Unlock()
+		if n != nil {
+			held = fs.holdPending(key)
+		}
+	}
+	defer releasePending(held)
 	st, err := fs.statKnown(p, target)
 	if err != nil {
 		err = errno(err)
@@ -517,11 +533,14 @@ func (fs *FS) getattr(id uint64) (fuse.Attr, error) {
 	if n == fs.root {
 		return fs.rootAttr(), nil
 	}
+	fs.mu.Lock()
+	key := n.key
+	h := fs.fresh[key]
+	fs.mu.Unlock()
+	held := fs.holdPending(key)
+	defer releasePending(held)
 	// A file the guest created and holds open, as fstat(2) after a write
 	// asks, through its handle.
-	fs.mu.Lock()
-	h := fs.fresh[n.key]
-	fs.mu.Unlock()
 	if h != nil {
 		var st fileStat
 		if ok, err := h.use(func(wh windows.Handle) (err error) { st, err = statHandle(wh); return err }); ok && err == nil {
@@ -553,12 +572,19 @@ func (fs *FS) getattr(id uint64) (fuse.Attr, error) {
 	fs.mu.Lock()
 	n.slow = st.recalls()
 	fs.mu.Unlock()
+	if afterStat != nil {
+		afterStat(st.key)
+	}
 	a = fs.attr(&st)
 	if n.dir {
 		fs.keepDirAttr(n, a, at, gen)
 	}
 	return a, nil
 }
+
+// afterStat, set by tests, runs between getattr's stat by name and the
+// overlay of what is pending.
+var afterStat func(key fileID)
 
 // rootAttr describes the root of all shares, which only init sees.
 func (fs *FS) rootAttr() fuse.Attr {
