@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/fstrace"
 	"github.com/quasidock/runwhp/internal/fuse"
 )
 
@@ -141,6 +142,7 @@ func (f *Fs) Notify(t *Transport, qi int) {
 // such as one that would have Windows fetch a file from the network, goes to
 // a worker all the same, so as not to hold up the vCPU.
 func (f *Fs) NotifyDeferred(t *Transport, qi int) func() {
+	kicked := fstrace.Start()
 	chains := f.take(t, qi)
 	if _, ok := f.Handler.(FsAsyncHandler); ok {
 		// Starting a request only passes it on, so the vCPU starts them
@@ -184,7 +186,11 @@ func (f *Fs) NotifyDeferred(t *Transport, qi int) func() {
 			first = i
 			continue
 		}
+		traceWorker.Add(1)
 		f.dispatch(ch)
+	}
+	if first >= 0 {
+		traceInline.Add(1)
 	}
 	if first < 0 {
 		return nil
@@ -193,7 +199,10 @@ func (f *Fs) NotifyDeferred(t *Transport, qi int) func() {
 	f.inflight.Add(1)
 	return func() {
 		f.Inline.Add(1)
+		start := fstrace.Start()
 		f.serve(ch)
+		traceServe.Since(start)
+		traceKick.Since(kicked)
 	}
 }
 
@@ -362,3 +371,11 @@ func (w *asyncWaiter) wait(d time.Duration) bool {
 		return false
 	}
 }
+
+// What RUNWHP_TRACE=fs counts of where requests are served.
+var (
+	traceInline = fstrace.NewCount("fs requests inline")
+	traceWorker = fstrace.NewCount("fs requests to workers")
+	traceServe  = fstrace.New("fs serve inline")
+	traceKick   = fstrace.New("fs kick to reply")
+)
