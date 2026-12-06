@@ -116,6 +116,11 @@ type Spec struct {
 	// signal that arrives first ends the container without starting it, as
 	// if the process had been killed by it.
 	WaitStart bool `json:"waitStart,omitempty"`
+	// StepEnd has init, once the process has ended, send Exited without
+	// Final and go on serving the root on RootPort until Control.Shutdown,
+	// so that a build step reads its changes from the guest that made
+	// them.
+	StepEnd bool `json:"stepEnd,omitempty"`
 	// HideMountPoints puts the mount points of Mounts in the init layer
 	// too, not only init's own, so they are no part of the writable
 	// layer's changes: a build step's, as BuildKit leaves a RUN step's
@@ -415,7 +420,8 @@ type Event struct {
 	Ended bool `json:"ended,omitempty"`
 	// Exited: the process has ended with Exit, or could not be started, as
 	// Error says. Init sends it once, last, just before it resets the
-	// machine.
+	// machine; with Spec.StepEnd, also once before, without Final, as the
+	// process ends.
 	Exited bool   `json:"exited,omitempty"`
 	Exit   int    `json:"exit,omitempty"`
 	Error  string `json:"error,omitempty"`

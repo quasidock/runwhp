@@ -13,12 +13,15 @@ import (
 // behind it.
 type Step struct {
 	Config *container.Config
-	// Process boots the guest for Config's process, which Run starts;
-	// else the guest serves its root's files until Close.
+	// Process boots the guest for Config's process, which Run starts; it
+	// serves its root's files once the process has ended, until Close.
+	// Without one, the guest serves them from the start.
 	Process bool
-	// Layer is the guest's writable layer; nil gives it an empty one in
-	// memory, for a guest that is only read from.
-	Layer *StepLayer
+	// Writable gives the guest a writable layer, a scratch disk of
+	// Config.StorageSize made as it boots and deleted as it stops, whose
+	// changes the guest serves as RootDiff. Without it, the guest's
+	// writable layer is an empty one in memory, for a guest only read from.
+	Writable bool
 	// IO takes the process's output.
 	IO BootIO
 }
@@ -27,8 +30,8 @@ type Step struct {
 // serve its files or to start its process.
 func BootStep(ctx context.Context, root string, s Step) (*Guest, error) {
 	layer := ReadyLayer(nil, false)
-	if s.Layer != nil {
-		layer = s.Layer.pending()
+	if s.Writable {
+		layer = StartLayer(ScratchPath(root), s.Config.StorageSize, true)
 	}
 	what := "the guest serving a build step's files"
 	if s.Process {

@@ -278,7 +278,10 @@ type Guest struct {
 	cancel  context.CancelFunc
 	done    chan guestResult
 	exited  chan struct{} // closed once the guest has stopped
-	logf    func(string, ...any)
+	// stepEnded has how a process guest's process ended, as init says
+	// while it goes on serving the root.
+	stepEnded chan guestResult
+	logf      func(string, ...any)
 }
 
 // Exited is closed once the guest has stopped.
@@ -332,7 +335,7 @@ func bootGuest(ctx context.Context, root string, cfg *container.Config, layer *P
 	// stop ends it.
 	vmCtx, cancel := context.WithCancel(context.Background())
 	proxy := NewSignalProxy(cancel, logf)
-	g := &Guest{queue: proxy.queue, layer: layer, process: process, cancel: cancel, done: make(chan guestResult, 1), exited: make(chan struct{}), logf: logf}
+	g := &Guest{queue: proxy.queue, layer: layer, process: process, cancel: cancel, done: make(chan guestResult, 1), exited: make(chan struct{}), stepEnded: make(chan guestResult, 1), logf: logf}
 	ready := make(chan struct{})
 	var once sync.Once
 	hooks := bootHooks{
@@ -343,6 +346,16 @@ func bootGuest(ctx context.Context, root string, cfg *container.Config, layer *P
 	switch {
 	case process:
 		o, hooks.waitStart = guestOpts{}, true
+		hooks.stepEnded = func(st guestspec.Status) {
+			res := guestResult{code: st.Exit}
+			if st.Error != "" {
+				res.err = errors.New(st.Error)
+			}
+			select {
+			case g.stepEnded <- res:
+			default:
+			}
+		}
 	case opts != nil:
 		o = *opts
 	}
@@ -385,14 +398,17 @@ func (g *Guest) Dial(ctx context.Context) (io.ReadWriteCloser, error) {
 }
 
 // Run starts a process guest's process, and returns its exit code once it
-// ends, and the guest with it. If ctx ends first, Run stops the guest, and
-// returns 130.
+// ends, when the guest serves the root the process left, until Close. If
+// ctx ends first, Run stops the guest, and returns 130.
 func (g *Guest) Run(ctx context.Context) (int, error) {
 	if !g.process {
 		return guestspec.ExitRuntime, errors.New("the guest runs no process")
 	}
 	g.queue.send(guestspec.Control{Start: true})
 	select {
+	case res := <-g.stepEnded:
+		g.stepEnded <- res
+		return res.code, res.err
 	case res := <-g.done:
 		g.done <- res
 		return res.code, res.err
@@ -402,11 +418,19 @@ func (g *Guest) Run(ctx context.Context) (int, error) {
 	}
 }
 
-// Close stops the guest and lets go of its disks: a served guest is asked
-// to freeze its writable layer and volumes and stop, and waited for; a
-// process guest whose process has not ended is stopped at once.
+// Close stops the guest and lets go of its disks: a served guest, or a
+// process guest whose process has ended, is asked to freeze its writable
+// layer and volumes and stop, and waited for; a process guest whose process
+// has not ended is stopped at once.
 func (g *Guest) Close() {
-	if !g.process {
+	ended := false
+	select {
+	case res := <-g.stepEnded:
+		g.stepEnded <- res
+		ended = true
+	default:
+	}
+	if !g.process || ended {
 		g.queue.send(guestspec.Control{Shutdown: true})
 		select {
 		case res := <-g.done:

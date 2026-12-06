@@ -191,7 +191,16 @@ func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, e
 	// container cache what they give it.
 	startBreakers(&spec)
 	stamp("servers started")
-	return runProcess(&spec, user, ports, ctl, mem)
+	status, err := runProcess(&spec, user, ports, ctl, mem)
+	if err != nil || !spec.StepEnd {
+		return status, err
+	}
+	// A build step: its changes are read from here, through the root
+	// server, before the host asks init to end.
+	ctl.send(guestspec.Event{Exited: true, Exit: status.Exit, Error: status.Error})
+	stamp("step ended")
+	ctl.waitShutdown()
+	return status, nil
 }
 
 // shutdown resets the machine, if the host has not stopped it already.

@@ -76,6 +76,10 @@ type bootHooks struct {
 	// ended, if set, is called once the container's processes have ended,
 	// when the last of their output is still coming.
 	ended func()
+	// stepEnded, if set, boots the guest as a build step's
+	// (Spec.StepEnd): it is called with how the process ended, and init
+	// serves the root until asked to end.
+	stepEnded func(guestspec.Status)
 	// stopped, if set, is called once the guest has stopped, before its
 	// devices drain.
 	stopped func()
@@ -236,7 +240,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs,
 		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
-		WaitStart: hooks.waitStart, Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
+		WaitStart: hooks.waitStart, StepEnd: hooks.stepEnded != nil && opts.serve == "", Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
 		Privileged: cfg.Privileged, Caps: cfg.Caps(), NoNewPrivileges: cfg.NoNewPrivileges,
 		Seccomp: cfg.Seccomp(), Devices: cfg.Devices(),
 		MaskedPaths: cfg.MaskedPaths, ReadonlyPaths: cfg.ReadonlyPaths,
@@ -298,7 +302,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	}
 	guest, top := newGuestStats(proxy), newGuestTop(proxy)
 	freezer, limiter := newGuestFreezer(proxy), newGuestLimiter(proxy)
-	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
+	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
 	console := &virtio.Console{
 		Ports: []virtio.Port{
 			{Name: guestspec.PortStdout, Out: stdout},

@@ -169,10 +169,13 @@ type eventWriter struct {
 	onReady   func()
 	onStarted func(pid int)
 	onEnded   func()
-	onStats   func(*guestspec.GuestStats)
-	onTop     func(*guestspec.Processes)
-	onFreeze  func(*guestspec.Freeze)
-	onLimits  func(*guestspec.NewLimits)
+	// onStepEnded, with a build step's Exited that is not Final: its
+	// process has ended, and init serves its root.
+	onStepEnded func(guestspec.Status)
+	onStats     func(*guestspec.GuestStats)
+	onTop       func(*guestspec.Processes)
+	onFreeze    func(*guestspec.Freeze)
+	onLimits    func(*guestspec.NewLimits)
 	// onFinal, when Exited says init has nothing left to do; onBooted,
 	// when the guest has booted: init is ready, or has started the
 	// container's process.
@@ -206,6 +209,9 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 				if ev.Final && w.onFinal != nil {
 					w.onFinal()
 				}
+				if !ev.Final && w.onStepEnded != nil {
+					w.onStepEnded(w.status)
+				}
 			case ev.Ready && w.onReady != nil:
 				w.onReady()
 			case ev.Started && w.onStarted != nil:
@@ -238,6 +244,8 @@ func (w *eventWriter) trace(ev *guestspec.Event) {
 		boottrace.Mark("event started")
 	case ev.Ended:
 		boottrace.Mark("event ended")
+	case ev.Exited && !ev.Final:
+		boottrace.Mark("event step ended")
 	case ev.Exited:
 		boottrace.Mark("event exited")
 		if w.startedAt != 0 {

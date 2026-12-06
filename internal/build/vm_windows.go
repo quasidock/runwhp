@@ -122,9 +122,7 @@ func client(g *vmm.Guest, name string) *rootfs.Client {
 
 // Step is Worker's: a guest on s.Layers with a writable layer of its own,
 // which Fill puts files into and Run's process changes, and then the
-// changes read back as a layer, by the same guest for a copy, and by a
-// second one, on the same writable layer, after a process, since a
-// guest stops when its process does.
+// changes read back as a layer, by the same guest.
 func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 	cfg := v.config(s.Layers)
 	if s.Run != nil {
@@ -136,29 +134,20 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 		return Layer{}, err
 	}
 	rec := buildtrace.From(ctx)
-	end := rec.Span("format")
-	rw, err := vmm.NewStepLayer(v.Root, v.StorageSize)
-	end()
-	if err != nil {
-		return Layer{}, err
-	}
-	defer rw.Close()
-	step := vmm.Step{Config: cfg, Process: s.Run != nil, Layer: rw}
+	step := vmm.Step{Config: cfg, Process: s.Run != nil, Writable: true}
 	if s.Run != nil {
 		step.IO = vmm.BootIO{Stdout: s.Run.Output, Stderr: s.Run.Output}
 	}
-	end = rec.Span("boot")
+	end := rec.Span("boot")
 	g, err := vmm.BootStep(ctx, v.Root, step)
 	end()
 	if err != nil {
 		return Layer{}, err
 	}
 	defer func() {
-		if g != nil {
-			end := rec.Span("close")
-			g.Close()
-			end()
-		}
+		end := rec.Span("close")
+		g.Close()
+		end()
 	}()
 	if s.Fill != nil {
 		end := rec.Span("fill")
@@ -172,22 +161,11 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 		end := rec.Span("run")
 		code, err := g.Run(ctx)
 		end()
-		end = rec.Span("close")
-		g.Close()
-		end()
-		g = nil
 		if err != nil {
 			return Layer{}, err
 		}
 		if code != 0 {
 			return Layer{}, &ExitError{Code: code}
-		}
-		// The changes, from a guest on the layer the process left.
-		end = rec.Span("boot2")
-		g, err = vmm.BootStep(ctx, v.Root, vmm.Step{Config: v.config(s.Layers), Layer: rw})
-		end()
-		if err != nil {
-			return Layer{}, err
 		}
 	}
 	end = rec.Span("import")
