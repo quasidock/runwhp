@@ -131,6 +131,45 @@ func TestFloor(t *testing.T) {
 		tm("basic", func() error { return setBasic(h, now, now, 0) })
 		tm("close", closeH)
 	})
+	// The same with the metadata and the close on another goroutine, as
+	// the closers do: what that does to the next create.
+	bg := make(chan windows.Handle, 64)
+	done := make(chan struct{})
+	go func() {
+		for h := range bg {
+			setEA(h, eaSet)
+			setBasic(h, now, now, 0)
+			windows.CloseHandle(h)
+		}
+		close(done)
+	}()
+	run("folded-bg", func(p path, tm func(string, func() error)) {
+		tm("create", func() (err error) {
+			h, _, err = open(p, access|windows.FILE_WRITE_EA, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE, windows.FILE_ATTRIBUTE_NORMAL, ea)
+			return err
+		})
+		tm("write", write)
+		bg <- h
+	})
+	run("noEA-bg", func(p path, tm func(string, func() error)) {
+		tm("create", func() (err error) {
+			h, _, err = open(p, access|windows.FILE_WRITE_EA, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE, windows.FILE_ATTRIBUTE_NORMAL, nil)
+			return err
+		})
+		tm("write", write)
+		bg <- h
+	})
+	close(bg)
+	<-done
+	run("negative-lookup", func(p path, tm func(string, func() error)) {
+		tm("query", func() error {
+			if _, err := statPath(p); err == nil {
+				return fmt.Errorf("%s exists", p)
+			}
+			return nil
+		})
+	})
+
 	// Removing: what unlink does today, and with the type checked by the
 	// open's options.
 	files := func(variant string) []path {

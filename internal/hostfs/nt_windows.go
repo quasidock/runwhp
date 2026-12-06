@@ -563,6 +563,8 @@ var (
 	traceInfoOther   = fstrace.New("win setInfo other")
 	traceWatchRecord = fstrace.NewCount("watch records")
 	traceWatchOwn    = fstrace.NewCount("watch records own")
+	traceDirMissing  = fstrace.NewCount("lookups known missing")
+	traceDirAttr     = fstrace.NewCount("directory attrs kept")
 )
 
 func traceCreate(disposition uint32, ea []byte) *fstrace.Hist {

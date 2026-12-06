@@ -27,6 +27,9 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 	if n == fs.root || n.share.ReadOnly {
 		return fuse.Attr{}, fuse.EROFS
 	}
+	if n.dir {
+		defer fs.dropDirAttr(n)
+	}
 	fs.settle(n.key) // so that what is pending cannot overwrite this later
 	const timeBits = fuse.SetAtime | fuse.SetMtime | fuse.SetAtimeNow | fuse.SetMtimeNow
 	access := uint32(statAccess)
@@ -186,9 +189,17 @@ func (fs *FS) create(c fuse.Context, parent uint64, name string, mode uint32, rd
 	}
 	end := fs.mine([]path{target})
 	defer func() { end() }()
+	done := fs.adding(p, baseName(target))
 	h, _, err := open(target, access, windows.FILE_CREATE, options, attrs, ea)
+	done(err == nil)
 	if err != nil {
-		return fuse.Entry{}, errno(err)
+		err = errno(err)
+		if errors.Is(err, fuse.EEXIST) {
+			fs.mu.Lock()
+			fs.staleLocked(p, baseName(target))
+			fs.mu.Unlock()
+		}
+		return fuse.Entry{}, err
 	}
 	defer closeHandle(h)
 	if then != nil {
@@ -205,7 +216,13 @@ func (fs *FS) create(c fuse.Context, parent uint64, name string, mode uint32, rd
 	}
 	end(st.key)
 	end = func(...fileID) {}
-	return fs.entry(p, baseName(target), &st), nil
+	e := fs.entry(p, baseName(target), &st)
+	fs.mu.Lock()
+	if n := fs.nodes[e.Node]; n != nil && options == windows.FILE_DIRECTORY_FILE {
+		fs.knowNewDirLocked(n)
+	}
+	fs.mu.Unlock()
+	return e, nil
 }
 
 func (fs *FS) Mkdir(c fuse.Context, parent uint64, name string, mode uint32) (fuse.Entry, error) {
@@ -397,6 +414,10 @@ func (fs *FS) unlink(parent uint64, name string, dir bool) error {
 	}
 	fs.mu.Lock()
 	fs.forgetKeyLocked(p.share, &st)
+	fs.changedLocked(p, baseName(target))
+	if isDir {
+		fs.untrackPathLocked(target)
+	}
 	fs.mu.Unlock()
 	return nil
 }
@@ -455,6 +476,13 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 		}
 		return fuse.EISDIR
 	}
+	renamed := false
+	done := fs.adding(np, baseName(dst))
+	defer func() {
+		if !renamed {
+			done(false)
+		}
+	}()
 	f := uint32(windows.FILE_RENAME_POSIX_SEMANTICS | windows.FILE_RENAME_IGNORE_READONLY_ATTRIBUTE)
 	if replace {
 		f |= windows.FILE_RENAME_REPLACE_IF_EXISTS
@@ -482,10 +510,17 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 	}
 	end(st.key)
 	end = func(...fileID) {}
+	renamed = true
+	done(true)
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	if oldErr == nil && old.key != st.key {
 		fs.forgetKeyLocked(p.share, &old)
+	}
+	if st.isDir() || (oldErr == nil && old.isDir()) {
+		fs.forgetDirsLocked() // the paths of what lay under them changed
+	} else {
+		fs.changedLocked(p, baseName(src))
 	}
 	if n := fs.byKey[nodeKey{p.share, st.key}]; n != nil && n.parent != nil {
 		fs.moveLocked(n, np, baseName(dst))
@@ -524,8 +559,17 @@ func (fs *FS) Link(c fuse.Context, id, newParent uint64, newName string) (fuse.E
 		return fuse.Entry{}, errno(err)
 	}
 	defer closeHandle(h)
-	if err := setInfo(h, classLink, nameInfo(0, dst)); err != nil {
-		return fuse.Entry{}, errno(err)
+	done := fs.adding(np, baseName(dst))
+	err = setInfo(h, classLink, nameInfo(0, dst))
+	done(err == nil)
+	if err != nil {
+		err = errno(err)
+		if errors.Is(err, fuse.EEXIST) {
+			fs.mu.Lock()
+			fs.staleLocked(np, baseName(dst))
+			fs.mu.Unlock()
+		}
+		return fuse.Entry{}, err
 	}
 	st, err := statHandle(h)
 	if err != nil {

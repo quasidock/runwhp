@@ -177,13 +177,26 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 	}
 	access, fallback := fs.openAccess(flags)
 	end := fs.mine([]path{target})
+	done := fs.adding(p, baseName(target))
 	h, created, err := open(target, access, disposition, windows.FILE_NON_DIRECTORY_FILE, windows.FILE_ATTRIBUTE_NORMAL, ea)
 	if err != nil && fallback != 0 && errors.Is(errno(err), fuse.EACCES) {
 		h, created, err = open(target, fallback, disposition, windows.FILE_NON_DIRECTORY_FILE, windows.FILE_ATTRIBUTE_NORMAL, ea)
 	}
+	done(err == nil && created)
 	if err != nil {
 		end()
-		return fuse.Entry{}, 0, errno(err)
+		err = errno(err)
+		if errors.Is(err, fuse.EEXIST) {
+			fs.mu.Lock()
+			fs.staleLocked(p, baseName(target))
+			fs.mu.Unlock()
+		}
+		return fuse.Entry{}, 0, err
+	}
+	if !created {
+		fs.mu.Lock()
+		fs.staleLocked(p, baseName(target))
+		fs.mu.Unlock()
 	}
 	if !created && flags&fuse.OTrunc != 0 {
 		if err := truncate(h, 0); err != nil {

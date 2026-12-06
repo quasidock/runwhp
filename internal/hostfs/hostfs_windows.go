@@ -67,6 +67,15 @@ type node struct {
 	// slow is set when the file's last stat said Windows may have to fetch
 	// its data before it can be opened or read.
 	slow bool
+	// What runwhp knows of a directory, while a watcher runs; see
+	// dircache_windows.go. names counts the names in a directory the guest
+	// made, by fold, dattr is its attributes as kept at dattrAt, dpath its
+	// folded host path while fs.dirs has it, and dgen counts its changes.
+	names   map[string]int
+	dattr   fuse.Attr
+	dattrAt time.Time
+	dpath   string
+	dgen    uint64
 }
 
 type nodeKey struct {
@@ -132,6 +141,13 @@ type FS struct {
 	pend   map[fileID]*pending
 	npend  atomic.Int32
 	closer closer
+
+	// dirs holds the directories runwhp knows of, by folded host path;
+	// dirsUp counts the shares watched, and dirsOff is set once a watch
+	// ends. See dircache_windows.go.
+	dirs    map[string]*node
+	dirsUp  atomic.Int32
+	dirsOff atomic.Bool
 }
 
 // New opens the shares. logf, when set, reports problems the guest only
@@ -149,6 +165,7 @@ func New(shares []Share, logf func(format string, a ...any)) (*FS, error) {
 		opens:   map[fileID]int{},
 		fresh:   map[fileID]*handle{},
 		pend:    map[fileID]*pending{},
+		dirs:    map[string]*node{},
 		own:     owned{files: map[fileID]*ownOp{}, names: map[string]*ownOp{}, contents: map[string]*ownOp{}, changing: map[string]time.Time{}},
 	}
 	if fs.logf == nil {
@@ -381,6 +398,7 @@ func (fs *FS) statKnown(p *node, target path) (fileStat, error) {
 func (fs *FS) reapLocked(n *node) {
 	for n != nil && !n.pinned && n.lookups == 0 && n.kids == 0 {
 		delete(fs.nodes, n.id)
+		fs.untrackLocked(n)
 		if fs.byName[n.nameKey()] == n {
 			delete(fs.byName, n.nameKey())
 		}
@@ -439,6 +457,15 @@ func (fs *FS) Lookup(c fuse.Context, parent uint64, name string) (fuse.Entry, er
 	if c.Replay {
 		if e, err, ok := fs.replayLookup(p, target); ok {
 			return e, err
+		}
+	}
+	if !c.Replay {
+		fs.mu.Lock()
+		missing := fs.missingLocked(p, baseName(target))
+		fs.mu.Unlock()
+		if missing {
+			traceDirMissing.Add(1)
+			return fuse.Entry{}, fuse.ENOENT
 		}
 	}
 	st, err := fs.statKnown(p, target)
@@ -501,6 +528,12 @@ func (fs *FS) getattr(id uint64) (fuse.Attr, error) {
 			return fs.attr(&st), nil
 		}
 	}
+	a, gen, ok := fs.dirAttr(n)
+	if ok {
+		traceDirAttr.Add(1)
+		return a, nil
+	}
+	at := time.Now()
 	// By name, as statKnown, when the file is the one the node is.
 	st, keyed, err := statName(p)
 	if err == nil && !keyed {
@@ -520,7 +553,11 @@ func (fs *FS) getattr(id uint64) (fuse.Attr, error) {
 	fs.mu.Lock()
 	n.slow = st.recalls()
 	fs.mu.Unlock()
-	return fs.attr(&st), nil
+	a = fs.attr(&st)
+	if n.dir {
+		fs.keepDirAttr(n, a, at, gen)
+	}
+	return a, nil
 }
 
 // rootAttr describes the root of all shares, which only init sees.

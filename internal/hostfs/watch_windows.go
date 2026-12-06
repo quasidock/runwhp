@@ -292,6 +292,13 @@ func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 	root := ntPath(dir)
 	ext := procReadDirectoryChangesEx.Find() == nil
 	buf := make([]byte, notifyBuffer)
+	// What runwhp knows of directories is good only while each share's
+	// watch runs, from the first read on; see dircache_windows.go.
+	up := false
+	defer func() {
+		w.fs.dirsOff.Store(true)
+		w.fs.forgetDirs()
+	}()
 	for ctx.Err() == nil {
 		ov := windows.Overlapped{HEvent: ev}
 		err := w.read(h, buf, &ov, !sh.File, ext)
@@ -306,6 +313,10 @@ func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 		if err != nil {
 			return err
 		}
+		if !up {
+			up = true
+			w.fs.dirsUp.Add(1)
+		}
 		var n uint32
 		if err := windows.GetOverlappedResult(h, &ov, &n, true); err != nil {
 			if errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
@@ -315,6 +326,7 @@ func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 		}
 		seen := time.Now()
 		if n == 0 {
+			w.fs.forgetDirs()
 			w.mu.Lock()
 			if w.stats.Overflows == 0 {
 				w.fs.logf("watching %s: more changes at once than Windows keeps; some are lost", sh.Path)
@@ -378,6 +390,7 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 		e.path = strings.Join(parts, "/")
 		e.dir = string(full[:strings.LastIndexByte(string(full), '\\')])
 		w.fs.noteChanging(e.dir)
+		w.fs.nameAppeared(&e)
 	}
 	own := func() bool {
 		traceWatchOwn.Add(1)
@@ -544,6 +557,9 @@ func typeOf(attrs, tag uint32) uint32 {
 func (w *watcher) add(evs []hostEvent) {
 	if len(evs) == 0 {
 		return
+	}
+	for i := range evs {
+		w.fs.hostChanged(&evs[i])
 	}
 	w.mu.Lock()
 	room := watchPendingMax - len(w.pending)
