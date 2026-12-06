@@ -164,6 +164,8 @@ func realMain(args []string) int {
 		return cmdSupervise(args[1:])
 	case "__volume":
 		return cmdVolumeServer(args[1:])
+	case "__build-worker":
+		return cmdBuildWorker(args[1:])
 	case "daemon":
 		return cmdDaemon(args[1:])
 	case "docker-api":

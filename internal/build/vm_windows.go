@@ -42,6 +42,63 @@ type VM struct {
 	// Kernel is the kernel to boot, if not runwhp's own.
 	Kernel string
 	Debug  bool
+	// Spawn, if set, starts a worker process, whose guests run beside
+	// this process's: Fork's.
+	Spawn func(ctx context.Context) (GuestHost, error)
+
+	host GuestHost // where the guests boot; nil for this process
+}
+
+// GuestHost boots a VM's guests in a process of its own: a process runs
+// one guest at a time.
+type GuestHost interface {
+	Boot(ctx context.Context, s vmm.Step) (StepGuest, error)
+	Close() error
+}
+
+// StepGuest is a guest a step boots, as vmm.Guest is.
+type StepGuest interface {
+	// Dial connects to the guest's root server.
+	Dial(ctx context.Context) (io.ReadWriteCloser, error)
+	// Run runs the guest's process, and returns its exit code.
+	Run(ctx context.Context) (int, error)
+	// Close stops the guest.
+	Close()
+}
+
+// boot boots s, on v's host.
+func (v *VM) boot(ctx context.Context, s vmm.Step) (StepGuest, error) {
+	if v.host != nil {
+		return v.host.Boot(ctx, s)
+	}
+	g, err := vmm.BootStep(ctx, v.Root, s)
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// Fork is Forker's: a VM whose guests boot in a worker process Spawn
+// starts.
+func (v *VM) Fork(ctx context.Context) (Worker, error) {
+	if v.Spawn == nil {
+		return nil, errors.New("this build cannot start worker processes")
+	}
+	h, err := v.Spawn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("starting a build worker: %w", err)
+	}
+	w := *v
+	w.host = h
+	return &w, nil
+}
+
+// Close ends a forked VM's worker process.
+func (v *VM) Close() error {
+	if v.host != nil {
+		return v.host.Close()
+	}
+	return nil
 }
 
 // Image is Worker's.
@@ -90,7 +147,7 @@ func (v *VM) Open(ctx context.Context, layers []string) (SourceRoot, error) {
 		return nil, err
 	}
 	end := buildtrace.From(ctx).Span("open-boot")
-	g, err := vmm.BootStep(ctx, v.Root, vmm.Step{Config: cfg})
+	g, err := v.boot(ctx, vmm.Step{Config: cfg})
 	end()
 	if err != nil {
 		return nil, err
@@ -101,7 +158,7 @@ func (v *VM) Open(ctx context.Context, layers []string) (SourceRoot, error) {
 // guestRoot is a guest's root, closed with its guest.
 type guestRoot struct {
 	*rootfs.Client
-	g *vmm.Guest
+	g StepGuest
 }
 
 func (r *guestRoot) Close() error {
@@ -110,7 +167,7 @@ func (r *guestRoot) Close() error {
 }
 
 // client reaches g's root.
-func client(g *vmm.Guest, name string) *rootfs.Client {
+func client(g StepGuest, name string) *rootfs.Client {
 	return &rootfs.Client{Name: name, Dial: func(ctx context.Context) (io.ReadWriteCloser, *bufio.Reader, error) {
 		conn, err := g.Dial(ctx)
 		if err != nil {
@@ -139,7 +196,7 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 		step.IO = vmm.BootIO{Stdout: s.Run.Output, Stderr: s.Run.Output}
 	}
 	end := rec.Span("boot")
-	g, err := vmm.BootStep(ctx, v.Root, step)
+	g, err := v.boot(ctx, step)
 	end()
 	if err != nil {
 		return Layer{}, err
