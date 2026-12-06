@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 39** (2026-12-07): reliability. The e2e matrix, all four
+  configurations with nerdctl's tests, passed three times in a row, where
+  iteration 38's never passed twice. A file just written in a bind mount
+  could show mode `0755` for an instant, and a directory just written
+  could not be moved: a stat raced the write of a new file's owner and
+  mode, and a move raced the guest's late releases. A guest's SYN for a
+  connection the stack held in TIME-WAIT now reuses it at once, rather
+  than waiting a second for its retry, and DNS on a user-defined network
+  answers with replicas started since its last look. The e2e tests give
+  up on a runwhp that does not end, with a dump of it. See [Iteration 39
+  results](#iteration-39-results).
 - **Iteration 38** (2026-12-06): build speed. Ten `RUN echo` steps build in
   1.28 s rather than 7.24, where Docker's BuildKit in WSL takes 3.98;
   ten one-file COPYs in 0.89 s rather than 1.08, and two stages of `RUN
@@ -3773,3 +3784,86 @@ Against the targets: 10 `RUN` takes a third of Docker's time; the small
 cold build 0.72 of iteration 37's, its runs spread by `apk`'s downloads
 (1.4-8.4 s); cached builds and `run` the same. The two stages take 2.67 s
 one at a time with `RUNWHP_BUILD_WORKERS=1`.
+
+## Iteration 39 results
+
+Iteration 39 made the e2e matrix pass three times in a row, the
+iteration's target: all four configurations, the default, `--cpus=1`,
+`--cpus=16` and WSL's kernel, each with nerdctl's tests apart. Iteration
+38's matrix had passed only every other run. Every failure on the way
+was found and fixed, not retried; the order below is the commits'.
+
+- **A new file's mode, `0755` for an instant.** A file the guest creates
+  gets its owner and mode written as it closes. A GETATTR, LOOKUP or
+  READDIRPLUS that stat'ed it on Windows before that write, and looked
+  for what was pending after it, found neither and gave Windows's
+  `0755`, which the guest then cached: `TestBindOwner` in iteration 38's
+  matrix. Whatever stats such a file now holds its pending from the stat
+  to the reply. The same code lost a mode changed as an fsync wrote the
+  pending, and a pending left on a handle just closed.
+- **A directory just written, not moved.** The guest sends a file's
+  release in the background after it is closed, and it can reach the
+  host after a `mv` of its directory, which Windows refuses while the
+  file is open: `TestBindRenameAfterWrite`. A move Windows refuses is now
+  tried again, as the releases come, for up to 2 s.
+- **A reconnect from the same port.** gVisor gives a SYN for a
+  connection in TIME-WAIT only to a listener, which runwhp's forwarder
+  is not: a guest connecting again from the port it just used, to a
+  server that closed first, waited a second for its SYN's retry, and was
+  refused if it came as the TIME-WAIT ended (`TestNetworkPortReuse`). Such
+  a SYN now ends the connection in TIME-WAIT and goes to the forwarder;
+  the reset the stack would send the guest as it ends it, after which
+  Linux sends its SYN again, is dropped. The first matrix run after the
+  fix found that resend.
+- **DNS behind a scale.** A container's DNS answered a name it knew from
+  a snapshot of the network up to 2 s old, and once more while it read
+  the network again: under the matrix's load `TestComposeScale` saw one
+  of three replicas for 5 s. It now reads the network again before
+  answering whenever its snapshot is older than 250 ms.
+- **A runwhp that does not end.** The runwhp that hung in ExitProcess in
+  iteration 36's matrix, which nothing could end, held its configuration
+  up for 150 minutes. The tests' runs now fail after 10 minutes,
+  `RUNWHP_E2E_CMD_TIMEOUT`, with the process's threads and handles and a
+  minidump in `out\e2e-hangs`. runwhp logs what Windows answers as it
+  deletes a partition, its vCPUs and the guest's memory, which it had
+  dropped, and `RUNWHP_TRACE=boot` times both; the resume notification
+  is no longer left registered at exit. In an hour of the command that
+  hung, 1,160 runs at 16 vCPUs beside two busy guests, none hung.
+
+Left out, as the user chose: the receive window that keeps about 3 in
+100 transfers between containers at 84 KiB, the one 60 s stall of
+iteration 32, and BuildKit's and the shared volumes' flakes at 16 vCPUs,
+none of which the matrix showed this time.
+
+Commits on `dev`: the pending race; directory moves; TIME-WAIT reuse; the
+teardown's diagnostics; the tests' guard; the reset dropped; DNS.
+
+**Checks.** Each fix has a unit test that failed on iteration 38's code:
+seams in hostfs drive the stat, READDIRPLUS, fsync and closed-handle
+races and a late release; a second gVisor stack reconnects around a
+TIME-WAIT's end and counts resets; a directory sees a replica join. Under
+load, beside two busy 6-vCPU guests: `TestBindOwner`,
+`TestBindRenameAfterWrite` and `TestBindTarMetadata` passed 30 times
+each at one vCPU and at 16; `TestNetworkPortReuse`, which now reconnects
+before, as and after the TIME-WAIT ends and fails on any SYN sent again,
+100 times at 16 vCPUs and, after the reset was dropped, 100 at one and
+50 at 16. Iteration 38's build resent two or three of its six SYNs every
+run.
+
+The matrix ran five times. The first ran nerdctl's tests with TMP on the
+Dev Drive, where its snapshotter cannot start, a mistake in the script
+that ran it; its other configurations passed. The second failed
+`TestNetworkPortReuse` at one vCPU, the resend above, and
+`TestComposeScale`, DNS. The last three, after both fixes, passed whole,
+313 tests in each configuration, one more than iteration 38's, the
+guard's own.
+
+**Benchmarks**, against iteration 38's build, run for run:
+
+| | Iteration 38 | Iteration 39 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true`, median of 25 | 169 ms | 168 ms |
+| `tar -x` of 10,000 files, NTFS bind mount, median of 5 | 13.58 s | 13.48 s |
+| `rm -rf` of them | 3.28 s | 3.19 s |
+| `tar -x`, Dev Drive, median of 7 | 10.65 s | 10.63 s |
+| `rm -rf` of them | 2.38 s | 2.40 s |

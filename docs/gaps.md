@@ -148,6 +148,10 @@
   looking at once may find it still open, with the time it was written,
   or not read-only yet, and cannot rename a directory it lies in until
   then. Within the container nothing shows it.
+- Windows refuses to move a directory with a file under it open: the
+  container's move of one is tried again for 2 s, for files it has just
+  closed, and then fails with `EACCES` if it still holds one open, where
+  Linux moves it.
 - While the folder watcher runs, a name the container looks up in a
   directory it made is known missing without asking Windows, and a
   directory's attributes are kept for a second: a file a Windows program
@@ -225,16 +229,6 @@
   containers takes 0.6-0.9 s rather than 0.15: the receiving guest keeps
   its window at 84 KiB, under two segments, for the whole transfer, with no
   loss.
-- TestNetworkPortReuse failed twice in iteration 36's e2e matrix, at 16
-  vCPUs, before and after its TIME-WAIT went to 200 ms: one of four
-  connections from the same port to the host got no answer, and took no
-  longer than the rest. It did not fail again in 6 runs of that
-  configuration. Its loop beside loaded guests failed once in 228 tries
-  with a TIME-WAIT of a second, as a reset as it ends would, and not in
-  180 with 200 ms. The test now reports each connection.
-- The stack keeps a connection it closed first in TIME-WAIT for 200 ms: a
-  guest that connects again from the same port to the same place sooner
-  waits a second, for its SYN's second try.
 - A `--rm` container whose runwhp died is removed, with its anonymous
   volumes, only when something lists the containers.
 - A runwhp did not end once, in iteration 36's e2e matrix: `run --rm
@@ -244,7 +238,12 @@
   never returned. Neither `taskkill /F` nor ending its parent ended it;
   it kept one thread and its 260 handles, its output's pipe among them,
   so the test waiting to read it waited too. Without a kernel debugger,
-  what it waits on is not known; the matrix had not shown it before.
+  what it waits on is not known; the matrix had not shown it before, nor
+  since, and 1,160 runs of the same command in an hour at 16 vCPUs, beside
+  two busy guests, ended each time. The e2e tests now give up on a runwhp
+  after 10 minutes and leave a minidump of it in `out/e2e-hangs`, and
+  runwhp logs what Windows answers as it deletes the partition and frees
+  the guest's memory.
 - `network connect` and `disconnect` refuse a running container: its VM
   cannot take or give up a network device while it runs. A created
   container's VM is booted again for them.

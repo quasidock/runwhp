@@ -2281,6 +2281,11 @@ test, measure the machine's CPU, memory or bandwidth, or look at what is
 global to the user's store or the machine, run first, one at a time.
 `RUNWHP_E2E_SERIAL=1` runs every test alone.
 
+A runwhp the tests wait on that has not ended in 10 minutes, or
+`RUNWHP_E2E_CMD_TIMEOUT`, fails its test with what it wrote so far, and
+leaves a minidump of its threads and handles in `out\e2e-hangs`, rather
+than holding the run up for the binary's timeout.
+
 `test/e2e/matrix.sh`, from Git Bash, builds the tests once and runs them
 in each configuration, the default, `--cpus=1`, `--cpus=16` and WSL's
 kernel, keeping go test's JSON for each in `out\e2e`, and prints each

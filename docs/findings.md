@@ -1389,3 +1389,33 @@
   `TestBindRenameAfterWrite`'s `mv` of a directory just written was
   refused once, as a file under it was still held, and never in 30 runs
   alone.
+- **Whatever stats a file with something pending must hold it across the
+  stat and the overlay:** a closer that wrote the pending between them, and
+  dropped it, left neither, `0755`; a seam between the two showed it every
+  time. A READDIRPLUS was the widest window, sending entries of a listing
+  taken before a file's metadata was written, after it was dropped. The
+  same code dropped a mode set as an fsync wrote the pending, and a pending
+  left on a handle the closer had just closed.
+- **A RELEASE can come after the next request:** the guest sends it in the
+  background once close(2) returns, and the device serves a kick's first
+  request on the vCPU and the rest on workers, in whatever order they
+  finish. A directory moved just after its files were closed could still
+  have one open on the host; draining the closers waits only for releases
+  already served.
+- **gVisor gives a SYN for a connection in TIME-WAIT only to a listener,**
+  and the forwarder is not one: iteration 38's build held two or three of
+  TestNetworkPortReuse's six reconnects for the guest's retry a second on,
+  every run, each counted by the guest as `TCPSynRetrans`; one that came
+  as the TIME-WAIT ended was refused. `Abort` takes a connection in
+  TIME-WAIT out of the stack at once. Linux in SYN-SENT ignores the reset
+  it sends, as it acknowledges nothing the new connection sent, but then
+  sends its SYN again a few milliseconds on, in case it ignored something
+  it should not have: the stack drops that reset.
+- **DNS on a user-defined network answered from a snapshot up to 2 s
+  old** for a name it knew: a service scaled to three resolved to one
+  address for 5 s under the e2e matrix's load, where each `exec` asking
+  took seconds.
+- **A process that `TerminateProcess` cannot end blocks `exec.Cmd.Wait`
+  for good,** as it waits on the process before anything else; a context
+  or `WaitDelay` does not help. Only a goroutine left waiting, with a
+  deadline beside it, does.
