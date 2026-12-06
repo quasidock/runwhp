@@ -15,12 +15,15 @@ import (
 //
 // PowerRegisterSuspendResumeNotification with a callback works in a process
 // with no window and no console, as a container's background runwhp is. The
-// callback runs on a thread of the system's; registering once per process
-// keeps to the one callback windows.NewCallback has to make.
+// callback runs on a thread of the system's; it is made once per process,
+// as windows.NewCallback makes a limited number, and registered while a
+// guest wants it: a process ends with none registered, so that Windows has
+// no callback of its to tear down as it exits.
 
 var (
-	powrprof                                   = windows.NewLazySystemDLL("powrprof.dll")
-	procPowerRegisterSuspendResumeNotification = powrprof.NewProc("PowerRegisterSuspendResumeNotification")
+	powrprof                                     = windows.NewLazySystemDLL("powrprof.dll")
+	procPowerRegisterSuspendResumeNotification   = powrprof.NewProc("PowerRegisterSuspendResumeNotification")
+	procPowerUnregisterSuspendResumeNotification = powrprof.NewProc("PowerUnregisterSuspendResumeNotification")
 )
 
 const (
@@ -39,6 +42,11 @@ var resume struct {
 	once   sync.Once
 	err    error
 	params deviceNotifySubscribeParameters // kept alive while registered
+
+	// reg is held while the callback is registered or unregistered, and
+	// guards handle, which is 0 while it is not. Unregistering waits for
+	// a callback running, which takes mu: reg is never taken with mu.
+	reg    sync.Mutex
 	handle uintptr
 
 	mu   sync.Mutex
@@ -51,6 +59,10 @@ var resume struct {
 func onResume(f func()) (stop func(), err error) {
 	resume.once.Do(func() {
 		if err := procPowerRegisterSuspendResumeNotification.Find(); err != nil {
+			resume.err = err
+			return
+		}
+		if err := procPowerUnregisterSuspendResumeNotification.Find(); err != nil {
 			resume.err = err
 			return
 		}
@@ -69,23 +81,36 @@ func onResume(f func()) (stop func(), err error) {
 			}
 			return 0
 		})
-		r, _, _ := procPowerRegisterSuspendResumeNotification.Call(deviceNotifyCallback,
-			uintptr(unsafe.Pointer(&resume.params)), uintptr(unsafe.Pointer(&resume.handle)))
-		if r != 0 {
-			resume.err = fmt.Errorf("registering for resume notifications: %w", windows.Errno(r))
-		}
 	})
 	if resume.err != nil {
 		return func() {}, resume.err
+	}
+	resume.reg.Lock()
+	if resume.handle == 0 {
+		r, _, _ := procPowerRegisterSuspendResumeNotification.Call(deviceNotifyCallback,
+			uintptr(unsafe.Pointer(&resume.params)), uintptr(unsafe.Pointer(&resume.handle)))
+		if r != 0 {
+			resume.handle = 0
+			resume.reg.Unlock()
+			return func() {}, fmt.Errorf("registering for resume notifications: %w", windows.Errno(r))
+		}
 	}
 	resume.mu.Lock()
 	id := resume.next
 	resume.next++
 	resume.fns[id] = f
 	resume.mu.Unlock()
+	resume.reg.Unlock()
 	return func() {
+		resume.reg.Lock()
+		defer resume.reg.Unlock()
 		resume.mu.Lock()
 		delete(resume.fns, id)
+		last := len(resume.fns) == 0
 		resume.mu.Unlock()
+		if last && resume.handle != 0 {
+			procPowerUnregisterSuspendResumeNotification.Call(resume.handle)
+			resume.handle = 0
+		}
 	}, nil
 }

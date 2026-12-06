@@ -290,7 +290,10 @@ func (p *Partition) Setup() error {
 	return check("WHvSetupPartition", r)
 }
 
-func (p *Partition) Close() { procDeletePartition.Call(p.h) }
+func (p *Partition) Close() error {
+	r, _, _ := procDeletePartition.Call(p.h)
+	return check("WHvDeletePartition", r)
+}
 
 func (p *Partition) MapGpa(host uintptr, gpa, size uint64, flags uint32) error {
 	r, _, _ := procMapGpaRange.Call(p.h, host, uintptr(gpa), uintptr(size), uintptr(flags))
@@ -321,7 +324,10 @@ func (p *Partition) CreateVP(index uint32) error {
 	return check("WHvCreateVirtualProcessor", r)
 }
 
-func (p *Partition) DeleteVP(index uint32) { procDeleteVP.Call(p.h, uintptr(index)) }
+func (p *Partition) DeleteVP(index uint32) error {
+	r, _, _ := procDeleteVP.Call(p.h, uintptr(index))
+	return check("WHvDeleteVirtualProcessor", r)
+}
 
 func (p *Partition) Run(index uint32, ctx *ExitContext) error {
 	r, _, _ := procRunVP.Call(p.h, uintptr(index), uintptr(unsafe.Pointer(ctx)), unsafe.Sizeof(*ctx))
@@ -438,8 +444,11 @@ func ResetMemory(addr uintptr, size uint64) error {
 	return nil
 }
 
-func FreeMemory(addr uintptr) {
-	procVirtualFree.Call(addr, 0, memRelease)
+func FreeMemory(addr uintptr) error {
+	if r, _, err := procVirtualFree.Call(addr, 0, memRelease); r == 0 {
+		return fmt.Errorf("freeing memory at %#x: %w", addr, err)
+	}
+	return nil
 }
 
 // PhysicalMemory reports how much RAM Windows has to work with.

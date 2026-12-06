@@ -251,10 +251,16 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// What either returns is logged, and each is timed for RUNWHP_TRACE=boot:
+	// a runwhp hung once in ExitProcess after both, cause unknown.
 	var deleted sync.WaitGroup
 	p.held = append(p.held, func() {
 		if p.freeMemory {
-			whp.FreeMemory(host)
+			end := boottrace.Span("vm memory freed")
+			if err := whp.FreeMemory(host); err != nil {
+				m.logf("%v", err)
+			}
+			end()
 		}
 		deleted.Wait()
 	})
@@ -263,7 +269,14 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	if err != nil {
 		return nil, err
 	}
-	p.held = append(p.held, func() { deleted.Go(part.Close) })
+	p.held = append(p.held, func() {
+		deleted.Go(func() {
+			defer boottrace.Span("vm partition deleted")()
+			if err := part.Close(); err != nil {
+				m.logf("%v", err)
+			}
+		})
+	})
 	m.part = part
 	if err := m.configure(); err != nil {
 		return nil, err
@@ -292,7 +305,11 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 		if err := part.CreateVP(uint32(i)); err != nil {
 			return nil, err
 		}
-		p.held = append(p.held, func() { part.DeleteVP(uint32(i)) })
+		p.held = append(p.held, func() {
+			if err := part.DeleteVP(uint32(i)); err != nil {
+				m.logf("%v", err)
+			}
+		})
 		m.cpus = append(m.cpus, &vcpu{m: m, index: uint32(i),
 			exits: map[uint32]int{}, exitTicks: map[uint32]int64{}, ioPorts: map[uint16]int{}, mmioOps: map[uint16]int{},
 			unknownPages: map[uint64]bool{}})
@@ -419,7 +436,11 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	p.held = append(p.held, func() { whp.FreeMemory(configAt) })
+	p.held = append(p.held, func() {
+		if err := whp.FreeMemory(configAt); err != nil {
+			m.logf("%v", err)
+		}
+	})
 	if err := whp.CommitMemory(configAt, size); err != nil {
 		return result, err
 	}
