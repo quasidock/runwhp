@@ -89,7 +89,7 @@ func cli(t *testing.T, args ...string) result {
 	cmd := command(t, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err := runGuarded(t, cmd)
 	return result{stdout.String(), stderr.String(), exitCode(err)}
 }
 
@@ -109,7 +109,7 @@ func runWithInput(t *testing.T, stdin io.Reader, args ...string) result {
 	cmd := command(t, runArgs(args...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, &stdout, &stderr
-	err := cmd.Run()
+	err := runGuarded(t, cmd)
 	code := 0
 	if ee, ok := err.(*exec.ExitError); ok {
 		code = ee.ExitCode()
