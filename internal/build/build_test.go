@@ -226,6 +226,31 @@ COPY --from=1 /out/bin /bin/
 	}
 }
 
+// TestCopyFromHardLinks copies a directory holding two names of one file:
+// the second names the first where COPY put it.
+func TestCopyFromHardLinks(t *testing.T) {
+	w := newFakeWorker()
+	src := newFakeRoot()
+	src.files["/out"] = &fakeFile{dir: true, mode: 0o755}
+	src.files["/out/a"] = &fakeFile{dir: true, mode: 0o755}
+	src.files["/out/a/f"] = &fakeFile{mode: 0o644, data: "f"}
+	src.files["/out/a/hl"] = &fakeFile{mode: 0o644, hard: "/out/a/f"}
+	w.source = src
+	run(t, w, newMemCache(), Options{Dockerfile: dockerfile(`
+FROM alpine:3.20 AS build
+RUN make
+FROM alpine:3.20
+COPY --from=build /out /app
+COPY --from=build /out/a /b/
+`)})
+	if puts := w.roots[1].puts; len(puts) != 1 || !slices.Equal(puts[0].entries, []string{". 755 0:0", "a 755 0:0", "a/f 644 0:0", "a/hl 644 0:0 => a/f"}) {
+		t.Errorf("COPY --from=build /out /app: %+v", puts)
+	}
+	if puts := w.roots[2].puts; len(puts) != 1 || !slices.Equal(puts[0].entries, []string{". 755 0:0", "f 644 0:0", "hl 644 0:0 => f"}) {
+		t.Errorf("COPY --from=build /out/a /b/: %+v", puts)
+	}
+}
+
 // TestCopy checks COPY's destinations and options against what BuildKit
 // does (out/check17/df/copy.Dockerfile).
 func TestCopy(t *testing.T) {

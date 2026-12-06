@@ -81,6 +81,20 @@ func (s rootSource) walk(ctx context.Context, p string, fn walkFunc) error {
 	}
 	defer rc.Close()
 	base := path.Base(st.path)
+	// The tar's names, and its hard links' targets, are from the root's
+	// parent of what it holds; the walk's are from what it holds.
+	rel := func(name string) string {
+		name = path.Clean(name)
+		if st.path == "/" {
+			name = strings.TrimPrefix(strings.TrimPrefix(name, "/"), "./")
+		} else {
+			name = strings.TrimPrefix(strings.TrimPrefix(name, base), "/")
+		}
+		if name == "" || name == "." {
+			name = "."
+		}
+		return name
+	}
 	tr := tar.NewReader(rc)
 	for {
 		hdr, err := tr.Next()
@@ -90,16 +104,11 @@ func (s rootSource) walk(ctx context.Context, p string, fn walkFunc) error {
 		if err != nil {
 			return err
 		}
-		name := path.Clean(hdr.Name)
-		if st.path == "/" {
-			name = strings.TrimPrefix(strings.TrimPrefix(name, "/"), "./")
-		} else {
-			name = strings.TrimPrefix(strings.TrimPrefix(name, base), "/")
-		}
-		if name == "" || name == "." {
-			name = "."
-		}
+		name := rel(hdr.Name)
 		hdr.Name = name
+		if hdr.Typeflag == tar.TypeLink {
+			hdr.Linkname = rel(hdr.Linkname)
+		}
 		var open func() (io.ReadCloser, error)
 		if hdr.Typeflag == tar.TypeReg {
 			open = func() (io.ReadCloser, error) { return io.NopCloser(tr), nil }
@@ -512,6 +521,11 @@ func writeEntry(ctx context.Context, emit emitFunc, name string, e copyEntry, o 
 			}
 		default:
 			hdr.Name = path.Join(prefix, rel)
+			if hdr.Typeflag == tar.TypeLink {
+				// Another name of a file walked before, from the
+				// same place.
+				hdr.Linkname = path.Join(prefix, hdr.Linkname)
+			}
 		}
 		if hdr.Name != "." && o.chmod != nil {
 			hdr.Mode = o.chmod(hdr.Mode, hdr.Typeflag == tar.TypeDir)

@@ -29,8 +29,10 @@ import (
 
 // fakeFile is a file in a fakeRoot.
 type fakeFile struct {
-	dir      bool
-	link     string
+	dir  bool
+	link string
+	// hard, if set, is the file this is another name of.
+	hard     string
 	mode     int64
 	uid, gid int
 	data     string
@@ -111,6 +113,8 @@ func (r *fakeRoot) Get(_ context.Context, p string) (io.ReadCloser, *guestspec.P
 			hdr.Typeflag = tar.TypeDir
 		case f.link != "":
 			hdr.Typeflag, hdr.Linkname = tar.TypeSymlink, f.link
+		case f.hard != "":
+			hdr.Typeflag, hdr.Linkname = tar.TypeLink, base+strings.TrimPrefix(f.hard, p)
 		default:
 			hdr.Typeflag, hdr.Size = tar.TypeReg, int64(len(f.data))
 		}
@@ -146,7 +150,11 @@ func (r *fakeRoot) Put(_ context.Context, dir string, content io.Reader, o rootf
 			return err
 		}
 		data, _ := io.ReadAll(tr)
-		put.entries = append(put.entries, fmt.Sprintf("%s %o %d:%d", hdr.Name, hdr.Mode, hdr.Uid, hdr.Gid))
+		entry := fmt.Sprintf("%s %o %d:%d", hdr.Name, hdr.Mode, hdr.Uid, hdr.Gid)
+		if hdr.Typeflag == tar.TypeLink {
+			entry += " => " + hdr.Linkname
+		}
+		put.entries = append(put.entries, entry)
 		p := path.Join(base, hdr.Name)
 		r.files[p] = &fakeFile{dir: hdr.Typeflag == tar.TypeDir, link: hdr.Linkname, mode: hdr.Mode, uid: hdr.Uid, gid: hdr.Gid, data: string(data), mtime: hdr.ModTime}
 	}
