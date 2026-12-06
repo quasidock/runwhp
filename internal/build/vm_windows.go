@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/quasidock/runwhp/internal/buildcache"
+	"github.com/quasidock/runwhp/internal/buildtrace"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
@@ -88,7 +89,9 @@ func (v *VM) Open(ctx context.Context, layers []string) (SourceRoot, error) {
 	if err := vmm.CheckDevices(cfg, 0); err != nil {
 		return nil, err
 	}
+	end := buildtrace.From(ctx).Span("open-boot")
 	g, err := vmm.BootStep(ctx, v.Root, vmm.Step{Config: cfg})
+	end()
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +135,10 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 	if err := vmm.CheckDevices(cfg, len(cfg.Volumes)); err != nil {
 		return Layer{}, err
 	}
+	rec := buildtrace.From(ctx)
+	end := rec.Span("format")
 	rw, err := vmm.NewStepLayer(v.Root, v.StorageSize)
+	end()
 	if err != nil {
 		return Layer{}, err
 	}
@@ -141,23 +147,34 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 	if s.Run != nil {
 		step.IO = vmm.BootIO{Stdout: s.Run.Output, Stderr: s.Run.Output}
 	}
+	end = rec.Span("boot")
 	g, err := vmm.BootStep(ctx, v.Root, step)
+	end()
 	if err != nil {
 		return Layer{}, err
 	}
 	defer func() {
 		if g != nil {
+			end := rec.Span("close")
 			g.Close()
+			end()
 		}
 	}()
 	if s.Fill != nil {
-		if err := s.Fill(ctx, client(g, "the build step")); err != nil {
+		end := rec.Span("fill")
+		err := s.Fill(ctx, client(g, "the build step"))
+		end()
+		if err != nil {
 			return Layer{}, err
 		}
 	}
 	if s.Run != nil {
+		end := rec.Span("run")
 		code, err := g.Run(ctx)
+		end()
+		end = rec.Span("close")
 		g.Close()
+		end()
 		g = nil
 		if err != nil {
 			return Layer{}, err
@@ -166,19 +183,26 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 			return Layer{}, &ExitError{Code: code}
 		}
 		// The changes, from a guest on the layer the process left.
-		if g, err = vmm.BootStep(ctx, v.Root, vmm.Step{Config: v.config(s.Layers), Layer: rw}); err != nil {
+		end = rec.Span("boot2")
+		g, err = vmm.BootStep(ctx, v.Root, vmm.Step{Config: v.config(s.Layers), Layer: rw})
+		end()
+		if err != nil {
 			return Layer{}, err
 		}
 	}
+	end = rec.Span("import")
+	defer func() { end() }()
 	diff, err := client(g, "the build step").Tar(ctx, guestspec.RootDiff)
 	if err != nil {
 		return Layer{}, err
 	}
 	defer diff.Close()
-	d, empty, err := v.Images.ImportDiff(diff)
+	d, empty, err := v.Images.ImportDiff(rec.Reader(diff, "diff-wait"))
 	if err != nil {
 		return Layer{}, fmt.Errorf("storing the step's layer: %w", err)
 	}
+	end()
+	end = func() {}
 	return Layer{DiffID: d, Empty: empty}, nil
 }
 

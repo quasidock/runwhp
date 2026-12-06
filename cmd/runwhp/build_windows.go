@@ -14,8 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/build"
 	"github.com/quasidock/runwhp/internal/buildcache"
+	"github.com/quasidock/runwhp/internal/buildtrace"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
@@ -282,6 +284,8 @@ func (e recordError) Unwrap() error { return e.err }
 // writing BuildKit's plain progress to out, or nothing if out is nil. The
 // caller holds the store from prunes.
 func buildImage(ctx context.Context, root string, req buildRequest, out io.Writer) (*build.Result, error) {
+	defer boottrace.Report(os.Stderr)
+	defer buildtrace.Report(os.Stderr)
 	opts := req.opts
 	policy := image.PullMissing
 	if req.pull {
@@ -305,6 +309,8 @@ func buildImage(ctx context.Context, root string, req buildRequest, out io.Write
 		return nil, err
 	}
 
+	rec := buildtrace.Begin("exporting to image")
+	defer rec.End()
 	v := progress.Vertex("exporting to image")
 	v.Log("exporting layers done")
 	if len(req.refs) == 0 {

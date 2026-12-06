@@ -43,6 +43,7 @@ import (
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/quasidock/runwhp/internal/buildcache"
+	"github.com/quasidock/runwhp/internal/buildtrace"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/rootfs"
 )
@@ -638,7 +639,10 @@ func (b *builder) dispatchStage(ctx context.Context, s *stage) error {
 	}
 	s.env = envOf(s.img.Config.Env)
 	for _, c := range s.commands {
-		if err := b.dispatch(ctx, s, c); err != nil {
+		rec := buildtrace.Begin(stepName(s, c))
+		err := b.dispatch(buildtrace.With(ctx, rec), s, c)
+		rec.End()
+		if err != nil {
 			return parser.WithLocation(err, c.Location())
 		}
 	}
@@ -648,7 +652,10 @@ func (b *builder) dispatchStage(ctx context.Context, s *stage) error {
 		// entry after it being empty.
 		msg := "WORKDIR " + s.pending[len(s.pending)-1].path
 		n := len(s.img.History)
-		if _, err := b.layerStep(ctx, s, msg, nil, nil); err != nil {
+		rec := buildtrace.Begin(s.name + " " + msg)
+		_, err := b.layerStep(buildtrace.With(ctx, rec), s, msg, nil, nil)
+		rec.End()
+		if err != nil {
 			return err
 		}
 		added := s.img.History[len(s.img.History)-1]
@@ -666,6 +673,18 @@ func (b *builder) dispatchStage(ctx context.Context, s *stage) error {
 		}
 	}
 	return nil
+}
+
+// stepName is what RUNWHP_TRACE=build calls c, of s.
+func stepName(s *stage, c command) string {
+	name := c.Name()
+	if str, ok := c.Command.(fmt.Stringer); ok {
+		name = str.String()
+	}
+	if s.name != "" {
+		name = s.name + " " + name
+	}
+	return name
 }
 
 // prefix is the step's name in progress: [stage i/n] INSTR.
@@ -929,11 +948,15 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 	for _, d := range pending {
 		parts = append(parts, "mkdir", d.path, d.user)
 	}
+	rec := buildtrace.From(ctx)
 	stepKey := digestString(parts...)
+	endGet := rec.Span("cache-get")
 	entry, hit := b.cache.Get(stepKey)
 	if hit && entry.DiffID != "" && !b.w.HasLayer(entry.DiffID) {
 		hit = false
 	}
+	endGet()
+	rec.Note("hit", hit && !b.o.NoCache)
 	if !hit || b.o.NoCache {
 		fill := step.Fill
 		step.Layers = slices.Clone(layersOf(s.img))
@@ -949,7 +972,10 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 			return nil
 		}
 		if step.Prepare != nil {
-			if err := step.Prepare(ctx); err != nil {
+			end := rec.Span("prepare")
+			err := step.Prepare(ctx)
+			end()
+			if err != nil {
 				return false, err
 			}
 		}
@@ -970,7 +996,10 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 	}
 	cached = hit && !b.o.NoCache
 	entry.Used = b.now().UTC()
-	if err := b.cache.Put(entry); err != nil {
+	endPut := rec.Span("cache-put")
+	err = b.cache.Put(entry)
+	endPut()
+	if err != nil {
 		return false, err
 	}
 	b.addLayer(s, msg, entry)
