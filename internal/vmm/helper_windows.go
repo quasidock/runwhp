@@ -354,6 +354,11 @@ func bootGuest(ctx context.Context, root string, cfg *container.Config, layer *P
 		close(g.exited)
 		g.done <- guestResult{code, err}
 	}()
+	if process {
+		// init waits for the host's time before it starts the process
+		// (Spec.ClockSync), as long as clockWait, half a second.
+		go keepClock(proxy.queue, g.exited, clockPeriod(logf), logf)
+	}
 	select {
 	case <-ready:
 		return g, nil
