@@ -915,6 +915,30 @@ Removing a file that is open works as on Linux: the name goes at once and
 the open file stays readable. A rename replaces the target, even a read-only
 one. File locks are kept in the guest and are invisible to host programs.
 
+**Speed.** Each file the container makes, changes or removes is a request
+to Windows, on the vCPU that asked. Extracting 10,000 small files with
+`tar` takes about 13.6 s on an NTFS drive and 10.2 s on a Dev Drive, and
+removing them about 3.4 and 2.3 s, nearly all of it Windows's own work,
+with Defender scanning each new file; see
+[Iteration 37 results](docs/status.md#iteration-37-results). A Dev Drive
+is the quicker place for a workspace the container writes much in. To
+spare the vCPU, runwhp answers some requests before Windows is done:
+
+- A file the container closes is closed on the host a moment later.
+- A file the container made and still holds open gets the owner, mode and
+  times the container gives it as it is closed, in one call.
+- While the folder watcher runs, a name looked up in a directory the
+  container made is known missing without asking Windows, until another
+  program changes the directory, and a directory's attributes are kept
+  for a second.
+
+The container sees no difference: a stat shows what it set, another open
+of the file, a change to it or `fsync` writes what is pending first, and
+moving a directory waits for the closes in flight. A Windows program can
+see the difference for a few milliseconds (see [gaps](docs/gaps.md)). An
+error in the work left for later is logged, as the container has had its
+answer.
+
 #### Watching files
 
 A file saved on Windows raises inotify events in the container, as one
@@ -2181,7 +2205,8 @@ while the network is open, into `PID-net.pprof`. `RUNWHP_TRACE=fs` times
 what a container's bind mounts are asked and the Windows calls they make,
 and writes, as they close, how many of each there were and their mean,
 median, 90th and 99th percentiles, with how many changes the folder
-watcher saw and how many of those were the container's own, to
+watcher saw and how many of those were the container's own, and how many
+lookups and directory attributes were answered without Windows, to
 `PID-fs.log` in the same folder. `RUNWHP_TRACE` takes a comma-separated
 list, such as `boot,net`.
 

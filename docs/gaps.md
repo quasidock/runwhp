@@ -138,8 +138,21 @@
   90-110 µs each on the test machine, so a program writing in small pieces
   is slow there, unless the mount is delegated; see
   [Iteration 10 results](status.md#iteration-10-results). Making files is
-  slow too, at about 3.5 ms each, mostly in Windows itself, delegated or
-  not.
+  slow too, at about 1.35 ms each on NTFS and 1.0 on a Dev Drive, and
+  removing them at 0.34 and 0.23 ms, nearly all of it in Windows itself,
+  delegated or not; see
+  [Iteration 37 results](status.md#iteration-37-results).
+- A file the container closes on a bind mount is closed on the host a
+  moment later, a few milliseconds when the container writes many, and a
+  file it made gets its owner, mode and times then: a Windows program
+  looking at once may find it still open, with the time it was written,
+  or not read-only yet, and cannot rename a directory it lies in until
+  then. Within the container nothing shows it.
+- While the folder watcher runs, a name the container looks up in a
+  directory it made is known missing without asking Windows, and a
+  directory's attributes are kept for a second: a file a Windows program
+  puts there shows once the watcher tells of it, about 20 ms on, where
+  before a lookup found it at once.
 - A delegated bind mount's writes reach the host late, are lost if the
   container is stopped hard, and can overwrite host changes to files the
   container has cached; see [Delegated mounts](../README.md#delegated-mounts).

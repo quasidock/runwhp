@@ -1313,3 +1313,44 @@
   busy,** so a profile of runwhp overstates its pipe and socket calls.
 - **BusyBox's `wget --post-file` sends a file only up to its first zero
   byte.**
+- **Where a file tar makes on an NTFS bind mount spent its 1.97 ms,** with
+  iteration 36's build, by `RUNWHP_TRACE=fs`: 0.46 ms creating it, 0.54 in
+  three SETATTRs (owner, mode, times), 0.13 in three GETATTRs, 0.31 in
+  the write, release and lookup, and about 0.55 in the guest and the trip
+  to the host. GNU tar opens each file `O_CREAT|O_EXCL`, writes it, sets
+  its times, owner and mode on the open file, and closes it, and the
+  kernel adds a negative LOOKUP before the create, a GETATTR before each
+  `fchown` (gone with `HANDLE_KILLPRIV_V2`), and a GETATTR of the parent
+  directory after each change in it, as `fuse_dir_changed` drops its
+  attributes. A request costs about 15 us there and back, and about 40 us
+  of the guest's and the VM's time all told; more vCPUs change nothing.
+- **Windows calls take 1.5-2 times as long inside runwhp as in a test
+  process making the same calls, one after another,** with no guest: on
+  C:, creating a file with its WSL attributes took 258-373 us there.
+  Real-time scanning and NTFS's own work on the files just written run
+  beside each new call: with the closes and metadata writes moved off the
+  vCPU, each create took longer by about what they had cost, 500 us
+  rather than 373 in the test process, and later 640 once the lookups
+  and directory GETATTRs were answered without Windows. On NTFS a file's
+  time is no longer the guest's or runwhp's: of 14.2 s for 10,000 files
+  in a traced run, 12.9 went in serving requests, nearly all of it in
+  Windows calls.
+- **A Dev Drive makes the same work about a quarter quicker** than C:,
+  with Defender's real-time protection on both: 10.2 s against 13.6 for
+  the tree, and 55-114 us against 258-373 to create a file in the test
+  process. ReFS's 128-bit file ids cost a directory's GETATTR an open,
+  172 us, as Windows gives no id by name that fits the guest's inode.
+- **Windows refuses to rename a directory with a file under it open,**
+  with "Access is denied", so handles closed after the guest's release
+  must be closed before a directory moves.
+- **A file deleted with POSIX semantics keeps its name until the handle
+  that deleted it closes;** another create of the name meanwhile is
+  refused. An unlink's close cannot wait, which keeps `rm -rf` at about
+  0.22 ms a file on NTFS. A directory goes as soon as its last name has,
+  however many handles stay open to its files.
+- **The folder watcher can tell of a file before the request that made
+  it returns:** its record came between `NtCreateFile` and the reply, now
+  and then, in the unit tests. A name the guest makes is counted before
+  Windows makes it.
+- **FLUSH answered with ENOSYS,** which stops the kernel sending one at
+  each `close`, saved nothing measurable: a FLUSH took 1 us.

@@ -1,5 +1,17 @@
 # Status
 
+- **Iteration 37** (2026-12-06): bind-mount file speed. Extracting 10,000
+  files with `tar` into an NTFS bind mount takes 13.6 s rather than 18.4,
+  on a Dev Drive 10.2 rather than 15.5, and removing them 3.4 s rather
+  than 3.6, and 2.3 rather than 3.1. The target, half of each on NTFS, was
+  missed: nearly all that is left is Windows's own work, which grows as
+  runwhp's shrinks. A released file is closed on the host after the
+  reply, a new file gets its owner, mode and times in one call as it
+  closes, and names missing from a directory the container made, and
+  directories' attributes, are known without asking Windows while the
+  folder watcher runs. `RUNWHP_TRACE=fs` times what bind mounts are asked
+  and the Windows calls they make. See [Iteration 37
+  results](#iteration-37-results).
 - **Iteration 36** (2026-12-05): network speed and reliability. 200 MB
   crosses in 0.12 s out of a container rather than 0.24, in 0.17 s into it
   rather than 0.33-0.50, and in 0.15 s between two containers rather than
@@ -3574,3 +3586,89 @@ per-guest ceiling above. A run took 0.3-0.9 ms more, within its 1 ms. A
 round trip to the host took 6-13 us more, in medians whose runs vary by
 20 us, `exec` 0.2-0.3 ms more with the same tenth percentile, and the
 rest no more.
+
+## Iteration 37 results
+
+Making files in a bind mount is a quarter to a third quicker than with
+iteration 36's build, and removing them up to a quarter, short of the
+half set for NTFS. `RUNWHP_TRACE=fs`, the first commit, showed where a
+file's 1.97 ms went (see findings): about 0.55 ms in the guest and the
+trip to the host, and the rest in Windows calls.
+
+- **A new file's metadata written as it closes.** GNU tar sets a file's
+  times, owner and mode on the open file before closing it. For a file the
+  container made and holds open alone, runwhp keeps them and answers at
+  once, and writes them as the file is closed, in one extended-attribute
+  call and one basic-information call, through the handle; the file is
+  made without WSL attributes, as they are written then. A stat sees them
+  meanwhile, and another open, a change or `fsync` writes them first. With
+  `HANDLE_KILLPRIV_V2` the kernel no longer asks for a file's attributes
+  before each `chown`, and a GETATTR of a file the container made and holds
+  open goes through its handle.
+- **Released files closed in the background,** by four closers, after the
+  reply, as a close takes about 0.1 ms on NTFS. A directory waits for the
+  closes in flight before it moves, as Windows refuses to move one with a
+  file under it open.
+- **Directories known while watched.** In a directory the container made,
+  runwhp knows every name it put there, so a lookup of a missing name, which
+  the kernel makes before each create, is answered without Windows; and a
+  directory's attributes, which the kernel asks for after each change in
+  it, are kept for a second, their times moved on with the container's own
+  changes. Another program's change in the directory, lost records, a
+  directory moved and the watch's end drop them.
+
+FLUSH answered with ENOSYS, so that the kernel stops sending one at each
+close, saved nothing measurable and was left out. The time-boxed
+transport spike was not made: a request's round trip to the host is
+about 15 us, and the guest's whole share, 0.37 ms of a file's 1.4, would
+not have reached the half had it gone.
+
+Each change to the host's calls on NTFS moved part of its saving into the
+next `NtCreateFile`, slowed by the work in flight beside it, scanning and
+NTFS's own: lookups and directory GETATTRs answered without Windows saved
+about 0.19 ms a file, and the create took 0.14 more. Of 14.2 s for 10,000
+files in a traced run, 12.9 went in serving requests, nearly all of it in
+Windows calls. A Dev Drive, Defender on as on C:, takes a quarter to a
+third less.
+`rm -rf` waits on each unlink's close, which cannot move, as Windows keeps
+a deleted name until the handle that deleted it closes.
+
+Commits on `dev`: the trace and its count of where requests are served;
+metadata at close with `HANDLE_KILLPRIV_V2` and GETATTR through the
+handle; background closes; one call for a new file's WSL attributes;
+directories known while watched; and e2e tests of GNU tar's metadata and
+of moving a directory just written.
+
+The e2e matrix passed twice in a row, all four configurations with
+nerdctl's tests. A first run had nerdctl's containerd start with TMP on
+the Dev Drive, where it exits at once. In the unit tests,
+`TestWatchOwnChanges` failed once in 150 runs beside a loaded machine,
+taking a modification of the container's own for another program's;
+iteration 36's build fails the same way under the same load.
+
+**Benchmarks**, medians of 5 runs (git 3, `run` two sets of 15) against
+iteration 36's build, the tree of 10,000 files in `golang:1.26` with 4
+vCPUs:
+
+| | Iteration 36 | Iteration 37 |
+| --- | --- | --- |
+| `tar -x`, NTFS (C:) | 18.38 s (17.98-21.01) | 13.63 s (13.50-14.30) |
+| `rm -rf`, NTFS | 3.62 s (3.28-3.73) | 3.37 s (3.20-3.86) |
+| `tar -x`, Dev Drive (E:) | 15.50 s | 10.24 s |
+| `rm -rf`, Dev Drive | 3.05 s | 2.30 s |
+| `tar -x`, delegated, NTFS | 19.71 s | 14.05 s |
+| `rm -rf`, delegated, NTFS | 4.18 s | 3.96 s |
+| `git add -A` and commit, NTFS | 36.2 s | 35.1 s |
+| `git status`, cold and warm | 270 ms, 149 ms | 280 ms, 149 ms |
+| `find`, cold and warm; `ls -lR` | 149, 139; 189 ms | 149, 129; 179 ms |
+| 200 MB `dd` in 1 MiB, with `fsync` | 400 ms | 410 ms |
+| 20 MB in 4 KiB, with `fsync` | 200 ms | 190 ms |
+| reading the 200 MB back, cached | 120 ms | 120 ms |
+| `run --rm -m 512m alpine:3.20 true`, from bash | 155, 152 ms | 154, 154 ms |
+
+Against the targets set at the start: `tar -x` on NTFS took 0.74 of
+iteration 36's time and `rm -rf` 0.93, where half was the target. `run`
+took the same within the spread of its sets, 152-155 ms, timed from bash
+with 1 ms steps. `git status` cold took 10 ms more, the step of the
+guest's clock it is timed by, in 3 runs of 270-309; the rest took no
+more.
