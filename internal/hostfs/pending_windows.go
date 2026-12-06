@@ -146,6 +146,18 @@ func (fs *FS) setPending(id uint64, in fuse.SetattrIn) (a fuse.Attr, ok bool, er
 	return fs.attr(&st), true, nil
 }
 
+// pendNew records the owner and mode of a file just created without them,
+// for h to write as it closes.
+func (fs *FS) pendNew(st *fileStat, h *handle, uid, gid, mode uint32) {
+	p := &pending{pendingState: pendingState{h: h, valid: fuse.SetUID | fuse.SetGID | fuse.SetMode,
+		uid: uid, gid: gid, mode: mode, attrs: st.attrs}}
+	fs.pendMu.Lock()
+	h.pend = p
+	fs.pend[st.key] = p
+	fs.npend.Add(1)
+	fs.pendMu.Unlock()
+}
+
 // killSuidgid clears the setuid bit of mode, and its setgid bit if it lets
 // its group execute, as Linux does when a file is written, truncated or
 // given away.

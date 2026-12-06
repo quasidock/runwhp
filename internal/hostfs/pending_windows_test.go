@@ -55,6 +55,7 @@ func TestPendingMetadata(t *testing.T) {
 	mtime := time.Date(2001, 2, 3, 4, 5, 6, 700, time.UTC)
 
 	e, fh := tarFile(t, fs, share.Node, "f", mtime, 0o4755)
+	var err error
 	// The guest sees what it set at once, by node and through its handle.
 	want := func(what string, a fuse.Attr, err error) {
 		t.Helper()
@@ -68,9 +69,9 @@ func TestPendingMetadata(t *testing.T) {
 	want("getattr through the handle", a, err)
 	l, err := fs.Lookup(ctx, share.Node, "F")
 	want("lookup by another spelling", l.Attr, err)
-	// Windows has the file as it was made until it is closed.
-	if st := hostStat(t, filepath.Join(dir, "f")); st.mode&0o7777 != 0o600 || st.uid != 1000 {
-		t.Errorf("before release, Windows has mode %o owner %d", st.mode, st.uid)
+	// Windows has the file without its WSL metadata until it is closed.
+	if st := hostStat(t, filepath.Join(dir, "f")); st.lxFlags != 0 {
+		t.Errorf("before release, Windows has metadata %#x: mode %o owner %d", st.lxFlags, st.mode, st.uid)
 	}
 	fs.Release(e.Node, fh)
 	fs.drainCloses() // Windows sees the file closed once a closer closed it
@@ -84,6 +85,29 @@ func TestPendingMetadata(t *testing.T) {
 	if fs.npend.Load() != 0 || len(fs.pend) != 0 || len(fs.fresh) != 0 || len(fs.opens) != 0 {
 		t.Errorf("left behind: %d pending, %d fresh, %d open", len(fs.pend), len(fs.fresh), len(fs.opens))
 	}
+
+	// A file made and closed with no change keeps what it was made with.
+	e, fh, err = fs.Create(ctx, share.Node, "plain", fuse.OWronly|fuse.OCreat|fuse.OExcl, 0o640)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Attr.Mode != fuse.ModeFile|0o640 || e.Attr.UID != 1000 || e.Attr.GID != 1001 {
+		t.Errorf("new file: mode %o owner %d:%d", e.Attr.Mode, e.Attr.UID, e.Attr.GID)
+	}
+	fs.Release(e.Node, fh)
+	fs.drainCloses()
+	if st := hostStat(t, filepath.Join(dir, "plain")); st.mode != fuse.ModeFile|0o640 || st.uid != 1000 || st.gid != 1001 {
+		t.Errorf("plain file: mode %o owner %d:%d", st.mode, st.uid, st.gid)
+	}
+	// One made only to be read has its metadata at once.
+	e, fh, err = fs.Create(ctx, share.Node, "rdonly", fuse.ORdonly|fuse.OCreat|fuse.OExcl, 0o640)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := hostStat(t, filepath.Join(dir, "rdonly")); st.mode != fuse.ModeFile|0o640 || st.uid != 1000 {
+		t.Errorf("read-only open: mode %o owner %d", st.mode, st.uid)
+	}
+	fs.Release(e.Node, fh)
 
 	// Without the owner's write bit, the file is read-only on Windows too.
 	e, fh = tarFile(t, fs, share.Node, "ro", mtime, 0o444)

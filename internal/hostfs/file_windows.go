@@ -71,7 +71,7 @@ func truncate(h windows.Handle, size uint64) error {
 
 // addHandle keeps h, open at p on sh, for the guest; fresh says the guest
 // created the file and h may write its metadata.
-func (fs *FS) addHandle(h windows.Handle, key fileID, p path, sh *share, write, fresh bool) uint64 {
+func (fs *FS) addHandle(h windows.Handle, key fileID, p path, sh *share, write, fresh bool) (uint64, *handle) {
 	lower := strings.ToLower(string(p))
 	o := &handle{h: h, key: key, write: write, lower: lower, share: sh}
 	if fs.watching.Load() {
@@ -88,7 +88,7 @@ func (fs *FS) addHandle(h windows.Handle, key fileID, p path, sh *share, write, 
 	} else {
 		delete(fs.fresh, key)
 	}
-	return fh
+	return fh, o
 }
 
 func (fs *FS) file(fh uint64) (windows.Handle, error) {
@@ -147,7 +147,8 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 			return 0, errno(err)
 		}
 	}
-	return fs.addHandle(h, n.key, p, n.share, writes(flags), false), nil
+	fh, _ := fs.addHandle(h, n.key, p, n.share, writes(flags), false)
+	return fh, nil
 }
 
 func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uint32) (fuse.Entry, uint64, error) {
@@ -166,8 +167,12 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 	if flags&fuse.OExcl != 0 {
 		disposition = windows.FILE_CREATE
 	}
+	// A file made to be written gets its WSL metadata as it is closed,
+	// with what the guest sets meanwhile, in one call rather than two: see
+	// pending.
+	lazy := p.share.eas && writes(flags)
 	var ea []byte
-	if p.share.eas {
+	if p.share.eas && !lazy {
 		ea = lxMetadata(c.UID, c.GID, fuse.ModeFile|mode&0o7777)
 	}
 	access, fallback := fs.openAccess(flags)
@@ -194,7 +199,11 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 		return fuse.Entry{}, 0, errno(err)
 	}
 	end(st.key)
-	return fs.entry(p, baseName(target), &st), fs.addHandle(h, st.key, target, p.share, true, created && writes(flags)), nil
+	fh, o := fs.addHandle(h, st.key, target, p.share, true, created && writes(flags))
+	if lazy && created {
+		fs.pendNew(&st, o, c.UID, c.GID, fuse.ModeFile|mode&0o7777)
+	}
+	return fs.entry(p, baseName(target), &st), fh, nil
 }
 
 func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, error) {
