@@ -80,6 +80,9 @@ type handle struct {
 	key   fileID // the file's
 	path  string // the lower-cased host path it was opened at, while a watcher runs
 	write bool   // opened for writing
+	lower string // the lower-cased host path it was opened at
+	share *share
+	pend  *pending // what is pending of the file, if anything; see pending
 }
 
 // FS is a fuse.FileSystem over the shares.
@@ -114,6 +117,16 @@ type FS struct {
 	// changes, which the watcher leaves out; see watch_windows.go.
 	watching atomic.Bool
 	own      owned
+
+	// opens counts each file's open handles, and fresh holds the handle
+	// of a file the guest created while it is the file's only one. pend
+	// is what is pending of such files, and npend how many there are; see
+	// pending.
+	opens  map[fileID]int
+	fresh  map[fileID]*handle
+	pendMu sync.Mutex
+	pend   map[fileID]*pending
+	npend  atomic.Int32
 }
 
 // New opens the shares. logf, when set, reports problems the guest only
@@ -128,6 +141,9 @@ func New(shares []Share, logf func(format string, a ...any)) (*FS, error) {
 		nextID:  fuse.RootID + 1,
 		handles: map[uint64]*handle{},
 		nextFH:  1,
+		opens:   map[fileID]int{},
+		fresh:   map[fileID]*handle{},
+		pend:    map[fileID]*pending{},
 		own:     owned{files: map[fileID]*ownOp{}, names: map[string]*ownOp{}, contents: map[string]*ownOp{}, changing: map[string]time.Time{}},
 	}
 	if fs.logf == nil {
@@ -206,6 +222,9 @@ func (fs *FS) Close() error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	for fh, h := range fs.handles {
+		if h.write {
+			fs.settle(h.key)
+		}
 		if h.h != 0 {
 			closeHandle(h.h)
 		}
@@ -544,6 +563,7 @@ func (fs *FS) attr(st *fileStat) fuse.Attr {
 		a.Rdev = encodeDev(st.devMajor, st.devMinor)
 	}
 	a.Mode = typ | perm
+	fs.overlay(st, &a)
 	return a
 }
 

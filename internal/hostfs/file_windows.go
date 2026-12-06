@@ -69,16 +69,25 @@ func truncate(h windows.Handle, size uint64) error {
 	return setInfo(h, classEndOfFile, b)
 }
 
-func (fs *FS) addHandle(h windows.Handle, key fileID, p path, write bool) uint64 {
-	var lower string
+// addHandle keeps h, open at p on sh, for the guest; fresh says the guest
+// created the file and h may write its metadata.
+func (fs *FS) addHandle(h windows.Handle, key fileID, p path, sh *share, write, fresh bool) uint64 {
+	lower := strings.ToLower(string(p))
+	o := &handle{h: h, key: key, write: write, lower: lower, share: sh}
 	if fs.watching.Load() {
-		lower = strings.ToLower(string(p))
+		o.path = lower
 	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fh := fs.nextFH
 	fs.nextFH++
-	fs.handles[fh] = &handle{h: h, key: key, path: lower, write: write}
+	fs.handles[fh] = o
+	fs.opens[key]++
+	if fresh && fs.opens[key] == 1 {
+		fs.fresh[key] = o
+	} else {
+		delete(fs.fresh, key)
+	}
 	return fh
 }
 
@@ -115,6 +124,12 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 	if writes(flags) && n.share.ReadOnly {
 		return 0, fuse.EROFS
 	}
+	// A second handle may change the file's metadata itself: what the
+	// first has pending goes first.
+	fs.mu.Lock()
+	delete(fs.fresh, n.key)
+	fs.mu.Unlock()
+	fs.settle(n.key)
 	access, fallback := fs.openAccess(flags)
 	h, err := openData(p, access)
 	if err != nil && fallback != 0 && errors.Is(errno(err), fuse.EACCES) {
@@ -132,7 +147,7 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 			return 0, errno(err)
 		}
 	}
-	return fs.addHandle(h, n.key, p, writes(flags)), nil
+	return fs.addHandle(h, n.key, p, n.share, writes(flags), false), nil
 }
 
 func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uint32) (fuse.Entry, uint64, error) {
@@ -179,7 +194,7 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 		return fuse.Entry{}, 0, errno(err)
 	}
 	end(st.key)
-	return fs.entry(p, baseName(target), &st), fs.addHandle(h, st.key, target, true), nil
+	return fs.entry(p, baseName(target), &st), fs.addHandle(h, st.key, target, p.share, true, created && writes(flags)), nil
 }
 
 func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, error) {
@@ -233,18 +248,30 @@ func (fs *FS) Write(c fuse.Context, id, fh uint64, off int64, data []byte) (int,
 func (fs *FS) Flush(c fuse.Context, id, fh uint64) error { return nil }
 
 func (fs *FS) Fsync(c fuse.Context, id, fh uint64, datasync bool) error {
-	h, err := fs.file(fh)
+	h, err := fs.openFile(fh)
 	if err != nil {
 		return err
 	}
-	return errno(windows.FlushFileBuffers(h))
+	fs.settle(h.key)
+	return errno(windows.FlushFileBuffers(h.h))
 }
 
 func (fs *FS) Release(id, fh uint64) {
 	fs.mu.Lock()
 	h := fs.handles[fh]
 	delete(fs.handles, fh)
+	if h != nil && h.h != 0 {
+		if fs.opens[h.key]--; fs.opens[h.key] <= 0 {
+			delete(fs.opens, h.key)
+		}
+		if fs.fresh[h.key] == h {
+			delete(fs.fresh, h.key)
+		}
+	}
 	fs.mu.Unlock()
+	if h != nil && h.write {
+		fs.settle(h.key)
+	}
 	if h != nil && h.h != 0 {
 		if h.write {
 			// Windows may note the last write's time as the file is closed.

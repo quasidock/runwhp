@@ -158,7 +158,14 @@ const (
 	SetAtimeNow = 1 << 7
 	SetMtimeNow = 1 << 8
 	SetCtime    = 1 << 10
+	// SetKillSuidgid asks a SetattrKiller to clear the setuid and setgid
+	// bits as it makes the change.
+	SetKillSuidgid = setKillSuidgid
 )
+
+// getattrFH, in GETATTR's flags, says fh names the file the guest has open,
+// as fstat(2) asks.
+const getattrFH = 1 << 0
 
 // RENAME2 flags.
 const (

@@ -108,6 +108,22 @@ type SuidgidKiller interface {
 	KillSuidgid(c Context, node, fh uint64) error
 }
 
+// SetattrKiller is a SuidgidKiller whose Setattr itself clears the setuid
+// and setgid bits when in.Valid has SetKillSuidgid, and returns the
+// attributes that leaves, rather than having KillSuidgid and Getattr called
+// after it.
+type SetattrKiller interface {
+	SuidgidKiller
+	SetattrKills()
+}
+
+// HandleGetattrer is implemented by file systems that can describe a file
+// through the guest's open handle of it, which fstat(2) names, more cheaply
+// than by its node.
+type HandleGetattrer interface {
+	GetattrHandle(c Context, node, fh uint64) (Attr, error)
+}
+
 // Syncer is implemented by file systems that can write everything back at
 // once, as syncfs(2) asks.
 type Syncer interface {
@@ -360,7 +376,16 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		}
 		return entry(e, err)
 	case opGetattr:
-		a, err := s.FS.Getattr(c, node)
+		flags := r.u32()
+		r.skip(4)
+		fh := r.u64()
+		var a Attr
+		var err error
+		if g, ok := s.FS.(HandleGetattrer); ok && !r.bad && flags&getattrFH != 0 && !c.Replay {
+			a, err = g.GetattrHandle(c, node, fh)
+		} else {
+			a, err = s.FS.Getattr(c, node)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -388,7 +413,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if err != nil {
 			return nil, err
 		}
-		if in.Valid&setKillSuidgid != 0 && !c.Replay {
+		if _, ok := s.FS.(SetattrKiller); !ok && in.Valid&setKillSuidgid != 0 && !c.Replay {
 			fh := uint64(0)
 			if in.Valid&SetHandle != 0 {
 				fh = in.Handle

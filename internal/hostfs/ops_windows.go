@@ -17,6 +17,9 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 	if c.Replay {
 		return fs.replayAttr(id) // the change is the host's, made already
 	}
+	if a, ok, err := fs.setPending(id, in); ok {
+		return a, err
+	}
 	n, p, err := fs.getPath(id)
 	if err != nil {
 		return fuse.Attr{}, err
@@ -24,15 +27,16 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 	if n == fs.root || n.share.ReadOnly {
 		return fuse.Attr{}, fuse.EROFS
 	}
+	fs.settle(n.key) // so that what is pending cannot overwrite this later
 	const timeBits = fuse.SetAtime | fuse.SetMtime | fuse.SetAtimeNow | fuse.SetMtimeNow
 	access := uint32(statAccess)
 	if in.Valid&fuse.SetSize != 0 {
 		access |= windows.FILE_WRITE_DATA
 	}
-	if in.Valid&(timeBits|fuse.SetMode) != 0 {
+	if in.Valid&(timeBits|fuse.SetMode|fuse.SetKillSuidgid) != 0 {
 		access |= windows.FILE_WRITE_ATTRIBUTES
 	}
-	meta := in.Valid&(fuse.SetMode|fuse.SetUID|fuse.SetGID) != 0 && n.share.eas
+	meta := in.Valid&(fuse.SetMode|fuse.SetUID|fuse.SetGID|fuse.SetKillSuidgid) != 0 && n.share.eas
 	if meta {
 		access |= windows.FILE_WRITE_EA
 	}
@@ -58,6 +62,16 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 	}
 	cur := fs.attr(&st)
 	defer fs.mineFile(st.key, strings.ToLower(string(p)))()
+	if in.Valid&fuse.SetKillSuidgid != 0 && cur.Mode&fuse.ModeType != fuse.ModeDir {
+		mode := cur.Mode
+		if in.Valid&fuse.SetMode != 0 {
+			mode = cur.Mode&fuse.ModeType | in.Mode&0o7777
+		}
+		if killed := killSuidgid(mode); killed != cur.Mode || in.Valid&fuse.SetMode != 0 {
+			in.Valid |= fuse.SetMode
+			in.Mode = killed & 0o7777
+		}
+	}
 
 	if in.Valid&fuse.SetMode != 0 && cur.Mode&fuse.ModeType == fuse.ModeFile {
 		// The owner's write bit is also the read-only attribute, which is
@@ -93,8 +107,10 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 			// never have.
 			eas = append(eas, eaU32("$LXMOD", cur.Mode))
 		}
-		if err := setEA(h, eaBuffer(eas...)); err != nil {
-			return fuse.Attr{}, errno(err)
+		if len(eas) > 0 {
+			if err := setEA(h, eaBuffer(eas...)); err != nil {
+				return fuse.Attr{}, errno(err)
+			}
 		}
 	}
 	if in.Valid&fuse.SetSize != 0 {
