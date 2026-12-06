@@ -1512,14 +1512,24 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
   BuildKit's comment, and the same rules for when those entries are
   dated. Each step that changes files boots a guest of its own on the
   layers below it, as Docker's classic builder ran each in a container,
-  and its changes become the step's layer. A `RUN` takes two guests: one
-  runs the command, with the network unless `--network none`, as the
-  image's user, in its working directory, with the hostname
-  `buildkitsandbox`; and, since a guest stops with its process, a second
-  reads what it changed. `COPY` and `ADD` put the files into one guest
+  and its changes become the step's layer. A `RUN`'s guest runs the
+  command, with the network unless `--network none`, as the image's user,
+  in its working directory, with the hostname `buildkitsandbox`, and then
+  reads back what it changed. `COPY` and `ADD` put the files into a guest
   that reads its changes back. Every other instruction changes only the
-  configuration, and boots nothing. Stages are built one at a time, and
-  only those the target needs.
+  configuration, and boots nothing.
+- **Stages** are built only if the target needs them, each once the
+  stages it is built on and copies from are, and those that need nothing
+  of each other at once. A process runs one guest at a time, so a stage
+  built beside another runs its guests in a worker, `runwhp
+  __build-worker`, a process of runwhp's own that ends with the build;
+  the build keeps the cache, the layers and the files. There are at most
+  `RUNWHP_BUILD_WORKERS` processes in all, by default a quarter of the
+  processors, from 1 to 4; `1` builds one stage at a time. `COPY --from`
+  reads its files from a guest of the source stage's on another process
+  while its own step's guest boots, or, when no process is free, from one
+  booted first, kept on the host. A build's image and layers do not depend
+  on how its stages were scheduled.
 - **The cache.** A step that has run before with the same inputs is not
   run again: its key is its parent's, the instruction as expanded, the
   arguments, environment, user, working directory and mounts in effect,
@@ -2207,8 +2217,12 @@ and writes, as they close, how many of each there were and their mean,
 median, 90th and 99th percentiles, with how many changes the folder
 watcher saw and how many of those were the container's own, and how many
 lookups and directory attributes were answered without Windows, to
-`PID-fs.log` in the same folder. `RUNWHP_TRACE` takes a comma-separated
-list, such as `boot,net`.
+`PID-fs.log` in the same folder. `RUNWHP_TRACE=build` prints, as a build
+ends, a row for each step on stderr: how long its cache lookup and store,
+a `COPY --from`'s preparation, the step guest's writable layer, boot,
+fill, process and close, and the import of its layer took, and the
+totals; the boot trace of each step guest follows with `boot`.
+`RUNWHP_TRACE` takes a comma-separated list, such as `boot,net`.
 
 ### Code layout
 
@@ -2236,7 +2250,7 @@ list, such as `boot,net`.
 | [`internal/volfs`](internal/volfs) | A shared volume's file system as its server's guest serves it to containers: a passthrough of a Linux directory over FUSE, with its locks and extended attributes, each session's notes of the others' changes, and their replay, and the leases of what each may cache, recalled before another's change |
 | [`internal/winpipe`](internal/winpipe) | Named pipes whose reads and writes wait on the calling thread, rather than through a completion port and a goroutine of its own, as go-winio's do: a shared volume's connections |
 | [`internal/image`](internal/image), [`internal/layer`](internal/layer) | Registry pulls, image records and configuration blobs, layer conversion and cache with each layer's tar metadata, image archives read and written, imports, commits and Dockerfile changes, pushes, and listing and removing them |
-| [`internal/build`](internal/build), [`internal/buildcache`](internal/buildcache) | The Dockerfile builder: stages, arguments, history and configuration as BuildKit's, the build context and `.dockerignore`, COPY's rules, RUN's heredocs and mounts, the step cache's keys and entries, and the guests that run steps |
+| [`internal/build`](internal/build), [`internal/buildcache`](internal/buildcache) | The Dockerfile builder: stages, arguments, history and configuration as BuildKit's, the build context and `.dockerignore`, COPY's rules, RUN's heredocs and mounts, the step cache's keys and entries, the guests that run steps, and the schedule of stages built at once, on the build's process and its workers |
 | [`internal/rootfs`](internal/rootfs) | The host's client of init's root file server, which cp, export, diff, commit and build reach guests' files through |
 | [`internal/gc`](internal/gc) | What in the store is in use: which images and containers list each layer, which volumes and kernels are used; removals planned from that, and the store lock that keeps pulls and runs from racing them |
 | [`internal/storefile`](internal/storefile) | Reading and replacing records while other runwhps read them |
@@ -2297,11 +2311,6 @@ asks consent twice, to register it and to remove it.
 - Now that Docker Compose works through the API, should it take over from
   `runwhp compose`? And should `docker-api start` offer `runwhp daemon
   enable --docker-api`, which starts the API at boot and logon?
-- The Engine API's builds run BuildKit itself, in a guest. Should
-  `runwhp build` and `runwhp compose build` build through it too, for what
-  runwhp's own builder lacks, `bind,from=` and ssh mounts, cache export
-  and import, stages built at once, steps that share one guest, rather
-  than keep a builder of their own?
 - A shared volume's request now costs about 0.2 ms, and containers cache
   what no other changes, recalled before another's change returns. What
   is left is mostly hand-offs still: the server's process passing bytes

@@ -289,8 +289,8 @@
 - `compose` publishes ports on 127.0.0.1, or `RUNWHP_PUBLISH_ADDRESS`,
   unless an address is given, where Docker publishes them on every
   address.
-- `compose build` builds one service after another, a step at a time, where
-  BuildKit builds them at once.
+- `compose build` builds one service after another, where BuildKit builds
+  them at once; each service's independent stages are built at once.
 - There is no `compose watch`, `top`, `events`, `cp`, `attach`, `stats`,
   `wait`, `scale`, `export`, `commit`, `publish` or `alpha`, and no
   animated progress: compose writes Docker Compose's plain progress lines,
@@ -474,11 +474,17 @@
   runwhp's Engine API. There is no
   `--insecure-registry`: only registries on localhost, a loopback or a
   private address, or a `.local` name are spoken to over plain HTTP.
-- `build` boots a guest for each `COPY` and `ADD`, and two for each
-  `RUN`, about 0.1-0.2 s and 0.6-0.8 s a step on the test machine, where
-  BuildKit starts a container. A process runs one guest at a time, so
-  stages are built one after another, and `COPY --from` reads its files
-  from a guest of their own first and spools them.
+- `build` boots a guest for each step that changes files, about 0.1 s a
+  step on the test machine, where BuildKit starts a container; a stage's
+  steps do not share one. A process runs one guest at a time, so stages
+  built at once each take a worker process, which starts in about 80 ms,
+  and when none is free `COPY --from` reads its files from a guest of
+  their own first and spools them.
+- The directories a step makes or changes, a heredoc's file and a
+  whiteout keep in the layer the second the step ran, so building the same
+  Dockerfile again with `--no-cache`, even with `SOURCE_DATE_EPOCH`, gives
+  another image ID if a step leaves one of them, rather than setting its
+  time.
 - `WORKDIR` makes its directory in the stage's next step that boots a
   guest, not in a layer of its own as BuildKit does, so an image has
   fewer layers than BuildKit's, and its history marks `WORKDIR` empty.

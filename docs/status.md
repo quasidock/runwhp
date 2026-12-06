@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 38** (2026-12-06): build speed. Ten `RUN echo` steps build in
+  1.28 s rather than 7.24, where Docker's BuildKit in WSL takes 3.98;
+  ten one-file COPYs in 0.89 s rather than 1.08, and two stages of `RUN
+  sleep 1` copied from in 1.47 s rather than 3.85. Every `RUN` had waited
+  half a second for the host's time, which its guest was never sent; a
+  `RUN`'s guest now reads back its own changes rather than a second guest,
+  and stages that need nothing of each other build at once, in worker
+  processes of runwhp's own. `COPY --from` copies hard links, which it
+  could not before. `RUNWHP_TRACE=build` times each step's phases. The
+  builder stays runwhp's own rather than BuildKit's. See [Iteration 38
+  results](#iteration-38-results).
 - **Iteration 37** (2026-12-06): bind-mount file speed. Extracting 10,000
   files with `tar` into an NTFS bind mount takes 13.6 s rather than 18.4,
   on a Dev Drive 10.2 rather than 15.5, and removing them 3.4 s rather
@@ -3672,3 +3683,93 @@ took the same within the spread of its sets, 152-155 ms, timed from bash
 with 1 ms steps. `git status` cold took 10 ms more, the step of the
 guest's clock it is timed by, in 3 runs of 270-309; the rest took no
 more.
+
+## Iteration 38 results
+
+runwhp's own builder, behind `runwhp build`, `compose build` and the
+Engine API's classic builds, builds ten `RUN` steps in less than a third
+of the time BuildKit takes in WSL, where iteration 37's took nearly
+twice as long. The target, 10 `RUN echo` no slower than Docker 29's
+BuildKit, was met by the first fix: `RUNWHP_TRACE=build`, the first
+commit, showed a `RUN echo` of 0.7 s spending 0.54 of it before its
+process started (see findings).
+
+- **The clock sent to a step's guest.** Init waits up to 500 ms for the
+  host's time before it starts a process that keeps the clock, and the
+  guests that run build steps were never sent it, since iteration 17.
+- **One guest a RUN.** A step's guest no longer stops with its process:
+  it tells the host the process has ended and keeps serving its root
+  until the host has read the step's changes, rather than a second guest
+  booting on the same disk to read them. Its writable layer is formatted
+  while the guest is prepared, as a container's is.
+- **Stages at once.** Each stage the target needs builds once those it is
+  built on and copies from have, on the build's own process or a worker,
+  `runwhp __build-worker`, which the build starts when a stage is ready
+  and every process is busy, in a job that ends it with the build. A
+  worker only hosts guests: it boots, runs and closes one as the build
+  asks, and relays the build's connections to the guest's root; the
+  cache, the layers and the files stay the build's. `RUNWHP_BUILD_WORKERS`
+  sets how many processes, by default a quarter of the processors, from 1
+  to 4; `1` builds one stage at a time, as before. `COPY --from` reads
+  its source on another process while its own step's guest boots, and
+  spools it first, as before, only when none is free. Cache mounts of one
+  ID go to one step at a time.
+- **Hard links in `COPY --from`,** which failed in every build since
+  `COPY --from` came, are copied as links.
+
+Sessions, a stage's steps sharing one guest, and making a step's layer
+ext4 while the next runs, both planned, were left out once the target
+was met: the user chose stages at once instead. The question whether
+`runwhp build` should build through BuildKit, as the Engine API's
+BuildKit builds do, is settled: it keeps a builder of its own.
+
+Images are the same as iteration 37's. For a corpus of COPYs, ADDs,
+heredocs, `--chown` and `--chmod`, RUNs that leave a whiteout, an opaque
+directory, a hard link and a directory's mode changed, and three stages
+with `COPY --from` (`out/bench/i38-identity.sh`), the layers of builds
+with no cache list the same entries, contents, owners, modes and xattrs
+under both builds, and each build hits the cache the other filled, step
+for step, with the same image ID. Times differ: the directories a step
+changes, a heredoc's file and a whiteout keep the second the step ran,
+in both builds, so two builds with no cache have one ID only within a
+second. An e2e test builds stages at once and one at a time and compares
+their layers.
+
+Commits on `dev`: the build trace; the clock sent to step guests; one
+guest a RUN; `COPY --from` keeping hard links; the build worker; stages at
+once, with e2e tests of stages built at once and of Ctrl+Break while two
+stages run, which leaves no worker and no step disk.
+
+The e2e matrix ran four times, all four configurations with nerdctl's
+tests: the second and fourth passed whole, and the first and third each
+failed one bind-mount test of iteration 37's, under load, that passed
+alone 30 and 40 times. `TestBindRenameAfterWrite`'s `mv` of a directory
+just written was refused once; `TestBindOwner` saw a file just closed
+with mode `0755` at one vCPU, a race between a closer writing a new
+file's owner and mode and a GETATTR beside it (see findings). Neither
+was fixed in this iteration. The builder's unit tests found no race
+under the race detector, in WSL, where `TestCopy` fails as it expects
+the modes Windows gives a context's files.
+
+**Benchmarks**, medians of 15 runs, runwhp's builds alternating run for
+run, Docker 29.10's BuildKit in WSL on the same machine, contexts in
+WSL's own file system:
+
+| | Iteration 37 | Iteration 38 | Docker |
+| --- | --- | --- | --- |
+| 10 `RUN echo`, `--no-cache` | 7.24 s | 1.28 s | 3.98 s |
+| the same, `-m 512m` a step | 6.85 s | 0.89 s | |
+| 10 one-file `COPY`s | 1.08 s | 0.89 s | 0.90 s |
+| alpine, `apk add curl`, 50 files, cold | 2.54 s | 1.83 s | 4.41 s |
+| the same, cached | 82 ms | 82 ms | 305 ms |
+| the same, one file changed | 197 ms | 177 ms | 431 ms |
+| 100 MB `COPY`, cold and cached | 843, 150 ms | 758, 149 ms | 2855, 300 ms |
+| 10,000-file `COPY`, cold and cached | 3.49 s, 574 ms | 3.37 s, 576 ms | 4.49 s, 780 ms |
+| two stages of `RUN sleep 1`, `COPY --from` each | 3.85 s | 1.47 s | 1.94 s |
+| `golang:1.26` build stage, alpine final | 5.87 s | 5.13 s | 6.00 s |
+| `run --rm -m 512m alpine:3.20 true` | 157 ms | 157 ms | 571 ms |
+
+Against the targets: 10 `RUN` takes a third of Docker's time; the small
+cold build 0.72 of iteration 37's, its runs spread by `apk`'s downloads
+(1.4-8.4 s); cached builds and `run` the same. The two stages take 2.67 s
+one at a time with `RUNWHP_BUILD_WORKERS=1`.

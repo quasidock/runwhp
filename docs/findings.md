@@ -1354,3 +1354,38 @@
   Windows makes it.
 - **FLUSH answered with ENOSYS,** which stops the kernel sending one at
   each `close`, saved nothing measurable: a FLUSH took 1 us.
+- **Every build's `RUN` waited half a second to start,** since iteration
+  17: init waits up to 500 ms for the host's time when its guest is to
+  keep the clock, and the guest that runs a step was never sent it. The
+  build trace showed it at once: of a 0.7 s `RUN echo`, 0.54 s went
+  before the process started. Ten such steps took 2.1 s rather than 7.2
+  with the time sent, before any other change.
+- **A RUN's second guest cost only its boot.** The guest that ran the
+  command already served its root, and the diff reads only the overlay's
+  upper directory, so a guest that keeps serving after its process ends,
+  until the host is done reading, makes the same layer.
+- **A worker process starts in about 77 ms,** from `CreateProcess` to its
+  first frame; the first start of a runwhp.exe just built took 1.35 s,
+  all of it in starting the process, as Windows checks a new program on
+  its first run. Two guests in two processes run side by side as fast as
+  one alone: two stages of `RUN sleep 1` build in 1.5 s rather than 2.7
+  one after another.
+- **`COPY --from` of a directory holding hard links failed** with
+  "linkat ... no such file or directory", one source guest or spooled, in
+  every build since `COPY --from` came: the guest's tar names a link's
+  target from the copied directory's parent, and the copy renamed the
+  entries but not the targets.
+- **A layer's directories, heredoc files and whiteouts have the second
+  their step ran,** in this build and the last, so two `--no-cache`
+  builds of one Dockerfile have one image ID only within one second.
+  Compared without times, their layers are the same, and each build hits
+  the cache the other filled.
+- **A file just closed in a bind mount can show Windows's mode for an
+  instant,** iteration 37's: a closer writes its owner and mode, then
+  drops what was pending, and a GETATTR that read the file from Windows
+  before the write and looked for what was pending after the drop finds
+  neither, `0755`. `TestBindOwner` failed so once in four e2e matrix
+  runs at one vCPU, and never in 40 runs alone. In another run
+  `TestBindRenameAfterWrite`'s `mv` of a directory just written was
+  refused once, as a file under it was still held, and never in 30 runs
+  alone.
