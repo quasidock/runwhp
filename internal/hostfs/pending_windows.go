@@ -3,6 +3,7 @@
 package hostfs
 
 import (
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -20,6 +21,11 @@ import (
 // Windows says; Windows programs see the file as it was made, for as long
 // as the guest holds it open.
 type pending struct {
+	mu sync.Mutex // held while it is written
+	pendingState
+}
+
+type pendingState struct {
 	h     *handle
 	valid uint32 // fuse.SetUID, SetGID, SetMode and the time bits that are set
 	uid   uint32
@@ -83,8 +89,8 @@ func (fs *FS) setPending(id uint64, in fuse.SetattrIn) (a fuse.Attr, ok bool, er
 	if h == nil {
 		return a, false, nil
 	}
-	st, err := statHandle(h.h)
-	if err != nil {
+	var st fileStat
+	if ok, err := h.use(func(wh windows.Handle) (err error) { st, err = statHandle(wh); return err }); !ok || err != nil {
 		return a, false, nil
 	}
 	now := filetime(time.Now())
@@ -92,7 +98,7 @@ func (fs *FS) setPending(id uint64, in fuse.SetattrIn) (a fuse.Attr, ok bool, er
 	fs.pendMu.Lock()
 	p := fs.pend[st.key]
 	if p == nil {
-		p = &pending{h: h, mode: cur.Mode, uid: cur.UID, gid: cur.GID, attrs: st.attrs}
+		p = &pending{pendingState: pendingState{h: h, mode: cur.Mode, uid: cur.UID, gid: cur.GID, attrs: st.attrs}}
 		h.pend = p
 		fs.pend[st.key] = p
 		fs.npend.Add(1)
@@ -168,12 +174,14 @@ func (fs *FS) settle(key fileID) {
 // apply writes p, pending of the file key, through its handle: the WSL
 // metadata in one call, and the times and read-only attribute in another.
 func (fs *FS) apply(key fileID, p *pending) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	fs.pendMu.Lock()
 	if fs.pend[key] != p {
 		fs.pendMu.Unlock()
 		return // written already
 	}
-	q := *p
+	q := p.pendingState
 	fs.pendMu.Unlock()
 	end := fs.mineFile(key, q.h.lower)
 	defer end()
@@ -186,7 +194,7 @@ func (fs *FS) apply(key fileID, p *pending) {
 			eas = append(eas, eaU32("$LXGID", q.gid))
 		}
 		eas = append(eas, eaU32("$LXMOD", q.mode))
-		if err := setEA(q.h.h, eaBuffer(eas...)); err != nil {
+		if _, err := q.h.use(func(h windows.Handle) error { return setEA(h, eaBuffer(eas...)) }); err != nil {
 			fs.logf("writing the owner and mode of a new file: %v", err)
 		}
 	}
@@ -205,7 +213,7 @@ func (fs *FS) apply(key fileID, p *pending) {
 		}
 	}
 	if q.atime != 0 || q.mtime != 0 || attrs != 0 {
-		if err := setBasic(q.h.h, q.atime, q.mtime, attrs); err != nil {
+		if _, err := q.h.use(func(h windows.Handle) error { return setBasic(h, q.atime, q.mtime, attrs) }); err != nil {
 			fs.logf("writing the times of a new file: %v", err)
 		}
 	}
@@ -225,8 +233,8 @@ func (fs *FS) GetattrHandle(c fuse.Context, id, fh uint64) (fuse.Attr, error) {
 	if err != nil || h.h == 0 {
 		return fs.getattr(id)
 	}
-	st, err := statHandle(h.h)
-	if err != nil {
+	var st fileStat
+	if ok, err := h.use(func(wh windows.Handle) (err error) { st, err = statHandle(wh); return err }); !ok || err != nil {
 		return fs.getattr(id)
 	}
 	return fs.attr(&st), nil

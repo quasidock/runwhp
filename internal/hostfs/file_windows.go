@@ -269,14 +269,7 @@ func (fs *FS) Release(id, fh uint64) {
 		}
 	}
 	fs.mu.Unlock()
-	if h != nil && h.write {
-		fs.settle(h.key)
-	}
 	if h != nil && h.h != 0 {
-		if h.write {
-			// Windows may note the last write's time as the file is closed.
-			defer fs.mineFile(h.key, h.path)()
-		}
-		closeHandle(h.h)
+		fs.closeLater(h)
 	}
 }

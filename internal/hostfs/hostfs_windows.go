@@ -83,6 +83,10 @@ type handle struct {
 	lower string // the lower-cased host path it was opened at
 	share *share
 	pend  *pending // what is pending of the file, if anything; see pending
+	// mu is held, shared, while h is used outside the guest's requests on
+	// it, and closed is set once a closer has closed h; see closeLater.
+	mu     sync.RWMutex
+	closed bool
 }
 
 // FS is a fuse.FileSystem over the shares.
@@ -127,6 +131,7 @@ type FS struct {
 	pendMu sync.Mutex
 	pend   map[fileID]*pending
 	npend  atomic.Int32
+	closer closer
 }
 
 // New opens the shares. logf, when set, reports problems the guest only
@@ -219,14 +224,12 @@ func openShare(s Share) (*share, error) {
 
 // Close closes every handle the guest left open.
 func (fs *FS) Close() error {
+	fs.drainCloses()
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	for fh, h := range fs.handles {
-		if h.write {
-			fs.settle(h.key)
-		}
 		if h.h != 0 {
-			closeHandle(h.h)
+			fs.finish(h)
 		}
 		delete(fs.handles, fh)
 	}
@@ -486,6 +489,17 @@ func (fs *FS) getattr(id uint64) (fuse.Attr, error) {
 	}
 	if n == fs.root {
 		return fs.rootAttr(), nil
+	}
+	// A file the guest created and holds open, as fstat(2) after a write
+	// asks, through its handle.
+	fs.mu.Lock()
+	h := fs.fresh[n.key]
+	fs.mu.Unlock()
+	if h != nil {
+		var st fileStat
+		if ok, err := h.use(func(wh windows.Handle) (err error) { st, err = statHandle(wh); return err }); ok && err == nil {
+			return fs.attr(&st), nil
+		}
 	}
 	// By name, as statKnown, when the file is the one the node is.
 	st, keyed, err := statName(p)

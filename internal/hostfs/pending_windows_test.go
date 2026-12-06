@@ -4,6 +4,7 @@ package hostfs
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -72,6 +73,7 @@ func TestPendingMetadata(t *testing.T) {
 		t.Errorf("before release, Windows has mode %o owner %d", st.mode, st.uid)
 	}
 	fs.Release(e.Node, fh)
+	fs.drainCloses() // Windows sees the file closed once a closer closed it
 	st := hostStat(t, filepath.Join(dir, "f"))
 	if st.mode != fuse.ModeFile|0o4755 || st.uid != 0 || st.gid != 0 || !fromFiletime(st.written).Equal(mtime) {
 		t.Errorf("after release, Windows has mode %o owner %d:%d mtime %v", st.mode, st.uid, st.gid, fromFiletime(st.written))
@@ -86,6 +88,7 @@ func TestPendingMetadata(t *testing.T) {
 	// Without the owner's write bit, the file is read-only on Windows too.
 	e, fh = tarFile(t, fs, share.Node, "ro", mtime, 0o444)
 	fs.Release(e.Node, fh)
+	fs.drainCloses()
 	if st := hostStat(t, filepath.Join(dir, "ro")); st.attrs&windows.FILE_ATTRIBUTE_READONLY == 0 || st.mode&0o7777 != 0o444 {
 		t.Errorf("mode 0444: attributes %#x, mode %o", st.attrs, st.mode)
 	}
@@ -115,6 +118,7 @@ func TestPendingSettles(t *testing.T) {
 	}
 	fs.Release(e.Node, fh)
 	fs.Release(e.Node, fh2)
+	fs.drainCloses()
 	if st := hostStat(t, filepath.Join(dir, "two")); st.mode&0o7777 != 0o600 {
 		t.Errorf("the first handle's release undid a later change: mode %o", st.mode)
 	}
@@ -215,11 +219,61 @@ func TestPendingConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	fs.drainCloses()
 	for g := 0; g < 8; g++ {
 		for i := 0; i < 20; i++ {
 			if st := hostStat(t, filepath.Join(dir, fmt.Sprintf("g%d-%d", g, i))); st.mode&0o7777 != 0o640 || st.uid != 0 {
 				t.Errorf("g%d-%d: mode %o owner %d", g, i, st.mode, st.uid)
 			}
 		}
+	}
+}
+
+// TestReleaseThenRename renames and removes a directory as soon as the
+// files written in it are released, which Windows refuses while a closer
+// still holds one open.
+func TestReleaseThenRename(t *testing.T) {
+	dir := testDir(t)
+	fs := newFS(t, Share{Path: dir})
+	share := walk(t, fs, "0")
+	mtime := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	closeDelay = 2 * time.Millisecond
+	t.Cleanup(func() { closeDelay = 0 })
+	for round := 0; round < 5; round++ {
+		d, err := fs.Mkdir(ctx, share.Node, "d", 0o755)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 50; i++ {
+			e, fh := tarFile(t, fs, d.Node, fmt.Sprintf("f%d", i), mtime, 0o640)
+			fs.Release(e.Node, fh)
+		}
+		if err := fs.Rename(ctx, share.Node, "d", share.Node, "d2", 0); err != nil {
+			t.Fatalf("round %d: rename: %v", round, err)
+		}
+		for i := 0; i < 50; i++ {
+			if err := fs.Unlink(ctx, d.Node, fmt.Sprintf("f%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := fs.Rmdir(ctx, share.Node, "d2"); err != nil {
+			t.Fatalf("round %d: rmdir: %v", round, err)
+		}
+	}
+	// The end of the file system closes what is queued, after writing it.
+	for i := 0; i < 50; i++ {
+		e, fh := tarFile(t, fs, share.Node, fmt.Sprintf("last%d", i), mtime, 0o640)
+		fs.Release(e.Node, fh)
+	}
+	fs.Close()
+	for i := 0; i < 50; i++ {
+		if st := hostStat(t, filepath.Join(dir, fmt.Sprintf("last%d", i))); st.mode&0o7777 != 0o640 {
+			t.Errorf("last%d: mode %o", i, st.mode)
+		}
+	}
+	if err := os.Rename(dir, dir+"-moved"); err != nil {
+		t.Errorf("a handle is left open: %v", err)
+	} else {
+		os.Rename(dir+"-moved", dir)
 	}
 }

@@ -444,6 +444,9 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 	if err != nil {
 		return errno(err)
 	}
+	if st.isDir() {
+		fs.drainCloses() // Windows will not move a directory with a file in it open
+	}
 	old, oldErr := statPath(dst) // the file the rename replaces, if any
 	replace := flags&fuse.RenameNoreplace == 0
 	if oldErr == nil && old.key != st.key && replace && old.isDir() != st.isDir() {
