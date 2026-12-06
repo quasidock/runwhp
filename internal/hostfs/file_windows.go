@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/quasidock/runwhp/internal/fstrace"
 	"github.com/quasidock/runwhp/internal/fuse"
 )
 
@@ -54,10 +55,10 @@ func openData(p path, access uint32) (windows.Handle, error) {
 		return h, nil
 	}
 	if st.isLink() || st.tag == tagAfUnix || st.tag == tagLxFIFO || st.tag == tagLxChr || st.tag == tagLxBlk {
-		windows.CloseHandle(h)
+		closeHandle(h)
 		return 0, fuse.EINVAL
 	}
-	windows.CloseHandle(h)
+	closeHandle(h)
 	h, _, err = createFile(p, access, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, 0, nil)
 	return h, err
 }
@@ -127,7 +128,7 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 		err := truncate(h, 0)
 		end()
 		if err != nil {
-			windows.CloseHandle(h)
+			closeHandle(h)
 			return 0, errno(err)
 		}
 	}
@@ -167,14 +168,14 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 	if !created && flags&fuse.OTrunc != 0 {
 		if err := truncate(h, 0); err != nil {
 			end()
-			windows.CloseHandle(h)
+			closeHandle(h)
 			return fuse.Entry{}, 0, errno(err)
 		}
 	}
 	st, err := statHandle(h)
 	if err != nil {
 		end()
-		windows.CloseHandle(h)
+		closeHandle(h)
 		return fuse.Entry{}, 0, errno(err)
 	}
 	end(st.key)
@@ -182,6 +183,7 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 }
 
 func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, error) {
+	defer traceRead.Since(fstrace.Start())
 	h, err := fs.file(fh)
 	if err != nil {
 		return 0, err
@@ -204,6 +206,7 @@ func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, e
 }
 
 func (fs *FS) Write(c fuse.Context, id, fh uint64, off int64, data []byte) (int, error) {
+	defer traceWrite.Since(fstrace.Start())
 	of, err := fs.openFile(fh)
 	if err != nil {
 		return 0, err
@@ -247,6 +250,6 @@ func (fs *FS) Release(id, fh uint64) {
 			// Windows may note the last write's time as the file is closed.
 			defer fs.mineFile(h.key, h.path)()
 		}
-		windows.CloseHandle(h.h)
+		closeHandle(h.h)
 	}
 }

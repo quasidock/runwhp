@@ -51,7 +51,7 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 			return fuse.Attr{}, errno(err)
 		}
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	st, err := statHandle(h)
 	if err != nil {
 		return fuse.Attr{}, errno(err)
@@ -174,7 +174,7 @@ func (fs *FS) create(c fuse.Context, parent uint64, name string, mode uint32, rd
 	if err != nil {
 		return fuse.Entry{}, errno(err)
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	if then != nil {
 		if err := then(h); err != nil {
 			if derr := remove(h); derr != nil {
@@ -238,7 +238,7 @@ func (fs *FS) Readlink(c fuse.Context, id uint64) (string, error) {
 	if err != nil {
 		return "", errno(err)
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	tag, data, err := reparse(h)
 	if err != nil {
 		return "", errno(err)
@@ -362,7 +362,7 @@ func (fs *FS) unlink(parent uint64, name string, dir bool) error {
 	if err != nil {
 		return errno(err)
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	st, err := statHandle(h)
 	if err != nil {
 		return errno(err)
@@ -423,7 +423,7 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 	if err != nil {
 		return errno(err)
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	st, err := statHandle(h)
 	if err != nil {
 		return errno(err)
@@ -479,7 +479,7 @@ func (fs *FS) removeEmptyDir(p path) error {
 	if err != nil {
 		return errno(err)
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	return errno(remove(h))
 }
 
@@ -504,7 +504,7 @@ func (fs *FS) Link(c fuse.Context, id, newParent uint64, newName string) (fuse.E
 	if err != nil {
 		return fuse.Entry{}, errno(err)
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	if err := setInfo(h, classLink, nameInfo(0, dst)); err != nil {
 		return fuse.Entry{}, errno(err)
 	}

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/quasidock/runwhp/internal/fstrace"
 )
 
 // FileSystem is what a Server serves. Node ids are the file system's own,
@@ -280,8 +282,11 @@ func (s *Server) Serve(req []byte, reply [][]byte) uint32 {
 	r := &reader{b: req[inHeaderLen:]}
 	if op < maxOpcode {
 		s.counts[op].Add(1)
-		start := time.Now()
-		defer func() { s.nanos[op].Add(int64(time.Since(start))) }()
+		start, tick := time.Now(), fstrace.Start()
+		defer func() {
+			s.nanos[op].Add(int64(time.Since(start)))
+			opHists[op].Since(tick)
+		}()
 	}
 
 	switch op {
@@ -868,3 +873,11 @@ func attrTimeout(a *Attr, t time.Duration) time.Duration {
 	}
 	return t
 }
+
+// opHists times each request for RUNWHP_TRACE=fs.
+var opHists = func() (h [maxOpcode]*fstrace.Hist) {
+	for op := range h {
+		h[op] = fstrace.New("op " + opName(uint32(op)))
+	}
+	return h
+}()

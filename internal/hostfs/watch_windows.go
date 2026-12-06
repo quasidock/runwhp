@@ -280,12 +280,12 @@ func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	ev, err := windows.CreateEvent(nil, 0, 0, nil)
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(ev)
+	defer closeHandle(ev)
 	stop := context.AfterFunc(ctx, func() { windows.CancelIoEx(h, nil) })
 	defer stop()
 
@@ -359,6 +359,7 @@ func (w *watcher) read(h windows.Handle, buf []byte, ov *windows.Overlapped, sub
 // guest's own change, or of nothing the guest would see change: a file
 // share's directory's other files, or a directory's modification time.
 func (w *watcher) classify(index int, sh *share, root path, only string, n *notifyEvent, seen time.Time) (hostEvent, bool) {
+	traceWatchRecord.Add(1)
 	full := root.child(n.name)
 	e := hostEvent{share: index, action: n.action, full: string(full)}
 	if only != "" {
@@ -379,6 +380,7 @@ func (w *watcher) classify(index int, sh *share, root path, only string, n *noti
 		w.fs.noteChanging(e.dir)
 	}
 	own := func() bool {
+		traceWatchOwn.Add(1)
 		w.mu.Lock()
 		w.stats.Own++
 		w.mu.Unlock()

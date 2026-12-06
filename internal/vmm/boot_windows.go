@@ -19,6 +19,7 @@ import (
 	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/disk"
+	"github.com/quasidock/runwhp/internal/fstrace"
 	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/hostfs"
@@ -630,6 +631,7 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		server := &fuse.Server{FS: fsys, Logf: logf, Writeback: delegated}
 		s.closers = append(s.closers, func() {
 			logf("%s", server.Stats())
+			fstrace.Dump(fmt.Sprintf("bind mounts, delegated %v: %s", delegated, server.Stats()))
 			fsys.Close()
 		})
 		tag := guestspec.FSTag

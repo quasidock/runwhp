@@ -171,7 +171,7 @@ func openShare(s Share) (*share, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Path, err)
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	var fi windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Path, err)
@@ -207,7 +207,7 @@ func (fs *FS) Close() error {
 	defer fs.mu.Unlock()
 	for fh, h := range fs.handles {
 		if h.h != 0 {
-			windows.CloseHandle(h.h)
+			closeHandle(h.h)
 		}
 		delete(fs.handles, fh)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/quasidock/runwhp/internal/fstrace"
 	"github.com/quasidock/runwhp/internal/fuse"
 )
 
@@ -103,6 +104,7 @@ func open(p path, access, disposition, options, attrs uint32, ea []byte) (h wind
 }
 
 func createFile(p path, access, disposition, options, attrs uint32, ea []byte) (windows.Handle, bool, error) {
+	defer traceCreate(disposition, ea).Since(fstrace.Start())
 	name, err := windows.NewNTUnicodeString(string(p))
 	if err != nil {
 		return 0, false, fuse.EINVAL
@@ -180,6 +182,7 @@ func (s *fileStat) isLink() bool {
 }
 
 func statHandle(h windows.Handle) (fileStat, error) {
+	defer traceStat.Since(fstrace.Start())
 	var st fileStat
 	var iosb windows.IO_STATUS_BLOCK
 	b := buffer(96) // FILE_STAT_LX_INFORMATION
@@ -269,7 +272,7 @@ func statPath(p path) (fileStat, error) {
 	if err != nil {
 		return fileStat{}, err
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	return statHandle(h)
 }
 
@@ -302,6 +305,7 @@ func statName(p path) (fileStat, bool, error) {
 // queryByName calls NtQueryInformationByName, which does not follow a
 // reparse point at p.
 func queryByName(p path, class uint32, b []byte) error {
+	defer traceByName.Since(fstrace.Start())
 	name, err := windows.NewNTUnicodeString(string(p))
 	if err != nil {
 		return fuse.EINVAL
@@ -334,6 +338,7 @@ func unsupported(err error) bool {
 
 // setInfo calls NtSetInformationFile.
 func setInfo(h windows.Handle, class uint32, buf []byte) error {
+	defer traceSetInfo(class).Since(fstrace.Start())
 	var iosb windows.IO_STATUS_BLOCK
 	return windows.NtSetInformationFile(h, &iosb, &buf[0], uint32(len(buf)), class)
 }
@@ -418,6 +423,7 @@ func lxMetadata(uid, gid, mode uint32, rdev ...uint32) []byte {
 }
 
 func setEA(h windows.Handle, buf []byte) error {
+	defer traceSetEA.Since(fstrace.Start())
 	var iosb windows.IO_STATUS_BLOCK
 	return windows.NtSetEaFile(h, &iosb, &buf[0], uint32(len(buf)))
 }
@@ -438,6 +444,7 @@ func reparse(h windows.Handle) (uint32, []byte, error) {
 
 // setReparse makes the file h a reparse point with a Microsoft tag.
 func setReparse(h windows.Handle, tag uint32, data []byte) error {
+	defer traceSetReparse.Since(fstrace.Start())
 	b := buffer(8 + len(data))
 	le.PutUint32(b[0:], tag)
 	le.PutUint16(b[4:], uint16(len(data)))
@@ -534,4 +541,58 @@ func errno(err error) error {
 		}
 	}
 	return err
+}
+
+// What RUNWHP_TRACE=fs times of the Windows calls hostfs makes.
+var (
+	traceOpen        = fstrace.New("win NtCreateFile open")
+	traceNew         = fstrace.New("win NtCreateFile create")
+	traceNewEA       = fstrace.New("win NtCreateFile create+EA")
+	traceStat        = fstrace.New("win statHandle")
+	traceByName      = fstrace.New("win queryByName")
+	traceSetEA       = fstrace.New("win NtSetEaFile")
+	traceSetReparse  = fstrace.New("win setReparse")
+	traceClose       = fstrace.New("win CloseHandle")
+	traceRead        = fstrace.New("win ReadFile")
+	traceWrite       = fstrace.New("win WriteFile")
+	traceInfoBasic   = fstrace.New("win setInfo basic")
+	traceInfoEnd     = fstrace.New("win setInfo end-of-file")
+	traceInfoRemove  = fstrace.New("win setInfo disposition")
+	traceInfoRename  = fstrace.New("win setInfo rename")
+	traceInfoLink    = fstrace.New("win setInfo link")
+	traceInfoOther   = fstrace.New("win setInfo other")
+	traceWatchRecord = fstrace.NewCount("watch records")
+	traceWatchOwn    = fstrace.NewCount("watch records own")
+)
+
+func traceCreate(disposition uint32, ea []byte) *fstrace.Hist {
+	switch {
+	case disposition == windows.FILE_OPEN:
+		return traceOpen
+	case len(ea) > 0:
+		return traceNewEA
+	}
+	return traceNew
+}
+
+func traceSetInfo(class uint32) *fstrace.Hist {
+	switch class {
+	case classBasic:
+		return traceInfoBasic
+	case classEndOfFile:
+		return traceInfoEnd
+	case classDisposition, classDispositionX:
+		return traceInfoRemove
+	case classRename, classRenameX:
+		return traceInfoRename
+	case classLink, 72:
+		return traceInfoLink
+	}
+	return traceInfoOther
+}
+
+// closeHandle closes h, timed.
+func closeHandle(h windows.Handle) error {
+	defer traceClose.Since(fstrace.Start())
+	return windows.CloseHandle(h)
 }

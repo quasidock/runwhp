@@ -161,7 +161,7 @@ func (fs *FS) list(d *dirHandle, p path) error {
 	if err != nil {
 		return errno(err)
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	if d.self, err = statHandle(h); err != nil {
 		return errno(err)
 	}

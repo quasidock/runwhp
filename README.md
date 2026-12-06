@@ -2177,8 +2177,13 @@ device's frames, notifications, interrupts and time each way and its
 backlog's most bytes; the stack's frames, queue and drops; and on a
 user-defined network, the links' records, flushes and drops and the
 router's counts. `RUNWHP_TRACE=net:pprof` also profiles the process's CPU
-while the network is open, into `PID-net.pprof`. `RUNWHP_TRACE` takes a
-comma-separated list, such as `boot,net`.
+while the network is open, into `PID-net.pprof`. `RUNWHP_TRACE=fs` times
+what a container's bind mounts are asked and the Windows calls they make,
+and writes, as they close, how many of each there were and their mean,
+median, 90th and 99th percentiles, with how many changes the folder
+watcher saw and how many of those were the container's own, to
+`PID-fs.log` in the same folder. `RUNWHP_TRACE` takes a comma-separated
+list, such as `boot,net`.
 
 ### Code layout
 
