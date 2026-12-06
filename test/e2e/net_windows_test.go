@@ -110,8 +110,10 @@ cat /tmp/down1 /tmp/down2 /tmp/down3 /tmp/down4 /tmp/upsum1 /tmp/upsum2 /tmp/ups
 
 // TestNetworkPortReuse connects to the host from the same port again and
 // again, as a guest may once its side of a connection has closed, to a
-// server that closes first: the stack, which then holds the addresses for
-// a while, must not leave the next connection waiting for a minute.
+// server that closes first: the stack, which then holds the addresses in
+// TIME-WAIT for 200 ms, must take each connection at once, whenever its
+// SYN comes. The connections' input is held open for 0.1 to 0.3 s, so
+// that they start again before, as and after the TIME-WAIT ends.
 func TestNetworkPortReuse(t *testing.T) {
 	parallel(t)
 	runwhp(t)
@@ -137,9 +139,11 @@ func TestNetworkPortReuse(t *testing.T) {
 tcp() { awk '$1 == "Tcp:" || $1 == "TcpExt:" { if (k[$1]) { for (i = 2; i <= NF; i++) print n[$1, i], $i } else { for (i = 2; i <= NF; i++) n[$1, i] = $i; k[$1] = 1 } }' /proc/net/snmp /proc/net/netstat; }
 s=$(cut -d" " -f1 /proc/uptime)
 # Its input held open, nc leaves the server to close first.
-for i in 1 2 3 4; do
+i=0
+for hold in 0.1 0.15 0.2 0.25 0.3 0.2; do
+	i=$((i + 1))
 	tcp > /tmp/a
-	o=$(sleep 0.2 | nc -v -p 40000 -w 20 host.docker.internal `+port+` 2>&1)
+	o=$(sleep $hold | nc -v -p 40000 -w 20 host.docker.internal `+port+` 2>&1)
 	rc=$?
 	tcp > /tmp/b
 	echo "$i rc=$rc [$o] at $(cut -d" " -f1 /proc/uptime) {$(awk 'NR == FNR { a[$1] = $2; next } $2 != a[$1] && $1 !~ /Segs$|CurrEstab/ { printf "%s+%d ", $1, $2 - a[$1] }' /tmp/a /tmp/b)}" | tr "\n" " "
@@ -148,14 +152,19 @@ done
 e=$(cut -d" " -f1 /proc/uptime)
 awk -v s=$s -v e=$e "BEGIN { printf \"took %.1f\n\", e - s }"`)
 	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
-	if r.code != 0 || len(lines) != 5 || strings.Count(r.stdout, "rc=0 [") != 4 || strings.Count(r.stdout, "hi]") != 4 {
+	if r.code != 0 || len(lines) != 7 || strings.Count(r.stdout, "rc=0 [") != 6 || strings.Count(r.stdout, "hi]") != 6 {
 		t.Fatalf("%+v", r)
 	}
 	var took float64
-	fmt.Sscanf(lines[4], "took %f", &took)
-	t.Logf("4 connections from one port in %.1f s", took)
+	fmt.Sscanf(lines[6], "took %f", &took)
+	t.Logf("6 connections from one port in %.1f s", took)
 	if took > 10 {
-		t.Errorf("4 connections from one port took %.1f s", took)
+		t.Errorf("6 connections from one port took %.1f s", took)
+	}
+	// A SYN the stack held, rather than taking at once, is sent again a
+	// second on.
+	if strings.Contains(r.stdout, "TCPSynRetrans") {
+		t.Errorf("a SYN was sent again:\n%s", r.stdout)
 	}
 }
 

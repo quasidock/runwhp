@@ -89,18 +89,17 @@ const (
 	// starts at gVisor's default, 1 MiB, which held a guest sending at 1 GB/s
 	// to the window most of the time.
 	receiveBufferMax = 16 << 20
-	// timeWait is how long a connection the stack closed first keeps its
-	// addresses and ports, against a segment of it coming late: gVisor's
-	// 60 s is for a network, but the guest's frames come in order. The
-	// stack answers no SYN on them meanwhile, since none listens to take
-	// it, as the host's own stack would; and a guest picks a port again
-	// once its own side has closed, so that a connection to the same
-	// place waited, retrying, for the rest of the minute. It is well
-	// short of the guest's first retry of a SYN, a second on: one that
-	// comes as the TIME-WAIT ends is answered with a reset, as gVisor
-	// hands what came meanwhile to a listener, and there is none.
-	timeWait = 200 * time.Millisecond
 )
+
+// timeWait is how long a connection the stack closed first keeps its
+// addresses and ports, against a segment of it coming late: gVisor's 60 s
+// is for a network, but the guest's frames come in order. A guest picks a
+// port again once its own side has closed, and gVisor gives a SYN for a
+// connection in TIME-WAIT to a listener only, which the forwarder is not:
+// it held the SYN, and answered it with a reset as the TIME-WAIT ended.
+// reuseTimeWait ends such a connection before its SYN reaches it, as Linux
+// reuses one in TIME-WAIT for a new SYN. A variable for tests.
+var timeWait = 200 * time.Millisecond
 
 // Port is a guest port published on the host. A Host port of 0 asks for
 // any port the system has free, as Docker's random host ports do.
@@ -192,6 +191,7 @@ type Stack struct {
 
 	tcpFlows, udpFlows, publishedConns, dnsQueries atomic.Uint64
 	refused, dialFailures, inDropped               atomic.Uint64
+	timeWaitReused                                 atomic.Uint64
 	pingsSent, pingsDropped                        atomic.Uint64
 	udpFlowsIn, udpInDropped                       atomic.Uint64
 
@@ -378,6 +378,38 @@ func (f logEmitter) Emit(_ int, _ gvlog.Level, _ time.Time, format string, a ...
 	f("gvisor: "+format, a...)
 }
 
+// reuseTimeWait ends the stack's connection in TIME-WAIT that frame, from
+// the guest, would start again, if it is a SYN and there is one, so that
+// the SYN reaches the forwarder rather than waiting on the connection.
+// Abort takes the connection out of the stack before it returns; it sends
+// the guest a reset its new connection's SYN-SENT ignores, as the reset
+// acknowledges nothing it sent.
+func (s *Stack) reuseTimeWait(frame []byte) {
+	if len(frame) < header.EthernetMinimumSize+header.IPv4MinimumSize ||
+		header.Ethernet(frame).Type() != header.IPv4ProtocolNumber {
+		return
+	}
+	ip := header.IPv4(frame[header.EthernetMinimumSize:])
+	if !ip.IsValid(len(ip)) || ip.TransportProtocol() != header.TCPProtocolNumber || ip.More() || ip.FragmentOffset() != 0 {
+		return
+	}
+	seg := header.TCP(ip.Payload())
+	if len(seg) < header.TCPMinimumSize || seg.Flags()&(header.TCPFlagSyn|header.TCPFlagAck) != header.TCPFlagSyn {
+		return
+	}
+	id := stack.TransportEndpointID{
+		LocalPort:     seg.DestinationPort(),
+		LocalAddress:  ip.DestinationAddress(),
+		RemotePort:    seg.SourcePort(),
+		RemoteAddress: ip.SourceAddress(),
+	}
+	ep, ok := s.stack.FindTransportEndpoint(ipv4.ProtocolNumber, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
+	if ok && ep.EndpointState() == tcp.StateTimeWait {
+		ep.Abort()
+		s.timeWaitReused.Add(1)
+	}
+}
+
 // Inject hands the stack a frame from the guest, which the stack keeps. It
 // never blocks: when the stack is behind, the frame is dropped, as a full NIC
 // queue would drop it.
@@ -416,6 +448,7 @@ func (s *Stack) InjectParts(parts [][]byte) {
 	for _, p := range parts {
 		n += copy(b[n:], p)
 	}
+	s.reuseTimeWait(b)
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithView(v)})
 	s.link.InjectInbound(0, pkt) // the Ethernet layer reads the type
 	pkt.DecRef()
@@ -491,10 +524,10 @@ func (s *Stack) TraceStats() string {
 
 // Stats summarises the stack's activity.
 func (s *Stack) Stats() string {
-	return fmt.Sprintf("network: %d tcp and %d udp flows out, %d connections and %d udp flows in (%d dropped), %d dns queries, %d pings out (%d dropped), %d refused, %d dial failures, %d frames dropped",
+	return fmt.Sprintf("network: %d tcp and %d udp flows out, %d connections and %d udp flows in (%d dropped), %d dns queries, %d pings out (%d dropped), %d refused, %d dial failures, %d frames dropped, %d connections in TIME-WAIT reused",
 		s.tcpFlows.Load(), s.udpFlows.Load(), s.publishedConns.Load(), s.udpFlowsIn.Load(), s.udpInDropped.Load(), s.dnsQueries.Load(),
 		s.pingsSent.Load(), s.pingsDropped.Load(),
-		s.refused.Load(), s.dialFailures.Load(), s.inDropped.Load())
+		s.refused.Load(), s.dialFailures.Load(), s.inDropped.Load(), s.timeWaitReused.Load())
 }
 
 func (s *Stack) inbound() {
@@ -506,6 +539,7 @@ func (s *Stack) inbound() {
 			if nettrace.On {
 				start = time.Now()
 			}
+			s.reuseTimeWait(frame)
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frame)})
 			s.link.InjectInbound(0, pkt) // the Ethernet layer reads the type
 			pkt.DecRef()
