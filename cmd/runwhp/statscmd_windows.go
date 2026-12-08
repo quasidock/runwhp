@@ -150,12 +150,18 @@ type statsRow struct {
 	MemPercent     float64 `json:"memPercent,omitempty"`
 	HostCommit     uint64  `json:"hostCommit"`
 	HostWorkingSet uint64  `json:"hostWorkingSet"`
-	NetRx          uint64  `json:"netRx"`
-	NetTx          uint64  `json:"netTx"`
-	BlockRead      uint64  `json:"blockRead"`
-	BlockWrite     uint64  `json:"blockWrite"`
-	PIDs           int     `json:"pids,omitempty"`
-	Error          string  `json:"error,omitempty"`
+	// Committed is the guest RAM Windows holds for the guest, and MemFree
+	// and Cached what the guest has free and caches of it: together with
+	// HostCommit, they tell where a container's memory goes.
+	Committed  uint64 `json:"committed"`
+	MemFree    uint64 `json:"memFree,omitempty"`
+	Cached     uint64 `json:"cached,omitempty"`
+	NetRx      uint64 `json:"netRx"`
+	NetTx      uint64 `json:"netTx"`
+	BlockRead  uint64 `json:"blockRead"`
+	BlockWrite uint64 `json:"blockWrite"`
+	PIDs       int    `json:"pids,omitempty"`
+	Error      string `json:"error,omitempty"`
 
 	guest bool // whether init answered, so the guest's numbers are known
 }
@@ -173,7 +179,7 @@ func statsRows(prev, cur []statsSample) []statsRow {
 		}
 		st := s.stats
 		r.CPUs, r.MemLimit = st.CPUs, st.MemLimit
-		r.HostCommit, r.HostWorkingSet = st.HostCommit, st.HostWorkingSet
+		r.HostCommit, r.HostWorkingSet, r.Committed = st.HostCommit, st.HostWorkingSet, st.Committed
 		r.NetRx, r.NetTx, r.BlockRead, r.BlockWrite = st.NetRx, st.NetTx, st.BlockRead, st.BlockWrite
 		if p := prev[i].stats; p != nil && st.Time.After(p.Time) && st.CPUTime >= p.CPUTime {
 			r.CPUPercent = 100 * float64(st.CPUTime-p.CPUTime) / float64(st.Time.Sub(p.Time))
@@ -185,6 +191,7 @@ func statsRows(prev, cur []statsSample) []statsRow {
 				r.MemPercent = 100 * float64(r.MemUsage) / float64(r.MemLimit)
 			}
 			r.PIDs = st.Guest.Tasks
+			r.MemFree, r.Cached = st.Guest.MemFree, st.Guest.Cached
 		}
 		rows = append(rows, r)
 	}

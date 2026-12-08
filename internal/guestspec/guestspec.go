@@ -491,8 +491,10 @@ type Process struct {
 // GuestStats is what init reports of the guest when the host asks.
 type GuestStats struct {
 	Seq uint64 `json:"seq"`
-	// MemTotal, MemAvailable and Cached are /proc/meminfo's, in bytes.
+	// MemTotal, MemFree, MemAvailable and Cached are /proc/meminfo's, in
+	// bytes.
 	MemTotal     uint64 `json:"memTotal"`
+	MemFree      uint64 `json:"memFree,omitempty"`
 	MemAvailable uint64 `json:"memAvailable"`
 	Cached       uint64 `json:"cached"`
 	// Tasks counts the threads of every process in the guest but init and

@@ -483,7 +483,7 @@ func (c *controller) sendStats(seq uint64) {
 	if mem := c.mem.Load(); mem != nil {
 		if data, err := read(mem.meminfo); err == nil {
 			f := parseMeminfo(data)
-			st.MemTotal, st.MemAvailable, st.Cached = f["MemTotal"], f["MemAvailable"], f["Cached"]
+			st.MemTotal, st.MemFree, st.MemAvailable, st.Cached = f["MemTotal"], f["MemFree"], f["MemAvailable"], f["Cached"]
 		}
 		st.Tasks = mem.tasks()
 	}

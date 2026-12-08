@@ -17,7 +17,7 @@ func TestStatsRows(t *testing.T) {
 	web := &container.Container{ID: strings.Repeat("ab", 32), Name: "web"}
 	db := &container.Container{ID: strings.Repeat("cd", 32)}
 	t0 := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
-	guest := &guestspec.GuestStats{MemTotal: 8 << 30, MemAvailable: 6 << 30, Cached: 1 << 30, Tasks: 7}
+	guest := &guestspec.GuestStats{MemTotal: 8 << 30, MemFree: 5 << 30, MemAvailable: 6 << 30, Cached: 1 << 30, Tasks: 7}
 	prev := []statsSample{
 		{c: db, err: errors.New("container cdcdcdcdcdcd is not running")},
 		{c: web, stats: &container.Stats{Time: t0, CPUs: 4, CPUTime: 10 * time.Second}},
@@ -25,14 +25,15 @@ func TestStatsRows(t *testing.T) {
 	cur := []statsSample{
 		{c: db, err: errors.New("container cdcdcdcdcdcd is not running")},
 		{c: web, stats: &container.Stats{Time: t0.Add(time.Second), CPUs: 4, CPUTime: 11500 * time.Millisecond,
-			MemLimit: 8 << 30, HostCommit: 300 << 20, NetRx: 1500, NetTx: 2_500_000, BlockRead: 4 << 20, BlockWrite: 0, Guest: guest}},
+			MemLimit: 8 << 30, Committed: 280 << 20, HostCommit: 300 << 20, NetRx: 1500, NetTx: 2_500_000, BlockRead: 4 << 20, BlockWrite: 0, Guest: guest}},
 	}
 	rows := statsRows(prev, cur)
 	if len(rows) != 2 || rows[0].Name != "web" || rows[1].Error == "" {
 		t.Fatalf("rows %+v", rows)
 	}
 	r := rows[0]
-	if r.CPUPercent != 150 || r.MemUsage != 2<<30 || r.MemPercent != 25 || r.PIDs != 7 || !r.guest {
+	if r.CPUPercent != 150 || r.MemUsage != 2<<30 || r.MemPercent != 25 || r.PIDs != 7 || !r.guest ||
+		r.Committed != 280<<20 || r.MemFree != 5<<30 || r.Cached != 1<<30 {
 		t.Errorf("row %+v", r)
 	}
 
