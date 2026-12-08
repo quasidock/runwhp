@@ -27,6 +27,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+
+	"github.com/quasidock/runwhp/internal/imagecommit"
 )
 
 // runtimeName is the containerd runtime the shim is.
@@ -43,7 +45,12 @@ type options struct {
 	debug         bool
 }
 
-func main() { os.Exit(realMain(os.Args[1:])) }
+// main gives back the commit of Go's unused entropy buffer before
+// anything else, while Windows still takes it back.
+func main() {
+	imagecommit.Release()
+	os.Exit(realMain(os.Args[1:]))
+}
 
 func realMain(args []string) int {
 	if len(args) > 0 && args[0] == "snapshotter" {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/quasidock/runwhp/internal/imagecommit"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -68,7 +69,12 @@ The local store is in %LOCALAPPDATA%\runwhp unless RUNWHP_ROOT is set. The
 first run or pull fetches runwhp's kernel into it.
 `
 
-func main() { os.Exit(realMain(os.Args[1:])) }
+// main gives back the commit of Go's unused entropy buffer before
+// anything else, while Windows still takes it back.
+func main() {
+	imagecommit.Release()
+	os.Exit(realMain(os.Args[1:]))
+}
 
 func realMain(args []string) int {
 	if len(args) == 0 {
