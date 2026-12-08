@@ -50,17 +50,17 @@ func TestReclaimer(t *testing.T) {
 			t.Errorf("idle for %v: reclaims %d", r.idleFor, n)
 		}
 	}
-	// 15 s idle: a tenth of 2 GiB.
+	// 15 s idle: a quarter of 2 GiB.
 	s = sampleAt(s, ticks, 5, 2<<30)
-	if n := r.next(s, interval); n != 2<<30/10 {
-		t.Errorf("idle for 15 s: reclaims %d, want %d", n, 2<<30/10)
+	if n := r.next(s, interval); n != 2<<30/4 {
+		t.Errorf("idle for 15 s: reclaims %d, want %d", n, 2<<30/4)
 	}
-	// Little page cache: at least 32 MiB at a time, but not below the
-	// floor of 2% of 8 GiB.
-	floor := uint64(8<<30) / 50
+	// Little page cache: at least 64 MiB at a time, but not below the
+	// floor of 32 MiB, however large the guest.
+	const floor = 32 << 20
 	s = sampleAt(s, ticks, 5, floor+100<<20)
-	if n := r.next(s, interval); n != 32<<20 {
-		t.Errorf("reclaims %d, want 32 MiB", n)
+	if n := r.next(s, interval); n != 64<<20 {
+		t.Errorf("reclaims %d, want 64 MiB", n)
 	}
 	s = sampleAt(s, ticks, 5, floor+10<<20)
 	if n := r.next(s, interval); n != 10<<20 {
@@ -70,6 +70,10 @@ func TestReclaimer(t *testing.T) {
 	if n := r.next(s, interval); n != 0 {
 		t.Errorf("at the floor: reclaims %d", n)
 	}
+	// At the floor, the kernel's caches are shrunk, once a round.
+	if !r.shrink(s) || r.shrink(s) {
+		t.Error("at the floor: not shrunk once")
+	}
 	// Exhausted: nothing more until the guest has been busy again.
 	r.exhausted = true
 	s = sampleAt(s, ticks, 5, 1<<30)
@@ -78,14 +82,17 @@ func TestReclaimer(t *testing.T) {
 	}
 	s = sampleAt(s, ticks, 400, 1<<30)
 	r.next(s, interval)
-	if r.exhausted || r.idleFor != 0 {
+	if r.exhausted || r.idleFor != 0 || r.shrunk {
 		t.Error("being busy did not start a new round")
 	}
-	// A small guest's floor is 64 MiB.
+	if r.shrink(s) {
+		t.Error("shrunk while busy")
+	}
+	// A small guest's floor is the same 32 MiB.
 	small := &reclaimer{}
-	s = memSample{cpus: 1, memTotal: 512 << 20, file: 70 << 20}
+	s = memSample{cpus: 1, memTotal: 512 << 20, file: 38 << 20}
 	small.next(s, interval)
-	s = memSample{busy: s.busy, total: s.total + 500, cpus: 1, memTotal: 512 << 20, file: 70 << 20}
+	s = memSample{busy: s.busy, total: s.total + 500, cpus: 1, memTotal: 512 << 20, file: 38 << 20}
 	if n := small.next(s, interval); n != 6<<20 {
 		t.Errorf("small guest reclaims %d, want 6 MiB", n)
 	}

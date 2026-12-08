@@ -29,6 +29,7 @@ type memFiles struct {
 	proc          *os.File // the /proc directory, read under procMu
 	procMu        sync.Mutex
 	reclaim       *os.File // the root cgroup's memory.reclaim, or nil
+	dropCaches    *os.File // /proc/sys/vm/drop_caches, or nil
 }
 
 // openMemFiles opens the files, logging what it cannot open: without
@@ -44,6 +45,9 @@ func openMemFiles() *memFiles {
 	}
 	if m.proc, err = os.Open("/proc"); err != nil {
 		logf("opening /proc: %v", err)
+	}
+	if m.dropCaches, err = os.OpenFile("/proc/sys/vm/drop_caches", os.O_WRONLY, 0); err != nil {
+		logf("opening drop_caches: %v", err)
 	}
 	if err := os.MkdirAll(cgroupDir, 0o755); err != nil {
 		logf("making %s: %v", cgroupDir, err)
@@ -169,21 +173,35 @@ func (m *memFiles) sample() (memSample, error) {
 
 // reclaimer decides how much page cache to give back. The guest is idle
 // over an interval when it kept less than 5% of one processor busy; once
-// it has been idle for long enough, it gives back a tenth of its page
-// cache, and at least 32 MiB, each interval, down to a floor of 2% of its
-// RAM, and at least 64 MiB. Becoming busy again, or failing to reclaim
-// all it asked for, ends the round.
+// it has been idle for long enough, it gives back a quarter of its page
+// cache, and at least 64 MiB, each interval, down to a floor of 32 MiB,
+// whatever its RAM: what an idle guest caches is what its host commits for
+// it, and the host caches the same files again. Becoming busy again, or
+// failing to reclaim all it asked for, ends the round.
 type reclaimer struct {
 	idle      time.Duration // how long the guest must be idle first
 	idleFor   time.Duration
 	exhausted bool // the kernel could not reclaim what it was asked to
+	shrunk    bool // the kernel's own caches were shrunk this round
 	prev      memSample
 	primed    bool
 }
 
+// shrink reports whether the round has reclaimed all the page cache it
+// will, and the kernel's own caches, of names and inodes, have not been
+// shrunk yet this round: they hold pages that would keep 2 MiB blocks of
+// the guest's RAM from being free whole, and given back.
+func (r *reclaimer) shrink(s memSample) bool {
+	if r.shrunk || r.idleFor < r.idle || !r.exhausted && s.file > reclaimFloor {
+		return false
+	}
+	r.shrunk = true
+	return true
+}
+
 const (
-	reclaimMinStep  = 32 << 20
-	reclaimMinFloor = 64 << 20
+	reclaimMinStep = 64 << 20
+	reclaimFloor   = 32 << 20
 )
 
 // next takes the sample at the end of an interval and returns how many
@@ -197,18 +215,17 @@ func (r *reclaimer) next(s memSample, interval time.Duration) uint64 {
 	busy, total := s.busy-prev.busy, s.total-prev.total
 	// busy / (total / cpus) < 5%
 	if busy*20*uint64(s.cpus) >= total {
-		r.idleFor, r.exhausted = 0, false
+		r.idleFor, r.exhausted, r.shrunk = 0, false, false
 		return 0
 	}
 	r.idleFor += interval
 	if r.idleFor < r.idle || r.exhausted {
 		return 0
 	}
-	floor := max(uint64(reclaimMinFloor), s.memTotal/50)
-	if s.file <= floor {
+	if s.file <= reclaimFloor {
 		return 0
 	}
-	return min(max(uint64(reclaimMinStep), s.file/10), s.file-floor)
+	return min(max(uint64(reclaimMinStep), s.file/4), s.file-reclaimFloor)
 }
 
 // reclaimLoop reclaims page cache while the guest is idle, until stop is
@@ -234,6 +251,14 @@ func (m *memFiles) reclaimLoop(cfg guestspec.Reclaim, stop <-chan struct{}) {
 		}
 		n := r.next(s, interval)
 		if n == 0 {
+			if m.dropCaches != nil && r.shrink(s) {
+				start := time.Now()
+				if _, err := m.dropCaches.WriteAt([]byte("2"), 0); err != nil {
+					debugf("shrinking the kernel's caches: %v", err)
+				} else {
+					debugf("shrank the kernel's caches in %d ms", time.Since(start).Milliseconds())
+				}
+			}
 			continue
 		}
 		start := time.Now()

@@ -104,7 +104,7 @@ type vmHandles struct {
 // Page cache reclaim: once the guest has been idle for reclaimIdle, init
 // gives back some of its page cache every reclaimInterval.
 const (
-	reclaimIdle     = 60 * time.Second
+	reclaimIdle     = 30 * time.Second
 	reclaimInterval = 5 * time.Second
 )
 
