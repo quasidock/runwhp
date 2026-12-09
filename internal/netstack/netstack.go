@@ -151,6 +151,9 @@ type Config struct {
 	// network's, reach the host's loopback: 127.0.0.1, or ::1 for a port
 	// only ::1 or :: listens on. Without it the gateway refuses them.
 	HostGateway bool
+	// Internal stacks carry nothing beyond their gateway: an internal
+	// network's, whose containers reach only each other, as Docker's do.
+	Internal bool
 	// Publish lists guest ports to listen for on the host.
 	Publish []Port
 	// Dial opens host connections; nil means a net.Dialer. Tests replace it.
@@ -652,7 +655,7 @@ var loopbackFor = hostLoopback
 
 // targetAddr is target for the address alone, as for a ping.
 func (s *Stack) targetAddr(a tcpip.Address) (netip.Addr, bool) {
-	if a.Len() != 4 {
+	if a.Len() != 4 || s.cfg.Internal {
 		return netip.Addr{}, false
 	}
 	ip := netip.AddrFrom4(a.As4())

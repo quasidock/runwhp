@@ -204,6 +204,7 @@ func TestTCPRefused(t *testing.T) {
 func TestTarget(t *testing.T) {
 	off := &Stack{cfg: Config{}}
 	on := &Stack{cfg: Config{HostGateway: true}}
+	internal := &Stack{cfg: Config{HostGateway: true, Internal: true}}
 	cases := []struct {
 		s    *Stack
 		dst  string
@@ -221,6 +222,9 @@ func TestTarget(t *testing.T) {
 		{on, "224.0.0.251:5353", ""},
 		{on, "255.255.255.255:67", ""},
 		{on, "1.1.1.1:0", ""},
+		{internal, "93.184.216.34:443", ""},
+		{internal, "10.0.2.2:8080", ""},
+		{internal, "192.168.1.10:22", ""},
 	}
 	real := loopbackFor
 	defer func() { loopbackFor = real }()

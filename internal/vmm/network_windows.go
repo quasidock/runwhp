@@ -34,6 +34,11 @@ type guestNetwork struct {
 	resolv        *guestspec.Resolv
 	hostnameAddrs []string
 
+	// primary is the device whose stack publishes the container's ports,
+	// and whose gateway is its default route: the first, or on
+	// user-defined networks the first not internal; -1 for none.
+	primary int
+
 	// On user-defined networks: the address leases, the listener peers'
 	// links arrive at, and its connections' goroutines.
 	leases []*network.Lease
@@ -241,17 +246,26 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 		dirs = append(dirs, d)
 		n.nics = append(n.nics, &guestNIC{dir: d})
 	}
+	n.primary = primaryLease(n.leases)
 	names := &netswitch.Names{Networks: dirs, Next: net.DefaultResolver}
-	if len(cfg.DNS) > 0 {
+	switch {
+	case n.primary < 0:
+		// As Docker's embedded server forwards nothing for a container
+		// whose networks are all internal.
+		names.Next = nil
+	case len(cfg.DNS) > 0:
 		// As Docker's embedded server asks --dns's servers, from the
 		// host, for names that are not containers'.
 		names.Next = netstack.Upstream(dnsUpstream(cfg, refuse, logf), nil)
+	}
+	if n.primary < 0 && len(cfg.Publish) > 0 {
+		logf("ports not published: the container's networks are all internal")
 	}
 	routers := map[string]*guestNIC{}
 	for i, l := range n.leases {
 		nic := n.nics[i]
 		var publish []netstack.Port
-		if i == 0 {
+		if i == n.primary {
 			publish = cfg.Publish
 		}
 		nic.dev = &virtio.Net{MAC: l.MAC(), MTU: netstack.MTU, Timed: nettrace.On}
@@ -261,6 +275,7 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 			Addresses:      l.Net.Addresses(l.IP),
 			Refuse:         refuse,
 			HostGateway:    cfg.HostGateway,
+			Internal:       l.Net.Internal,
 			Publish:        publish,
 			Resolver:       names,
 			Logf:           logf,
@@ -286,12 +301,16 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 			Address: netip.PrefixFrom(l.IP, l.Net.Subnet.Bits()).String(),
 			MTU:     netstack.MTU,
 		}
-		if i == 0 {
+		if i == n.primary {
 			spec.Gateway = l.Net.Gateway.String()
 		}
 		n.specs = append(n.specs, spec)
 		n.hostnameAddrs = append(n.hostnameAddrs, l.IP.String())
-		logf("network %s: %s, gateway %s", l.Net.Name, spec.Address, l.Net.Gateway)
+		internal := ""
+		if l.Net.Internal {
+			internal = ", internal"
+		}
+		logf("network %s: %s, gateway %s%s", l.Net.Name, spec.Address, l.Net.Gateway, internal)
 	}
 	n.resolv = userResolvFor(cfg, n.leases[0].Net.Gateway)
 
@@ -338,6 +357,18 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 	return nil
 }
 
+// primaryLease is the index of the first lease on a network that is not
+// internal, or -1, as Docker routes a container through the first network
+// that reaches beyond its containers, and publishes its ports there.
+func primaryLease(ls []*network.Lease) int {
+	for i, l := range ls {
+		if !l.Net.Internal {
+			return i
+		}
+	}
+	return -1
+}
+
 // devices are the network devices, for the VM.
 func (n *guestNetwork) devices() []virtio.Device {
 	var ds []virtio.Device
@@ -347,13 +378,13 @@ func (n *guestNetwork) devices() []virtio.Device {
 	return ds
 }
 
-// published is what the first device's stack publishes on the host, as
+// published is what the primary device's stack publishes on the host, as
 // bound; the others publish nothing.
 func (n *guestNetwork) published() []netstack.Port {
-	if n == nil || len(n.nics) == 0 || n.nics[0].stack == nil {
+	if n == nil || n.primary < 0 || n.primary >= len(n.nics) || n.nics[n.primary].stack == nil {
 		return nil
 	}
-	return n.nics[0].stack.Published()
+	return n.nics[n.primary].stack.Published()
 }
 
 // close stops taking links, closes the links and the stacks, logging what

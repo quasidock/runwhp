@@ -12,6 +12,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/netstack"
 	"github.com/quasidock/runwhp/internal/network"
 	"github.com/quasidock/runwhp/internal/vm"
 )
@@ -108,6 +109,43 @@ func TestOpenUserNetworks(t *testing.T) {
 	}
 	if eps, _ := st.Endpoints(a.ID); len(eps) != 0 {
 		t.Errorf("a failed boot kept a lease: %+v", eps)
+	}
+}
+
+// On an internal network and another, the other has the default route and
+// the ports; on internal networks alone, none has.
+func TestOpenInternalNetworks(t *testing.T) {
+	root := t.TempDir()
+	st := network.Open(root)
+	st.HostPrefixes = func() []netip.Prefix { return nil }
+	in, err := st.CreateWith("inside", network.CreateOptions{Internal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := st.Create("outside")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &container.Config{ID: container.NewID(), Hostname: "h", Network: true, NetworkMode: "inside",
+		Publish:  []netstack.Port{{Host: netip.MustParseAddrPort("127.0.0.1:0"), Guest: 80}},
+		Networks: []container.Attachment{{Network: in.ID, Name: "inside"}, {Network: out.ID, Name: "outside"}}}
+	n, err := openNetwork(root, cfg, true, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.primary != 1 || n.specs[0].Gateway != "" || n.specs[1].Gateway != "172.19.0.1" || len(n.published()) != 1 || n.published()[0].Host.Port() == 0 {
+		t.Errorf("primary %d, specs %+v, published %v", n.primary, n.specs, n.published())
+	}
+	n.close(t.Logf)
+
+	cfg.Networks = cfg.Networks[:1]
+	n, err = openNetwork(root, cfg, true, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.close(t.Logf)
+	if n.primary != -1 || n.specs[0].Gateway != "" || len(n.published()) != 0 {
+		t.Errorf("internal alone: primary %d, specs %+v, published %v", n.primary, n.specs, n.published())
 	}
 }
 

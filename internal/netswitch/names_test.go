@@ -2,6 +2,8 @@ package netswitch
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/netip"
 	"testing"
 )
@@ -30,5 +32,21 @@ func TestNames(t *testing.T) {
 	}
 	if _, err := n.LookupAddr(ctx, "1.2.3.4"); err == nil {
 		t.Error("1.2.3.4 named")
+	}
+
+	// Without Next, as on internal networks alone, the guests' names
+	// still, and everything else fails, but not as a name that does not
+	// exist: DNS answers SERVFAIL, as Docker's does.
+	internal := &Names{Networks: []NameDirectory{first}}
+	if got, err := internal.LookupNetIP(ctx, "ip4", "x"); err != nil || len(got) != 1 {
+		t.Errorf("x on an internal network: %v %v", got, err)
+	}
+	_, err := internal.LookupNetIP(ctx, "ip4", "example.com")
+	var de *net.DNSError
+	if err == nil || errors.As(err, &de) && de.IsNotFound {
+		t.Errorf("example.com on an internal network: %v", err)
+	}
+	if _, err := internal.LookupAddr(ctx, "1.2.3.4"); err == nil {
+		t.Error("1.2.3.4 named on an internal network")
 	}
 }

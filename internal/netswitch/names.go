@@ -2,6 +2,7 @@ package netswitch
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
@@ -24,13 +25,42 @@ type NameDirectory interface {
 // Names answers DNS for a guest as Docker's embedded server does on
 // user-defined networks: names of guests on the guest's networks, the first
 // of its networks that knows a name answering, and everything else through
-// Next, the host's resolver.
+// Next, the host's resolver. Without Next, as for a guest whose networks
+// are all internal, everything else fails, which DNS answers SERVFAIL, as
+// Docker's does.
 type Names struct {
 	Networks []NameDirectory
 	Next     netstack.Resolver
 }
 
 var _ netstack.Resolver = (*Names)(nil)
+
+// errInternal is what Names answers without Next: not a name that does not
+// exist, but one it will not look up.
+var errInternal = errors.New("the container's networks are all internal: names beyond them are not looked up")
+
+// next is Next, or a resolver that answers nothing.
+func (n *Names) next() netstack.Resolver {
+	if n.Next == nil {
+		return internalResolver{}
+	}
+	return n.Next
+}
+
+type internalResolver struct{}
+
+func (internalResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return nil, errInternal
+}
+func (internalResolver) LookupAddr(context.Context, string) ([]string, error) {
+	return nil, errInternal
+}
+func (internalResolver) LookupCNAME(context.Context, string) (string, error) { return "", errInternal }
+func (internalResolver) LookupMX(context.Context, string) ([]*net.MX, error) { return nil, errInternal }
+func (internalResolver) LookupTXT(context.Context, string) ([]string, error) { return nil, errInternal }
+func (internalResolver) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+	return "", nil, errInternal
+}
 
 func (n *Names) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	if network != "ip6" {
@@ -41,7 +71,7 @@ func (n *Names) LookupNetIP(ctx context.Context, network, host string) ([]netip.
 			}
 		}
 	}
-	return n.Next.LookupNetIP(ctx, network, host)
+	return n.next().LookupNetIP(ctx, network, host)
 }
 
 func (n *Names) LookupAddr(ctx context.Context, addr string) ([]string, error) {
@@ -52,21 +82,21 @@ func (n *Names) LookupAddr(ctx context.Context, addr string) ([]string, error) {
 			}
 		}
 	}
-	return n.Next.LookupAddr(ctx, addr)
+	return n.next().LookupAddr(ctx, addr)
 }
 
 func (n *Names) LookupCNAME(ctx context.Context, host string) (string, error) {
-	return n.Next.LookupCNAME(ctx, host)
+	return n.next().LookupCNAME(ctx, host)
 }
 
 func (n *Names) LookupMX(ctx context.Context, name string) ([]*net.MX, error) {
-	return n.Next.LookupMX(ctx, name)
+	return n.next().LookupMX(ctx, name)
 }
 
 func (n *Names) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	return n.Next.LookupTXT(ctx, name)
+	return n.next().LookupTXT(ctx, name)
 }
 
 func (n *Names) LookupSRV(ctx context.Context, service, proto, name string) (string, []*net.SRV, error) {
-	return n.Next.LookupSRV(ctx, service, proto, name)
+	return n.next().LookupSRV(ctx, service, proto, name)
 }
