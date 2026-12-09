@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -91,15 +90,13 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 	}()
 
 	buf := make([]byte, 512)
-	crossings := func() uint64 {
+	// counts reads memory.events: how many times the container has crossed
+	// memory.high, how many of its processes an OOM killer has killed, and
+	// how many times its own limit has.
+	counts := func() (high, kills, ooms uint64) {
 		n, _ := unix.Pread(events, buf, 0)
-		for _, line := range bytes.Split(buf[:max(n, 0)], []byte("\n")) {
-			if v, ok := bytes.CutPrefix(line, []byte("high ")); ok {
-				c, _ := strconv.ParseUint(string(v), 10, 64)
-				return c
-			}
-		}
-		return 0
+		data := buf[:max(n, 0)]
+		return memplug.Counter(data, "high"), memplug.Counter(data, "oom_kill"), memplug.Counter(data, "oom")
 	}
 	const (
 		// pressedPoll is how often memory is looked at for a while after a
@@ -109,7 +106,7 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 	)
 	var held, limit uint64
 	heldSet := false
-	last := crossings()
+	last, lastKills, lastOOMs := counts()
 	var pressed, reported time.Time
 	fds := []unix.PollFd{{Fd: int32(events), Events: unix.POLLPRI}, {Fd: int32(wake), Events: unix.POLLIN}}
 	for {
@@ -136,12 +133,22 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 			}
 		}
 		now := time.Now()
-		if c := crossings(); c > last || now.Sub(reported) >= guestspec.MemoryReportPeriod {
+		c, kills, ooms := counts()
+		oom := ""
+		if kills > lastKills {
+			// A kill with no OOM of the container's own limit is the
+			// guest's: it ran out of memory.
+			zones, _ := read(mem.zoneinfo)
+			oom = memplug.OOMSummary(ooms == lastOOMs, zones, data)
+			logf("memory: an OOM kill: %s", oom)
+		}
+		lastKills, lastOOMs = kills, ooms
+		if c > last || oom != "" || now.Sub(reported) >= guestspec.MemoryReportPeriod {
 			if c > last {
 				pressed = now
 			}
 			last, reported = c, now
-			ctl.send(guestspec.Event{Memory: &guestspec.MemoryReport{MemTotal: total, MemAvailable: mi["MemAvailable"], High: c}})
+			ctl.send(guestspec.Event{Memory: &guestspec.MemoryReport{MemTotal: total, MemAvailable: mi["MemAvailable"], High: c, OOM: oom}})
 		}
 		wait := guestspec.MemoryReportPeriod
 		if now.Sub(pressed) < pressedFor {

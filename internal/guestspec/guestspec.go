@@ -469,6 +469,9 @@ type MemoryReport struct {
 	MemTotal     uint64 `json:"memTotal"`
 	MemAvailable uint64 `json:"memAvailable"`
 	High         uint64 `json:"high"`
+	// OOM, in a report sent as the OOM killer killed one of the
+	// container's processes, describes the guest's memory then.
+	OOM string `json:"oom,omitempty"`
 }
 
 // MemoryReportPeriod is how often a guest that grows reports its memory

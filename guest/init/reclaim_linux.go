@@ -26,6 +26,7 @@ const cgroupDir = "/runwhp/cgroup"
 // start each time.
 type memFiles struct {
 	stat, meminfo *os.File
+	zoneinfo      *os.File // or nil
 	proc          *os.File // the /proc directory, read under procMu
 	procMu        sync.Mutex
 	reclaim       *os.File // the root cgroup's memory.reclaim, or nil
@@ -45,6 +46,9 @@ func openMemFiles() *memFiles {
 	}
 	if m.meminfo, err = os.Open("/proc/meminfo"); err != nil {
 		logf("opening /proc/meminfo: %v", err)
+	}
+	if m.zoneinfo, err = os.Open("/proc/zoneinfo"); err != nil {
+		logf("opening /proc/zoneinfo: %v", err)
 	}
 	if m.proc, err = os.Open("/proc"); err != nil {
 		logf("opening /proc: %v", err)

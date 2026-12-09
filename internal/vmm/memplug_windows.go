@@ -5,6 +5,7 @@ package vmm
 import (
 	"os"
 	"sync"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/memplug"
@@ -50,20 +51,36 @@ type memPlug struct {
 	dev     *virtio.Mem
 	base    uint64
 	reports chan *guestspec.MemoryReport
+	// plugged is signalled as the guest's driver changes what is plugged.
+	plugged chan struct{}
 	logf    func(string, ...any)
 
 	mu     sync.Mutex
 	policy memplug.Policy
+	// asked is when the request the guest is plugging towards was made,
+	// and from what it had plugged then; zero once it has it all.
+	asked     time.Time
+	askedFrom uint64
 }
 
 func newMemPlug(p hotplug, limit uint64, logf func(string, ...any)) *memPlug {
-	return &memPlug{
+	m := &memPlug{
 		dev:     virtio.NewMem(p.addr, p.size, vm.ChunkSize),
 		base:    p.base,
 		reports: make(chan *guestspec.MemoryReport, 1),
+		plugged: make(chan struct{}, 1),
 		logf:    logf,
 		policy:  memplug.Policy{Base: p.base, Cap: memplug.CapFor(limit)},
 	}
+	// Called on the vCPU that served the driver, with the device's lock
+	// held: it only signals.
+	m.dev.OnChange = func(uint64) {
+		select {
+		case m.plugged <- struct{}{}:
+		default:
+		}
+	}
+	return m
 }
 
 // deliver is eventWriter's onMemory. A report not yet looked at gives way
@@ -88,11 +105,27 @@ func (m *memPlug) run(stop <-chan struct{}) {
 		select {
 		case <-stop:
 			return
+		case <-m.plugged:
+			m.mu.Lock()
+			plugged, requested := m.dev.Plugged.Load(), m.dev.Requested.Load()
+			if !m.asked.IsZero() && plugged >= requested && plugged > m.askedFrom {
+				m.logf("memory: %d MiB plugged past %d MiB, %d MiB of it in %d ms",
+					plugged>>20, m.base>>20, (plugged-m.askedFrom)>>20, time.Since(m.asked).Milliseconds())
+				m.asked = time.Time{}
+			}
+			m.mu.Unlock()
 		case r := <-m.reports:
+			if r.OOM != "" {
+				m.logf("memory: an OOM kill in the guest, %d MiB plugged of %d requested: %s",
+					m.dev.Plugged.Load()>>20, m.dev.Requested.Load()>>20, r.OOM)
+			}
 			m.mu.Lock()
 			plugged, requested := m.dev.Plugged.Load(), m.dev.Requested.Load()
 			if want, ok := m.policy.Next(memplug.Report{MemTotal: r.MemTotal, MemAvailable: r.MemAvailable, High: r.High}, plugged, requested); ok {
 				got := m.dev.SetRequested(want)
+				if got > plugged {
+					m.asked, m.askedFrom = time.Now(), plugged
+				}
 				m.logf("memory: %d MiB, %d available, memory.high crossed %d times: %d MiB requested past %d MiB",
 					r.MemTotal>>20, r.MemAvailable>>20, r.High, got>>20, m.base>>20)
 			}
