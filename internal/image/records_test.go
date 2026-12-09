@@ -135,6 +135,16 @@ func TestFindAmbiguous(t *testing.T) {
 	if found, err := s.Find("a:1"); err != nil || len(found) != 1 || found[0].ID() != a {
 		t.Errorf("Find(a:1) = %v, %v", found, err)
 	}
+
+	// Lookup takes references alone, as push does.
+	if rec, err := s.Lookup("docker.io/library/a:1"); err != nil || rec.ID() != a || !rec.Complete {
+		t.Errorf("Lookup(a:1) = %+v, %v", rec, err)
+	}
+	for _, ref := range []string{"abcd2", "a:2", "c:1"} {
+		if rec, err := s.Lookup(ref); !errors.Is(err, ErrNoSuchImage) {
+			t.Errorf("Lookup(%s) = %+v, %v", ref, rec, err)
+		}
+	}
 }
 
 func TestListOrder(t *testing.T) {

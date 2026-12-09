@@ -101,6 +101,21 @@ func (s *Store) readRecord(path string) *Record {
 	return r
 }
 
+// Lookup returns the record of the reference ref alone, not of an ID, without
+// reading the others.
+func (s *Store) Lookup(ref string) (*Record, error) {
+	path, err := s.recordFile(ref)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrNoSuchImage, ref)
+	} else if err != nil {
+		return nil, err
+	}
+	return s.readRecord(path), nil
+}
+
 // Find returns the records arg names: the one pulled by that reference, or
 // else every record whose ID is arg or starts with it, with or without
 // "sha256:". A prefix that matches two different IDs is ambiguous.

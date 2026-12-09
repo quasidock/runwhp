@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -149,8 +150,16 @@ func pushRecords(is *image.Store, arg string, all bool) ([]pushRecord, error) {
 	if _, isDigest := r.(name.Digest); isDigest {
 		return nil, fmt.Errorf("cannot push a digest reference %s", arg)
 	}
-	list, err := is.List()
-	if err != nil {
+	// One tag's record is read alone: a store of hundreds takes a second
+	// to list.
+	var list []*image.Record
+	if all {
+		if list, err = is.List(); err != nil {
+			return nil, err
+		}
+	} else if rec, err := is.Lookup(r.Name()); err == nil {
+		list = []*image.Record{rec}
+	} else if !errors.Is(err, image.ErrNoSuchImage) {
 		return nil, err
 	}
 	var out []pushRecord
