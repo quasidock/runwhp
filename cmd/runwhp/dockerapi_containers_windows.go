@@ -291,13 +291,24 @@ func (s *apiServer) summaryOf(c *container.Container, size bool) dcontainer.Summ
 // the ports bound, with each port exposed and not published as null.
 func portMaps(c *container.Container) (bindings, ports dnetwork.PortMap) {
 	bindings, ports = dnetwork.PortMap{}, dnetwork.PortMap{}
+	// A port published without an address is one binding with none, as
+	// it was asked for, though it listens on each default address.
+	seen := map[string]bool{}
 	for _, p := range c.Config.Publish {
 		port, _ := dnetwork.PortFrom(p.Guest, dnetwork.IPProtocol(p.Protocol()))
 		hp := ""
 		if !p.Random() {
 			hp = strconv.Itoa(int(p.Host.Port()))
 		}
-		bindings[port] = append(bindings[port], dnetwork.PortBinding{HostIP: p.Host.Addr(), HostPort: hp})
+		b := dnetwork.PortBinding{HostIP: p.Host.Addr(), HostPort: hp}
+		if p.Unaddressed {
+			key := port.String() + " " + hp
+			if seen[key] {
+				continue
+			}
+			seen[key], b.HostIP = true, netip.Addr{}
+		}
+		bindings[port] = append(bindings[port], b)
 	}
 	if !c.State.Active() {
 		return bindings, ports

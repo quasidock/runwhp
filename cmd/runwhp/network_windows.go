@@ -298,7 +298,7 @@ func publishOn(ps []netstack.Port, addrs []netip.Addr) []netstack.Port {
 		}
 		for _, a := range addrs {
 			q := p
-			q.Host = netip.AddrPortFrom(a, p.Host.Port())
+			q.Host, q.Unaddressed = netip.AddrPortFrom(a, p.Host.Port()), true
 			out = append(out, q)
 		}
 	}
@@ -438,7 +438,7 @@ func publishAll(exposed []string, publish []netstack.Port, addrs []netip.Addr) (
 		}
 		have[e] = true
 		for _, a := range addrs {
-			more = append(more, netstack.Port{Host: netip.AddrPortFrom(a, 0), Guest: port, Proto: proto})
+			more = append(more, netstack.Port{Host: netip.AddrPortFrom(a, 0), Guest: port, Proto: proto, Unaddressed: true})
 		}
 	}
 	return more, skipped

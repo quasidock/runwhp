@@ -109,6 +109,9 @@ type Port struct {
 	// Proto is "udp" for a UDP port, and empty for TCP, so that records of
 	// TCP ports read the same as before there were others.
 	Proto string `json:",omitempty"`
+	// Unaddressed ports were published without an address: Host's is one
+	// of those such ports listen on, which the port was given for each.
+	Unaddressed bool `json:",omitempty"`
 }
 
 // Random reports whether the port asks for any free host port.

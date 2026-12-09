@@ -80,9 +80,10 @@ type State struct {
 }
 
 // Published is a container's published ports: as bound while it has a VM,
-// and as asked for otherwise, random host ports as 0.
+// none on internal networks alone, and as asked for otherwise, random host
+// ports as 0.
 func Published(cfg *Config, st State) []netstack.Port {
-	if st.Active() && len(st.Ports) == len(cfg.Publish) {
+	if st.Status == Running || st.Active() && len(st.Ports) == len(cfg.Publish) {
 		return st.Ports
 	}
 	return cfg.Publish
