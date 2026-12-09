@@ -168,9 +168,11 @@ func TestMemoryPlugged(t *testing.T) {
 		t.Fatalf("MemTotal is %d MiB before: the guest did not boot on less", before>>20)
 	}
 	if r := execIn(t, name, "sh", "-c", "head -c 2147483648 /dev/zero >/t/f"); r.code != 0 {
-		// The guest's kernel says why, as an OOM kill names its cause.
-		t.Fatalf("filling 2 GiB: %+v\nMemTotal %d MiB; memory.events:\n%s\ndmesg:\n%s", r, total()>>20,
-			execIn(t, name, "cat", "/sys/fs/cgroup/memory.events").stdout, cli(t, "exec", "--privileged", name, "sh", "-c", "dmesg | tail -80").stdout)
+		// Whether the guest's OOM killer, or the container's cgroup's,
+		// killed it, and the memory then; dmesg is not readable from a
+		// container, even privileged.
+		t.Fatalf("filling 2 GiB: %+v\nMemTotal %d MiB; then:\n%s", r, total()>>20, execIn(t, name, "sh", "-c",
+			"grep oom_kill /proc/vmstat; cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory.high; grep -E 'Mem|Shmem:|Cma' /proc/meminfo").stdout)
 	}
 	if full := total(); full < 2<<30 {
 		t.Errorf("MemTotal is %d MiB holding 2 GiB", full>>20)
