@@ -362,8 +362,10 @@ func (d *Blk) worker() {
 	}
 }
 
-// zeros is written where the guest asks for zeros it means to keep.
-var zeros = make([]byte, 1<<20)
+// zeros is written where the guest asks for zeros it means to keep. It is
+// made on first use: Windows charges a process for its heap as it is
+// allocated, touched or not.
+var zeros = sync.OnceValue(func() []byte { return make([]byte, 1<<20) })
 
 // serve performs one request and returns its status and the bytes written
 // into the guest's buffers.
@@ -409,8 +411,9 @@ func (d *Blk) serve(r *blkReq) (byte, uint32) {
 			var err error
 			if r.kind == blkWriteZeroes && s.flags&blkSegUnmap == 0 {
 				// The guest wants the space kept: write real zeros.
-				for done := int64(0); done < n && err == nil; done += int64(len(zeros)) {
-					_, err = d.File.WriteAt(zeros[:min(int64(len(zeros)), n-done)], off+done)
+				z := zeros()
+				for done := int64(0); done < n && err == nil; done += int64(len(z)) {
+					_, err = d.File.WriteAt(z[:min(int64(len(z)), n-done)], off+done)
 				}
 			} else {
 				err = z.Zero(off, n)

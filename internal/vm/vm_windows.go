@@ -477,6 +477,9 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	}
 	m.logf("%s  ready: %d MiB RAM, %d vCPUs, kernel %s, initramfs %d KiB, %d virtio devices, tsc %d MHz, apic %d MHz",
 		since(), cfg.Memory>>20, cfg.CPUs, cfg.Kernel.Version, boot.InitrdSize(cfg.Initrd)>>10, len(cfg.Devices), tscHz/1e6, apicHz/1e6)
+	// The initramfs is in guest memory now; the host's copy, init's
+	// program among it, need not last as long as the machine.
+	cfg.Initrd, m.cfg.Initrd = nil, nil
 
 	m.stop = newStopper(cfg.CPUs)
 	var loops sync.WaitGroup

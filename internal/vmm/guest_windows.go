@@ -103,6 +103,9 @@ func (g *guestBoot) makeBase() {
 		{Name: "runwhp", Mode: boot.ModeDir | 0o755},
 	}
 	g.base = boot.CPIO(append(files, g.modules...))
+	// The archive has its own copies; the files need not last as long as
+	// the machine.
+	g.init, g.modules = nil, nil
 }
 
 // initramfs is the guest's initramfs, which gives init spec: the base, and
@@ -112,7 +115,11 @@ func (g *guestBoot) initramfs(spec *guestspec.Spec) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return [][]byte{g.base, boot.CPIO([]boot.File{{Name: guestspec.SpecPath, Mode: boot.ModeFile | 0o644, Data: specJSON}})}, nil
+	parts := [][]byte{g.base, boot.CPIO([]boot.File{{Name: guestspec.SpecPath, Mode: boot.ModeFile | 0o644, Data: specJSON}})}
+	// Once loaded, the guest's memory has it: the machine lets go of the
+	// parts, and so does g.
+	g.base = nil
+	return parts, nil
 }
 
 // guestCmdline is the kernel's command line: quiet unless debug. With debug

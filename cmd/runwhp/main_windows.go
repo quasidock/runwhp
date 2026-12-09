@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/quasidock/runwhp/internal/imagecommit"
 	"github.com/quasidock/runwhp/internal/vmm"
@@ -73,6 +74,9 @@ first run or pull fetches runwhp's kernel into it.
 // anything else, while Windows still takes it back.
 func main() {
 	imagecommit.Release()
+	// No heap profile is ever taken; the profiler's tables would cost
+	// each container's runwhp more than a MiB.
+	runtime.MemProfileRate = 0
 	os.Exit(realMain(os.Args[1:]))
 }
 
