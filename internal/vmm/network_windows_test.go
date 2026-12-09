@@ -161,15 +161,19 @@ func TestCheckDevicesCPUs(t *testing.T) {
 // rest still count.
 func TestCheckDevicesLayerDisk(t *testing.T) {
 	t.Setenv("RUNWHP_LAYER_DISK", "")
-	for _, layers := range []int{1, 127, 500} {
+	for _, layers := range []int{1, 127, MaxLayers} {
 		cfg := &container.Config{Network: true, CPUs: 1, LayerFiles: make([]string, layers)}
 		if err := CheckDevices(cfg, 0); err != nil {
 			t.Errorf("%d layers with one vCPU: %v", layers, err)
 		}
 	}
+	cfg := &container.Config{Network: true, CPUs: 16, LayerFiles: make([]string, MaxLayers+1)}
+	if err := CheckDevices(cfg, 0); err == nil || err.Error() != "the image has 256 layers, and a guest takes at most 255" {
+		t.Errorf("256 layers: %v", err)
+	}
 	// The console, the vsock device, the balloon, the writable layer, the
 	// network and the layers' disk: 6 of 100.
-	cfg := &container.Config{Network: true, CPUs: 1, LayerFiles: make([]string, 127)}
+	cfg = &container.Config{Network: true, CPUs: 1, LayerFiles: make([]string, 127)}
 	if err := CheckDevices(cfg, vm.MaxDevices(1)-6); err != nil {
 		t.Errorf("volumes that fit refused: %v", err)
 	}

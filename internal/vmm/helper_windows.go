@@ -37,15 +37,21 @@ const (
 	serverTimeout = 30 * time.Second // to boot and report ready
 )
 
-// serverLayers is how many layers one server takes: as many as a guest can
+// serverLayers is how many layers one server takes: as many as the layers'
+// disk has partitions, or with a disk for each layer, as many as a guest can
 // have devices, but the console and the vsock device.
-func serverLayers() int { return vm.MaxDevices(min(serverCPUs, runtime.NumCPU())) - 2 }
+func serverLayers() int {
+	if LayerDisk() {
+		return MaxLayers
+	}
+	return vm.MaxDevices(min(serverCPUs, runtime.NumCPU())) - 2
+}
 
 type layerServer struct {
-	vsock  *virtio.Vsock
-	files  []*disk.File
-	cancel context.CancelFunc
-	done   chan error
+	vsock   *virtio.Vsock
+	closers []func()
+	cancel  context.CancelFunc
+	done    chan error
 }
 
 // bootLayerServer boots a guest serving the layers at paths, and returns
@@ -59,10 +65,18 @@ func bootLayerServer(ctx context.Context, root string, paths []string, debug boo
 	if err != nil {
 		return nil, err
 	}
-	spec := guestspec.Spec{Layers: len(paths), Serve: guestspec.ServeLayers, Debug: debug}
+	s := &layerServer{done: make(chan error, 1)}
+	layers, one, err := openLayers(paths, &s.closers)
+	if err != nil {
+		prep.Close()
+		s.closeFiles()
+		return nil, err
+	}
+	spec := guestspec.Spec{Layers: len(paths), LayerDisk: one, Serve: guestspec.ServeLayers, Debug: debug}
 	initrd, err := g.initramfs(&spec)
 	if err != nil {
 		prep.Close()
+		s.closeFiles()
 		return nil, err
 	}
 	ready := make(chan struct{})
@@ -72,27 +86,13 @@ func bootLayerServer(ctx context.Context, root string, paths []string, debug boo
 	if debug {
 		logf = func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 	}
-	s := &layerServer{vsock: &virtio.Vsock{CID: guestspec.GuestCID, Logf: logf}, done: make(chan error, 1)}
+	s.vsock = &virtio.Vsock{CID: guestspec.GuestCID, Logf: logf}
 	devices := []virtio.Device{
 		&virtio.Console{Ports: []virtio.Port{{Name: guestspec.PortControl, Out: status}}, Logf: logf},
 		s.vsock,
 	}
-	for i, p := range paths {
-		f, err := disk.Open(p, disk.ReadOnly)
-		if err != nil {
-			prep.Close()
-			s.closeFiles()
-			return nil, err
-		}
-		s.files = append(s.files, f)
-		size, err := f.Size()
-		if err != nil {
-			prep.Close()
-			s.closeFiles()
-			return nil, err
-		}
-		devices = append(devices, &virtio.Blk{File: f, Sectors: uint64(size) / 512, ReadOnly: true, Serial: guestspec.LayerSerial(i)})
-	}
+	spreadQueues(layers, cpus)
+	devices = append(devices, layers...)
 	tail := &ring{max: consoleTail}
 	var tailMu sync.Mutex
 	consoleLine := func(line string) {
@@ -156,10 +156,10 @@ func (s *layerServer) close() {
 }
 
 func (s *layerServer) closeFiles() {
-	for _, f := range s.files {
-		f.Close()
+	for _, c := range s.closers {
+		c()
 	}
-	s.files = nil
+	s.closers = nil
 }
 
 // open asks the guest for the files names of its layer i, whose sizes the
@@ -214,7 +214,8 @@ func (f *serverFiles) Close() error { return f.conn.Close() }
 
 // LayerServers serves the layers save rebuilds, in the order it rebuilds
 // them, booting a server for each run of up to serverLayers of them as it
-// comes to it.
+// comes to it: one, on the layers' disk, unless an image has more layers
+// than it has partitions.
 type LayerServers struct {
 	ctx    context.Context
 	root   string

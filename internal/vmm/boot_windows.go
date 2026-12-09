@@ -696,6 +696,10 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 // of it, rather than on a disk each: unless RUNWHP_LAYER_DISK is 0.
 func LayerDisk() bool { return os.Getenv("RUNWHP_LAYER_DISK") != "0" }
 
+// MaxLayers is the most layers the layers' disk takes: Linux reads at most
+// 255 partitions of a disk.
+const MaxLayers = 255
+
 // openLayers opens the layers' files, bottom first, read-only, and returns
 // their devices: one disk, with one partition for each layer, or with
 // LayerDisk off, a disk each; and whether they are on one. What it opened

@@ -78,6 +78,9 @@ func CheckDevices(cfg *container.Config, volumes int) error {
 	layers := max(len(cfg.Layers), len(cfg.LayerFiles))
 	devices, what := layers, fmt.Sprintf("the image's %d layers", layers)
 	if layers > 0 && LayerDisk() {
+		if layers > MaxLayers {
+			return fmt.Errorf("the image has %d layers, and a guest takes at most %d", layers, MaxLayers)
+		}
 		devices, what = 1, "the image's layers"
 	}
 	if n, most := others+devices, vm.MaxDevices(cfg.CPUs); n > most {
