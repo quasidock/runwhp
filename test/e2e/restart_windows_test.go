@@ -167,10 +167,15 @@ func TestRestarting(t *testing.T) {
 	if r := cli(t, "start", name); r.code != 0 || stateOf(t, name).Status != "restarting" {
 		t.Errorf("start while restarting: %+v", r)
 	}
-	// wait waits through the delay for the next run's end.
+	// wait waits through the delay for the next run's end: by then the
+	// second boot has logged. (How much of the delay is left to wait
+	// through depends on how long the steps above took: a prune reads
+	// every image record in the store.)
 	start := time.Now()
-	if r := cli(t, "wait", name); strings.TrimSpace(r.stdout) != "1" || time.Since(start) < time.Second {
+	if r := cli(t, "wait", name); strings.TrimSpace(r.stdout) != "1" {
 		t.Errorf("wait: %+v after %v", r, time.Since(start))
+	} else if logs := cli(t, "logs", name).stdout; !strings.Contains(logs, "boot 2") {
+		t.Errorf("wait returned after %v, before the next run: logs %q", time.Since(start), logs)
 	}
 	waitState(t, name, 30*time.Second, "restarting again", func(s stateJSON) bool { return s.Status == "restarting" && s.RestartCount == 2 })
 	start = time.Now()
