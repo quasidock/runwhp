@@ -111,7 +111,7 @@ func TestUserNetworkCommands(t *testing.T) {
 	// A running container shows in inspect, and keeps the network from
 	// being removed; once it has stopped, it does not.
 	name := "web"
-	s.ok(append([]string{"run", "-d", "--name", name, "--network", "front"}, withFlags([]string{alpine, "sleep", "300"})...)...)
+	s.ok(append([]string{"run", "-d", "--name", name, "--network", "front"}, withFlags([]string{mirrored(t, alpine), "sleep", "300"})...)...)
 	var nets []struct {
 		Name, Id, Driver string
 		IPAM             struct {
@@ -470,7 +470,7 @@ func TestUserNetworkSystemPrune(t *testing.T) {
 	s := newOwnStore(t)
 	s.ok("network", "create", "kept")
 	s.ok("network", "create", "gone")
-	s.ok(append([]string{"run", "-d", "--name", "busy", "--network", "kept"}, withFlags([]string{alpine, "sleep", "300"})...)...)
+	s.ok(append([]string{"run", "-d", "--name", "busy", "--network", "kept"}, withFlags([]string{mirrored(t, alpine), "sleep", "300"})...)...)
 	r := s.ok("system", "prune", "-f")
 	if !strings.Contains(r.stdout, "Deleted Networks:\ngone\n\n") || strings.Contains(r.stdout, "kept") {
 		t.Errorf("system prune:\n%s", r.stdout)
