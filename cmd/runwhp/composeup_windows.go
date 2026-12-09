@@ -423,7 +423,7 @@ func (c *composeCtx) ensureNetwork(key string, n types.NetworkConfig) error {
 	labels := withLabels(n.Labels, map[string]string{compose.LabelProject: c.name, compose.LabelNetwork: key,
 		compose.LabelVersion: compose.Version(), compose.LabelConfigHash: compose.ResourceHash(n)})
 	c.event("Network", name, "Creating")
-	if _, err := ns.CreateWith(name, labels); err != nil && !errors.Is(err, network.ErrExists) {
+	if _, err := ns.CreateWith(name, network.CreateOptions{Labels: labels}); err != nil && !errors.Is(err, network.ErrExists) {
 		return err
 	}
 	c.event("Network", name, "Created")

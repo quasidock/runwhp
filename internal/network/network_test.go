@@ -46,8 +46,8 @@ func TestPickAddress(t *testing.T) {
 		"172.18.0.2":     "already in use",
 		"172.18.0.1":     "already in use",
 		"172.19.0.5":     "no configured subnet contains IP address 172.19.0.5",
-		"172.18.0.0":     "no configured subnet contains",
-		"172.18.255.255": "no configured subnet contains",
+		"172.18.0.0":     "already in use",
+		"172.18.255.255": "already in use",
 	} {
 		if _, err := pickAddress(n, a(ip), used); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", ip, err, want)
@@ -57,8 +57,100 @@ func TestPickAddress(t *testing.T) {
 	if got, err := pickAddress(small, netip.Addr{}, nil); err != nil || got != a("192.168.0.2") {
 		t.Errorf("/30: %v %v", got, err)
 	}
-	if _, err := pickAddress(small, netip.Addr{}, map[netip.Addr]bool{a("192.168.0.2"): true}); err == nil {
-		t.Error("a full /30 gave an address")
+	if _, err := pickAddress(small, netip.Addr{}, map[netip.Addr]bool{a("192.168.0.2"): true}); err == nil ||
+		!strings.Contains(err.Error(), "no available IPv4 addresses on this network's address pools: s (") {
+		t.Errorf("a full /30 gave an address: %v", err)
+	}
+}
+
+// As Docker's default IPAM: addresses come from the range, the gateway
+// and auxiliary addresses skipped, and one asked for may lie outside the
+// range; a /31 and a /32 have no own or broadcast address.
+func TestPickAddressOptions(t *testing.T) {
+	a := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	p := func(s string) netip.Prefix { return netip.MustParsePrefix(s) }
+	n := &Network{Name: "r", Subnet: p("172.29.0.0/24"), Gateway: a("172.29.0.128"), IPRange: p("172.29.0.128/28"),
+		Aux: map[string]netip.Addr{"x": a("172.29.0.129")}}
+	if got, err := pickAddress(n, netip.Addr{}, nil); err != nil || got != a("172.29.0.130") {
+		t.Errorf("from the range: %v %v", got, err)
+	}
+	if got, err := pickAddress(n, a("172.29.0.10"), nil); err != nil || got != a("172.29.0.10") {
+		t.Errorf("outside the range: %v %v", got, err)
+	}
+	if _, err := pickAddress(n, a("172.29.0.129"), nil); !errors.Is(err, ErrInUse) {
+		t.Errorf("an auxiliary address: %v", err)
+	}
+	used := map[netip.Addr]bool{}
+	for i := 0; i < 13; i++ { // .130 to .142: 16, less the gateway, the auxiliary address and .143
+		got, err := pickAddress(n, netip.Addr{}, used)
+		if err != nil {
+			t.Fatalf("address %d: %v", i, err)
+		}
+		used[got] = true
+	}
+	if got, err := pickAddress(n, netip.Addr{}, used); err != nil || got != a("172.29.0.143") {
+		t.Errorf("the range's last: %v %v", got, err)
+	}
+	used[a("172.29.0.143")] = true
+	if _, err := pickAddress(n, netip.Addr{}, used); err == nil {
+		t.Error("a full range gave an address")
+	}
+	if n.Reserved() != 4 || n.Dynamic() != 14 || n.Size() != 256 {
+		t.Errorf("reserved %d dynamic %d size %d", n.Reserved(), n.Dynamic(), n.Size())
+	}
+
+	s31 := &Network{Name: "s31", Subnet: p("172.25.0.0/31"), Gateway: a("172.25.0.0")}
+	if got, err := pickAddress(s31, netip.Addr{}, nil); err != nil || got != a("172.25.0.1") {
+		t.Errorf("/31: %v %v", got, err)
+	}
+	s32 := &Network{Name: "s32", Subnet: p("172.25.0.0/32"), Gateway: a("172.25.0.0")}
+	if _, err := pickAddress(s32, netip.Addr{}, nil); err == nil {
+		t.Error("/32 gave an address")
+	}
+}
+
+// The options are checked in Docker's words, and the gateway, given or not,
+// is Docker's.
+func TestCreateOptionsCheck(t *testing.T) {
+	a := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	p := func(s string) netip.Prefix { return netip.MustParsePrefix(s) }
+	sub := p("172.29.0.0/24")
+	for want, o := range map[string]CreateOptions{
+		"every ip-range or gateway must have a corresponding subnet":                                                         {Gateway: a("172.29.0.1")},
+		"every ip-range or gateway must have a corresponding subnet ":                                                        {IPRange: p("172.29.0.0/28")},
+		"no matching subnet for aux-address 172.29.0.2":                                                                      {Aux: map[string]netip.Addr{"a": a("172.29.0.2")}},
+		"no matching subnet for gateway 172.30.0.1":                                                                          {Subnet: sub, Gateway: a("172.30.0.1")},
+		"no matching subnet for range 172.30.0.0/28":                                                                         {Subnet: sub, IPRange: p("172.30.0.0/28")},
+		"no matching subnet for aux-address 172.30.0.2":                                                                      {Subnet: sub, Aux: map[string]netip.Addr{"a": a("172.30.0.2")}},
+		"invalid network config:\ninvalid subnet 172.29.1.0/16: it should be 172.29.0.0/16":                                  {Subnet: p("172.29.1.0/16")},
+		"invalid network config:\ninvalid ip-range 172.29.0.0/16: CIDR block is bigger than its parent subnet 172.29.0.0/24": {Subnet: sub, IPRange: p("172.29.0.0/16")},
+		"failed to allocate gateway (172.29.0.0): Address already in use":                                                    {Subnet: sub, Gateway: a("172.29.0.0")},
+		"failed to allocate gateway (172.29.0.255): Address already in use":                                                  {Subnet: sub, Gateway: a("172.29.0.255")},
+		"failed to allocate secondary ip address (g:172.29.0.1): Address already in use":                                     {Subnet: sub, Aux: map[string]netip.Addr{"g": a("172.29.0.1")}},
+		"invalid subnet fd00::/64: runwhp's networks are IPv4 only":                                                          {Subnet: p("fd00::/64")},
+	} {
+		want = strings.TrimSpace(want)
+		if err := o.check(); err == nil || err.Error() != want {
+			t.Errorf("%+v: %v, want %q", o, err, want)
+		}
+	}
+	for _, o := range []CreateOptions{
+		{}, {Subnet: sub}, {Subnet: p("172.25.0.0/31")}, {Subnet: p("172.25.0.0/32")},
+		{Subnet: sub, Gateway: a("172.29.0.254"), IPRange: p("172.29.0.128/25"), Aux: map[string]netip.Addr{"r": a("172.29.0.2")}},
+	} {
+		if err := o.check(); err != nil {
+			t.Errorf("%+v: %v", o, err)
+		}
+	}
+	for want, n := range map[string]*Network{
+		"172.29.0.1":   {Subnet: sub},
+		"172.29.0.128": {Subnet: sub, IPRange: p("172.29.0.128/28")},
+		"172.29.0.1 ":  {Subnet: sub, IPRange: p("172.29.0.0/30")},
+		"172.25.0.0":   {Subnet: p("172.25.0.0/31")},
+	} {
+		if got := n.firstFree(); got.String() != strings.TrimSpace(want) {
+			t.Errorf("gateway of %v %v: %v, want %s", n.Subnet, n.IPRange, got, want)
+		}
 	}
 }
 

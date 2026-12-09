@@ -161,7 +161,7 @@ func (s *apiServer) postNetworkCreate(w http.ResponseWriter, r *http.Request) er
 			strings.Join(refused, ", "), pluralIs(len(refused)))
 	}
 	store := network.Open(s.root)
-	n, err := store.CreateWith(req.Name, req.Labels)
+	n, err := store.CreateWith(req.Name, network.CreateOptions{Labels: req.Labels})
 	switch {
 	case errors.Is(err, network.ErrExists):
 		return conflict("network with name %s already exists", req.Name)

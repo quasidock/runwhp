@@ -434,7 +434,7 @@ func TestDirectory(t *testing.T) {
 
 func TestLabels(t *testing.T) {
 	s := testStore(t)
-	n, err := s.CreateWith("labelled", map[string]string{"com.docker.compose.project": "p", "b": ""})
+	n, err := s.CreateWith("labelled", CreateOptions{Labels: map[string]string{"com.docker.compose.project": "p", "b": ""}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,5 +447,60 @@ func TestLabels(t *testing.T) {
 	plain, _ := s.Create("plain")
 	if got, _ := s.Resolve("plain"); got.Labels != nil || plain.Labels != nil {
 		t.Errorf("plain network has labels %v", got.Labels)
+	}
+}
+
+// A network made with a subnet of its own keeps it, with its range,
+// gateway, auxiliary addresses and options; it may overlap the host's
+// subnets, as Docker's may, but not another network's nor the default
+// network's.
+func TestCreateOptions(t *testing.T) {
+	s := testStore(t)
+	s.HostPrefixes = func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("172.20.48.0/20")} }
+	a := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	p := func(s string) netip.Prefix { return netip.MustParsePrefix(s) }
+	o := CreateOptions{Subnet: p("172.29.9.0/24"), Gateway: a("172.29.9.254"), IPRange: p("172.29.9.128/25"),
+		Aux: map[string]netip.Addr{"r": a("172.29.9.2")}, Internal: true, Options: map[string]string{"com.docker.network.driver.mtu": "1400"},
+		IPAMOptions: map[string]string{"foo": "bar"}}
+	n, err := s.CreateWith("given", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Resolve("given")
+	if err != nil || got.Subnet != o.Subnet || got.Gateway != o.Gateway || got.IPRange != o.IPRange || got.Aux["r"] != a("172.29.9.2") ||
+		!got.Internal || got.Options["com.docker.network.driver.mtu"] != "1400" || got.IPAMOptions["foo"] != "bar" || got.ID != n.ID {
+		t.Errorf("read back %+v, %v", got, err)
+	}
+	l := join(t, s, got, "c1", "")
+	if l.Endpoint.IP != a("172.29.9.128") {
+		t.Errorf("first address %v", l.Endpoint.IP)
+	}
+	l.Release()
+
+	if g, err := s.CreateWith("ranged", CreateOptions{Subnet: p("172.28.0.0/24"), IPRange: p("172.28.0.128/28")}); err != nil || g.Gateway != a("172.28.0.128") {
+		t.Errorf("gateway from the range: %+v %v", g, err)
+	}
+	if h, err := s.CreateWith("hosts", CreateOptions{Subnet: p("172.20.48.0/20")}); err != nil || h.Gateway != a("172.20.48.1") {
+		t.Errorf("over the host's subnet: %+v %v", h, err)
+	}
+	for _, sub := range []string{"172.29.0.0/16", "172.29.9.128/25", "10.0.0.0/8"} {
+		if _, err := s.CreateWith("over", CreateOptions{Subnet: p(sub)}); err == nil || err.Error() != "invalid pool request: Pool overlaps with other one on this address space" {
+			t.Errorf("%s: %v", sub, err)
+		}
+	}
+	if _, err := s.CreateWith("bad", CreateOptions{Subnet: p("172.27.1.0/16")}); err == nil || !strings.Contains(err.Error(), "it should be 172.27.0.0/16") {
+		t.Errorf("not canonical: %v", err)
+	}
+
+	// A record from before iteration 42 has none of them.
+	old := `{"id":"` + strings.Repeat("a", 64) + `","name":"old","created":"2026-12-01T00:00:00Z","driver":"bridge","subnet":"172.30.0.0/16","gateway":"172.30.0.1"}`
+	if err := os.MkdirAll(filepath.Join(s.netDir(strings.Repeat("a", 64)), "endpoints"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.netDir(strings.Repeat("a", 64)), "network.json"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Get(strings.Repeat("a", 64)); err != nil || n.IPRange.IsValid() || n.Aux != nil || n.Internal || n.Options != nil || n.Dynamic() != 65534-1 {
+		t.Errorf("old record %+v %v, dynamic %d", n, err, n.Dynamic())
 	}
 }

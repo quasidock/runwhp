@@ -79,15 +79,20 @@ func (s *Store) lock() (func(), error) {
 
 // Create makes a network called name, with the first free subnet.
 func (s *Store) Create(name string) (*Network, error) {
-	return s.CreateWith(name, nil)
+	return s.CreateWith(name, CreateOptions{})
 }
 
-// CreateWith is Create, the network labelled with labels.
-func (s *Store) CreateWith(name string, labels map[string]string) (*Network, error) {
+// CreateWith makes a network called name as o asks: on its subnet, which
+// may overlap the host's, as Docker's may, but no other network's, or on
+// the first free one.
+func (s *Store) CreateWith(name string, o CreateOptions) (*Network, error) {
 	if err := predefinedError(name); err != nil {
 		return nil, err
 	}
 	if err := CheckName(name); err != nil {
+		return nil, err
+	}
+	if err := o.check(); err != nil {
 		return nil, err
 	}
 	release, err := s.lock()
@@ -107,16 +112,29 @@ func (s *Store) CreateWith(name string, labels map[string]string) (*Network, err
 	for _, n := range nets {
 		taken = append(taken, n.Subnet)
 	}
-	hosts := s.HostPrefixes
-	if hosts == nil {
-		hosts = hostPrefixes
+	subnet := o.Subnet
+	if subnet.IsValid() {
+		for _, t := range taken {
+			if subnet.Overlaps(t) {
+				return nil, fmt.Errorf("invalid pool request: Pool overlaps with other one on this address space")
+			}
+		}
+	} else {
+		hosts := s.HostPrefixes
+		if hosts == nil {
+			hosts = hostPrefixes
+		}
+		if subnet, err = pickSubnet(append(taken, hosts()...)); err != nil {
+			return nil, err
+		}
 	}
-	taken = append(taken, hosts()...)
-	subnet, err := pickSubnet(taken)
-	if err != nil {
-		return nil, err
+	n := &Network{
+		ID: container.NewID(), Name: name, Created: time.Now(), Driver: "bridge", Subnet: subnet, Gateway: o.Gateway,
+		IPRange: o.IPRange, Aux: o.Aux, Internal: o.Internal, Options: o.Options, IPAMOptions: o.IPAMOptions, Labels: o.Labels,
 	}
-	n := &Network{ID: container.NewID(), Name: name, Created: time.Now(), Driver: "bridge", Subnet: subnet, Gateway: subnet.Addr().Next(), Labels: labels}
+	if !n.Gateway.IsValid() {
+		n.Gateway = n.firstFree()
+	}
 
 	// Made aside and moved into place whole, then named.
 	tmp, err := os.MkdirTemp(s.dir(), "tmp-")

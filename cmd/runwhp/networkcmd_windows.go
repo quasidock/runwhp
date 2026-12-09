@@ -221,7 +221,7 @@ func networkCreate(store *network.Store, fs *flag.FlagSet, args []string, stdout
 		errorf("%v", err)
 		return 1
 	}
-	n, err := store.CreateWith(fs.Arg(0), labels)
+	n, err := store.CreateWith(fs.Arg(0), network.CreateOptions{Labels: labels})
 	if err != nil {
 		errorf("%v", err)
 		return 1

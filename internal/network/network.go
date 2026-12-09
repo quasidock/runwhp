@@ -9,9 +9,10 @@
 //	networks\<id>\network.json            the network: Network
 //	networks\<id>\endpoints\<cid>.json    a container booted on it: Endpoint
 //
-// A network has a subnet of its own, chosen as it is made from the pools
-// Docker's are, past those the host or other networks use, and its gateway
-// is the subnet's first address. An endpoint is a container's lease on an
+// A network has a subnet of its own, given as it is made or chosen from the
+// pools Docker's are, past those the host or other networks use, and a
+// gateway, given or the first address of its range or subnet, as Docker's
+// default IPAM gives them. An endpoint is a container's lease on an
 // address, made as its VM boots and removed as it stops, as Docker hands
 // out addresses as containers start. The runwhp running the container holds
 // the endpoint's file open, sharing it for reading but not deleting, for as
@@ -42,6 +43,16 @@ type Network struct {
 	Driver  string       `json:"driver"`
 	Subnet  netip.Prefix `json:"subnet"`
 	Gateway netip.Addr   `json:"gateway"`
+	// IPRange is where addresses are handed out from, if not the whole
+	// subnet; Aux addresses never handed out, by name.
+	IPRange netip.Prefix          `json:"ipRange,omitzero"`
+	Aux     map[string]netip.Addr `json:"aux,omitempty"`
+	// Internal networks reach nothing beyond their containers.
+	Internal bool `json:"internal,omitempty"`
+	// Options are the driver's options, as -o gave them, and IPAMOptions
+	// --ipam-opt's, which Docker's default IPAM keeps and ignores.
+	Options     map[string]string `json:"options,omitempty"`
+	IPAMOptions map[string]string `json:"ipamOptions,omitempty"`
 	// Labels are network create --label's, as Docker keeps them.
 	Labels map[string]string `json:"labels,omitempty"`
 }
@@ -139,25 +150,26 @@ next:
 }
 
 // pickAddress is ip if it is free, or the lowest free address in the
-// subnet after the gateway, as Docker hands them out. used are the
+// network's range, or subnet, as Docker hands them out: never its own or
+// broadcast address, its gateway or an auxiliary address. used are the
 // addresses live endpoints have.
 func pickAddress(n *Network, ip netip.Addr, used map[netip.Addr]bool) (netip.Addr, error) {
-	last := lastAddr(n.Subnet)
 	if ip.IsValid() {
-		if !n.Subnet.Contains(ip) || ip == n.Subnet.Addr() || ip == last {
+		if !n.Subnet.Contains(ip) {
 			return netip.Addr{}, fmt.Errorf("invalid endpoint settings:\nno configured subnet contains IP address %s", ip)
 		}
-		if ip == n.Gateway || used[ip] {
+		if n.reserved(ip) || used[ip] {
 			return netip.Addr{}, fmt.Errorf("address %s on network %s: %w", ip, n.Name, ErrInUse)
 		}
 		return ip, nil
 	}
-	for a := n.Gateway.Next(); a.IsValid() && a != last && n.Subnet.Contains(a); a = a.Next() {
-		if !used[a] {
+	p := n.pool().Masked()
+	for a := p.Addr(); a.IsValid() && p.Contains(a); a = a.Next() {
+		if !used[a] && !n.reserved(a) {
 			return a, nil
 		}
 	}
-	return netip.Addr{}, fmt.Errorf("no available IPv4 addresses on network %s", n.Name)
+	return netip.Addr{}, fmt.Errorf("no available IPv4 addresses on this network's address pools: %s (%s)", n.Name, n.ID)
 }
 
 // lastAddr is the subnet's broadcast address.
