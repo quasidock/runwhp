@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/quasidock/runwhp/internal/netstack"
 )
@@ -27,10 +29,31 @@ type NameDirectory interface {
 // of its networks that knows a name answering, and everything else through
 // Next, the host's resolver. Without Next, as for a guest whose networks
 // are all internal, everything else fails, which DNS answers SERVFAIL, as
-// Docker's does.
+// Docker's does. Set changes both while names are answered, as the guest
+// joins and leaves networks; the fields are set only before.
 type Names struct {
 	Networks []NameDirectory
 	Next     netstack.Resolver
+
+	mu sync.RWMutex
+}
+
+// Set has the guest's names be those of networks, and others go to next,
+// from now on.
+func (n *Names) Set(networks []NameDirectory, next netstack.Resolver) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.Networks, n.Next = slices.Clone(networks), next
+}
+
+// now is the networks and the next resolver as they are.
+func (n *Names) now() ([]NameDirectory, netstack.Resolver) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if n.Next == nil {
+		return n.Networks, internalResolver{}
+	}
+	return n.Networks, n.Next
 }
 
 var _ netstack.Resolver = (*Names)(nil)
@@ -41,10 +64,8 @@ var errInternal = errors.New("the container's networks are all internal: names b
 
 // next is Next, or a resolver that answers nothing.
 func (n *Names) next() netstack.Resolver {
-	if n.Next == nil {
-		return internalResolver{}
-	}
-	return n.Next
+	_, next := n.now()
+	return next
 }
 
 type internalResolver struct{}
@@ -63,26 +84,28 @@ func (internalResolver) LookupSRV(context.Context, string, string, string) (stri
 }
 
 func (n *Names) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	networks, next := n.now()
 	if network != "ip6" {
 		name := strings.TrimSuffix(host, ".")
-		for _, d := range n.Networks {
+		for _, d := range networks {
 			if addrs := d.Resolve(name); len(addrs) > 0 {
 				return addrs, nil
 			}
 		}
 	}
-	return n.next().LookupNetIP(ctx, network, host)
+	return next.LookupNetIP(ctx, network, host)
 }
 
 func (n *Names) LookupAddr(ctx context.Context, addr string) ([]string, error) {
+	networks, next := n.now()
 	if ip, err := netip.ParseAddr(addr); err == nil {
-		for _, d := range n.Networks {
+		for _, d := range networks {
 			if name, ok := d.NameOf(ip); ok {
 				return []string{name + "."}, nil
 			}
 		}
 	}
-	return n.next().LookupAddr(ctx, addr)
+	return next.LookupAddr(ctx, addr)
 }
 
 func (n *Names) LookupCNAME(ctx context.Context, host string) (string, error) {

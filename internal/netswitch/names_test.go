@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 )
 
@@ -48,5 +49,40 @@ func TestNames(t *testing.T) {
 	}
 	if _, err := internal.LookupAddr(ctx, "1.2.3.4"); err == nil {
 		t.Error("1.2.3.4 named on an internal network")
+	}
+}
+
+// A guest's names change as it joins and leaves networks, while they are
+// answered: run with -race.
+func TestNamesSet(t *testing.T) {
+	first := names{"x": netip.MustParseAddr("172.18.0.2")}
+	second := names{"y": netip.MustParseAddr("172.19.0.3")}
+	n := &Names{Networks: []NameDirectory{first}, Next: failResolver{}}
+	ctx := context.Background()
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			n.LookupNetIP(ctx, "ip4", "y")
+			n.LookupAddr(ctx, "172.18.0.2")
+		}
+	})
+	for range 100 {
+		n.Set([]NameDirectory{first, second}, failResolver{})
+		n.Set([]NameDirectory{first}, nil)
+	}
+	n.Set([]NameDirectory{second}, failResolver{})
+	close(done)
+	wg.Wait()
+	if got, err := n.LookupNetIP(ctx, "ip4", "y"); err != nil || len(got) != 1 {
+		t.Errorf("y after joining its network: %v %v", got, err)
+	}
+	if _, err := n.LookupNetIP(ctx, "ip4", "x"); err == nil {
+		t.Error("x after leaving its network")
 	}
 }
