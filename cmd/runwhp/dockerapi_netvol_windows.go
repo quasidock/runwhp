@@ -138,12 +138,6 @@ func (s *apiServer) postNetworkCreate(w http.ResponseWriter, r *http.Request) er
 	if req.Driver != "" && req.Driver != "bridge" {
 		refused = append(refused, "--driver "+req.Driver)
 	}
-	if req.IPAM != nil && (len(req.IPAM.Config) > 0 || req.IPAM.Driver != "" && req.IPAM.Driver != "default") {
-		refused = append(refused, "--subnet, --gateway and --ip-range")
-	}
-	if req.Internal {
-		refused = append(refused, "--internal")
-	}
 	if req.EnableIPv6 != nil && *req.EnableIPv6 {
 		refused = append(refused, "--ipv6")
 	}
@@ -153,16 +147,19 @@ func (s *apiServer) postNetworkCreate(w http.ResponseWriter, r *http.Request) er
 	if req.Scope != "" && req.Scope != "local" {
 		refused = append(refused, "--scope "+req.Scope)
 	}
-	if len(req.Options) > 0 {
-		refused = append(refused, "-o")
-	}
 	if len(refused) > 0 {
-		return badRequest("runwhp cannot make this network as asked: %s %s not supported; runwhp chooses each network's subnet itself",
+		return badRequest("runwhp cannot make this network as asked: %s %s not supported: runwhp's networks are local IPv4 bridges",
 			strings.Join(refused, ", "), pluralIs(len(refused)))
 	}
+	o := network.CreateOptions{Labels: req.Labels, Internal: req.Internal, Options: req.Options}
+	if err := ipamOptions(req.IPAM, &o); err != nil {
+		return badRequest("%v", err)
+	}
 	store := network.Open(s.root)
-	n, err := store.CreateWith(req.Name, network.CreateOptions{Labels: req.Labels})
+	n, err := store.CreateWith(req.Name, o)
 	switch {
+	case errors.Is(err, network.ErrInvalid):
+		return badRequest("%v", err)
 	case errors.Is(err, network.ErrExists):
 		return conflict("network with name %s already exists", req.Name)
 	case errors.Is(err, network.ErrPredefined):

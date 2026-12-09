@@ -52,15 +52,10 @@ func Check(p *types.Project, services []string, pr *Problems) {
 		switch {
 		case n.Driver != "" && n.Driver != "bridge":
 			pr.refuse("network %s: driver %s is not supported: runwhp's networks are bridges", key, n.Driver)
-		case len(n.Ipam.Config) > 0 || n.Ipam.Driver != "" && n.Ipam.Driver != "default":
-			pr.refuse("network %s: ipam is not supported: runwhp chooses each network's subnet itself", key)
-		case n.Internal:
-			pr.refuse("network %s: internal networks are not supported", key)
+		case n.Ipam.Driver != "" && n.Ipam.Driver != "default":
+			pr.refuse("network %s: ipam driver %s is not supported: runwhp's networks take Docker's default IPAM", key, n.Ipam.Driver)
 		case n.EnableIPv6 != nil && *n.EnableIPv6:
 			pr.refuse("network %s: IPv6 is not supported", key)
-		}
-		if len(n.DriverOpts) > 0 {
-			pr.warn("network %s: driver_opts are ignored", key)
 		}
 	}
 	for _, key := range sortedKeys(p.Volumes) {

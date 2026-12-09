@@ -637,7 +637,12 @@ func withNetworks(root string, s containerState, c *container.Container) contain
 		if e, ok := store.EndpointOf(a.Network, c.ID); ok {
 			ns.EndpointID, ns.IPAddress, ns.MacAddress = e.ID, e.IP.String(), netswitch.MACString(e.MAC())
 			if n, err := store.Get(a.Network); err == nil {
-				ns.Gateway, ns.IPPrefixLen = n.Gateway.String(), n.Subnet.Bits()
+				// An internal network routes nowhere, so a container on
+				// it has no gateway there, as with Docker.
+				if !n.Internal {
+					ns.Gateway = n.Gateway.String()
+				}
+				ns.IPPrefixLen = n.Subnet.Bits()
 			}
 		}
 		s.Networks[a.Name] = ns

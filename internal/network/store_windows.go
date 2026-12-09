@@ -93,7 +93,7 @@ func (s *Store) CreateWith(name string, o CreateOptions) (*Network, error) {
 		return nil, err
 	}
 	if err := o.check(); err != nil {
-		return nil, err
+		return nil, invalid{err}
 	}
 	release, err := s.lock()
 	if err != nil {
@@ -116,7 +116,7 @@ func (s *Store) CreateWith(name string, o CreateOptions) (*Network, error) {
 	if subnet.IsValid() {
 		for _, t := range taken {
 			if subnet.Overlaps(t) {
-				return nil, fmt.Errorf("invalid pool request: Pool overlaps with other one on this address space")
+				return nil, invalid{errors.New("invalid pool request: Pool overlaps with other one on this address space")}
 			}
 		}
 	} else {

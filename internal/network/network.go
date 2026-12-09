@@ -101,7 +101,16 @@ var (
 	ErrActive     = errors.New("has active endpoints")
 	ErrInUse      = errors.New("address already in use")
 	ErrNoSubnet   = errors.New("no subnet left")
+	// ErrInvalid marks options that create refuses as they are; the
+	// error's text is Docker's own.
+	ErrInvalid = errors.New("invalid network options")
 )
+
+// invalid is an error of ErrInvalid's kind, with its own text.
+type invalid struct{ error }
+
+func (e invalid) Is(target error) bool { return target == ErrInvalid }
+func (e invalid) Unwrap() error        { return e.error }
 
 // NotFound is the error for a network ref does not name.
 func NotFound(ref string) error { return fmt.Errorf("network %s %w", ref, ErrNotFound) }

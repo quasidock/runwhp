@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/graph"
 	"github.com/compose-spec/compose-go/v2/types"
+	dnetwork "github.com/moby/moby/api/types/network"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/quasidock/runwhp/internal/compose"
@@ -422,12 +424,66 @@ func (c *composeCtx) ensureNetwork(key string, n types.NetworkConfig) error {
 	}
 	labels := withLabels(n.Labels, map[string]string{compose.LabelProject: c.name, compose.LabelNetwork: key,
 		compose.LabelVersion: compose.Version(), compose.LabelConfigHash: compose.ResourceHash(n)})
+	o := network.CreateOptions{Labels: labels, Internal: n.Internal}
+	if len(n.DriverOpts) > 0 {
+		o.Options = map[string]string(n.DriverOpts)
+	}
+	ipam, err := composeIPAM(n.Ipam)
+	if err == nil {
+		err = ipamOptions(ipam, &o)
+	}
+	if err != nil {
+		return fmt.Errorf("network %s: %w", key, err)
+	}
 	c.event("Network", name, "Creating")
-	if _, err := ns.CreateWith(name, network.CreateOptions{Labels: labels}); err != nil && !errors.Is(err, network.ErrExists) {
+	if _, err := ns.CreateWith(name, o); err != nil && !errors.Is(err, network.ErrExists) {
 		return err
 	}
 	c.event("Network", name, "Created")
 	return nil
+}
+
+// composeIPAM is a compose network's ipam as the Engine API takes it, as
+// Docker Compose gives it.
+func composeIPAM(c types.IPAMConfig) (*dnetwork.IPAM, error) {
+	ipam := &dnetwork.IPAM{Driver: c.Driver}
+	if len(c.Options) > 0 {
+		ipam.Options = map[string]string(c.Options)
+	}
+	for _, p := range c.Config {
+		if p == nil {
+			continue
+		}
+		var cfg dnetwork.IPAMConfig
+		var err error
+		if p.Subnet != "" {
+			if cfg.Subnet, err = netip.ParsePrefix(p.Subnet); err != nil {
+				return nil, err
+			}
+		}
+		if p.IPRange != "" {
+			if cfg.IPRange, err = netip.ParsePrefix(p.IPRange); err != nil {
+				return nil, err
+			}
+		}
+		if p.Gateway != "" {
+			if cfg.Gateway, err = netip.ParseAddr(p.Gateway); err != nil {
+				return nil, err
+			}
+		}
+		for k, v := range p.AuxiliaryAddresses {
+			a, err := netip.ParseAddr(v)
+			if err != nil {
+				return nil, err
+			}
+			if cfg.AuxAddress == nil {
+				cfg.AuxAddress = map[string]netip.Addr{}
+			}
+			cfg.AuxAddress[k] = a
+		}
+		ipam.Config = append(ipam.Config, cfg)
+	}
+	return ipam, nil
 }
 
 // ensureVolume makes a project's volume, labelled, unless it is there; an

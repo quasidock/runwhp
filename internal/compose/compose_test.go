@@ -274,8 +274,8 @@ volumes:
 networks:
   n: {}
   ov: {driver: overlay}
-  ip: {ipam: {config: [{subnet: 10.9.0.0/16}]}}
-  in: {internal: true}
+  ip: {ipam: {driver: dhcp, config: [{subnet: 10.9.0.0/16}]}}
+  in: {internal: true, ipam: {config: [{subnet: 10.8.0.0/16}]}, driver_opts: {com.docker.network.driver.mtu: "1400"}}
 secrets:
   es: {environment: HOME}
 `}, LoadOptions{})
@@ -298,12 +298,15 @@ secrets:
 		`service "ipv6": network n: IPv6 and link-local addresses are not supported`,
 		`volume dv: driver nfs is not supported`,
 		`network ov: driver overlay is not supported`,
-		`network ip: ipam is not supported`,
-		`network in: internal networks are not supported`,
+		`network ip: ipam driver dhcp is not supported`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no error saying %q in:\n%s", want, got)
 		}
+	}
+	// Internal networks, their ipam config and driver options are taken.
+	if strings.Contains(got, "network in") || len(pr.Warnings) > 0 {
+		t.Errorf("network in refused or warned of: %s %q", got, pr.Warnings)
 	}
 	// compose-go makes a range of ports single ones, which runwhp takes.
 	r := Translate(p, p.Services["range"], &Problems{})
