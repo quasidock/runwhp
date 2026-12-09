@@ -96,7 +96,9 @@ type vmHandles struct {
 	top     *guestTop
 	freezer *guestFreezer
 	limiter *guestLimiter
-	cpus    int // its vCPUs
+	// plug, in a guest that grows, plugs its memory.
+	plug *memPlug
+	cpus int // its vCPUs
 	// directVolumes are the volumes whose disks the VM has.
 	directVolumes []string
 }
@@ -246,7 +248,11 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		MaskedPaths: cfg.MaskedPaths, ReadonlyPaths: cfg.ReadonlyPaths,
 		ReadOnly: cfg.ReadOnly, ShmSize: cfg.ShmSize, Sysctls: cfg.Sysctls, Rlimits: container.Rlimits(cfg.Ulimits),
 	}
-	if l := cfg.Limits(cfg.CPUs); opts.serve == "" && l != (guestspec.Limits{}) {
+	l := cfg.Limits(cfg.CPUs)
+	if guestFiles.plug.size > 0 {
+		l.Memory = shape.Memory
+	}
+	if opts.serve == "" && l != (guestspec.Limits{}) {
 		spec.Limits = &l
 	}
 	if opts.serve == "" {
@@ -303,6 +309,23 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	guest, top := newGuestStats(proxy), newGuestTop(proxy)
 	freezer, limiter := newGuestFreezer(proxy), newGuestLimiter(proxy)
 	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
+	var plug *memPlug
+	if p := guestFiles.plug; p.size > 0 {
+		plug = newMemPlug(p, shape.Memory, logf)
+		status.onMemory = plug.deliver
+		defer func() { logf("%s", plug.dev.Stats()) }()
+		// A guest whose driver never took the device stays on its base:
+		// say so.
+		started := status.onStarted
+		status.onStarted = func(pid int) {
+			if !plug.dev.Driven() {
+				logf("error: the guest's virtio-mem driver did not set the device up; it has %d MiB of the container's %d MiB", p.base>>20, shape.Memory>>20)
+			}
+			if started != nil {
+				started(pid)
+			}
+		}
+	}
 	console := &virtio.Console{
 		Ports: []virtio.Port{
 			{Name: guestspec.PortStdout, Out: stdout},
@@ -386,7 +409,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 			<-rdone
 		}()
 	}
-	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, cpus: cfg.CPUs, directVolumes: storage.direct}
+	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, plug: plug, cpus: cfg.CPUs, directVolumes: storage.direct}
 	// Init says when it has nothing left to do: what the container wrote
 	// has reached the host, and the rest is the kernel's reset.
 	status.onFinal = func() { handles.probe.Stop("init is done") }
@@ -399,6 +422,9 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	devices := []virtio.Device{console, vsock}
 	if !opts.noBalloon {
 		devices = append(devices, &virtio.Balloon{})
+	}
+	if plug != nil {
+		devices = append(devices, plug.dev)
 	}
 	handles.network = network
 	devices = append(devices, network.devices()...)
@@ -445,11 +471,18 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		defer close(done)
 		go watchSize(done, spec.Rows, spec.Cols, proxy.queue)
 	}
+	cmdline, memory := guestCmdline(cfg.Debug, guestFiles.own), shape.Memory
+	if plug != nil {
+		cmdline, memory = cmdline+hotplugCmdline, plug.base
+		stopPlug := make(chan struct{})
+		defer close(stopPlug)
+		go plug.run(stopPlug)
+	}
 	res, err := prep.Run(ctx, vm.Config{
 		Kernel:      guestFiles.kernel,
 		Initrd:      initrd,
-		Cmdline:     guestCmdline(cfg.Debug, guestFiles.own),
-		Memory:      shape.Memory,
+		Cmdline:     cmdline,
+		Memory:      memory,
 		CPUs:        shape.CPUs,
 		Devices:     devices,
 		Probe:       handles.probe,

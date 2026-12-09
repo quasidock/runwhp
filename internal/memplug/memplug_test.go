@@ -1,0 +1,120 @@
+package memplug
+
+import "testing"
+
+const mib = 1 << 20
+
+func TestLayoutFor(t *testing.T) {
+	for _, c := range []struct {
+		limit uint64
+		want  Layout
+	}{
+		{6 * mib, Layout{Base: 6 * mib}},
+		{256 * mib, Layout{Base: 256 * mib}},
+		{511 * mib, Layout{Base: 511 * mib}},
+		{512 * mib, Layout{Base: Base, Cap: 256 * mib}},
+		{7852 * mib, Layout{Base: Base, Cap: 7596 * mib}},
+		{1023*mib + 512<<10, Layout{Base: Base, Cap: 764 * mib}},
+	} {
+		if got := LayoutFor(c.limit); got != c.want {
+			t.Errorf("LayoutFor(%d MiB) = %+v, want %+v", c.limit/mib, got, c.want)
+		}
+	}
+	if CapFor(100*mib) != 0 || CapFor(Base) != 0 {
+		t.Error("a limit under the base has room to plug")
+	}
+}
+
+func TestHigh(t *testing.T) {
+	limit := uint64(7852 * mib)
+	for _, c := range []struct{ total, want uint64 }{
+		{220 * mib, 92 * mib},                            // booted on the base: 128 MiB headroom
+		{4096 * mib, 3840 * mib},                         // a sixteenth
+		{100 * mib, 0},                                   // less than the headroom: none
+		{limit - 200*mib, 0},                             // all it can have, but for what the kernel keeps
+		{limit - 600*mib, 7252*mib - (limit-600*mib)/16}, // not yet
+	} {
+		if got := High(c.total, limit); got != c.want {
+			t.Errorf("High(%d MiB) = %d MiB, want %d MiB", c.total/mib, got/mib, c.want/mib)
+		}
+	}
+}
+
+func TestPolicyGrows(t *testing.T) {
+	p := &Policy{Base: Base, Cap: 1024 * mib}
+	// Crossing memory.high with little available plugs at least 256 MiB.
+	if got, ok := p.Next(Report{MemTotal: 220 * mib, MemAvailable: 40 * mib, High: 1}, 0, 0); !ok || got != 256*mib {
+		t.Fatalf("first crossing: %d MiB, %v", got/mib, ok)
+	}
+	// Not again while that plug is on its way.
+	if _, ok := p.Next(Report{MemTotal: 300 * mib, MemAvailable: 40 * mib, High: 2}, 128*mib, 256*mib); ok {
+		t.Error("grew while a plug was pending")
+	}
+	// The same count again is no crossing.
+	if _, ok := p.Next(Report{MemTotal: 470 * mib, MemAvailable: 40 * mib, High: 2}, 256*mib, 256*mib); ok {
+		t.Error("grew without a crossing")
+	}
+	// A quarter of what is plugged, once that is more than 256 MiB,
+	// rounded up to a step.
+	if got, ok := p.Next(Report{MemTotal: 470 * mib, MemAvailable: 40 * mib, High: 3}, 256*mib, 256*mib); !ok || got != 512*mib {
+		t.Fatalf("second crossing: %d MiB, %v", got/mib, ok)
+	}
+	if got, ok := p.Next(Report{MemTotal: 1500 * mib, MemAvailable: 40 * mib, High: 4}, 896*mib, 896*mib); !ok || got != 1024*mib {
+		t.Fatalf("at the cap: %d MiB, %v", got/mib, ok)
+	}
+	if _, ok := p.Next(Report{MemTotal: 1250 * mib, MemAvailable: 40 * mib, High: 5}, 1024*mib, 1024*mib); ok {
+		t.Error("grew past the cap")
+	}
+	// A crossing with plenty reclaimable is the container's own limit at
+	// work, not the guest's: nothing is plugged.
+	q := &Policy{Base: Base, Cap: 1024 * mib}
+	if _, ok := q.Next(Report{MemTotal: 1000 * mib, MemAvailable: 300 * mib, High: 1}, 512*mib, 512*mib); ok {
+		t.Error("grew with 300 MiB available")
+	}
+}
+
+func TestPolicyShrinks(t *testing.T) {
+	p := &Policy{Base: Base, Cap: 4096 * mib}
+	idle := Report{MemTotal: 2200 * mib, MemAvailable: 2000 * mib}
+	for i := range idleReports - 1 {
+		if _, ok := p.Next(idle, 2048*mib, 2048*mib); ok {
+			t.Fatalf("shrank after %d idle reports", i+1)
+		}
+	}
+	// 200 MiB used: 250 kept, all within the base.
+	if got, ok := p.Next(idle, 2048*mib, 2048*mib); !ok || got != 0 {
+		t.Fatalf("shrank to %d MiB, %v", got/mib, ok)
+	}
+	// A busy report starts the count again.
+	p.Next(idle, 2048*mib, 2048*mib)
+	p.Next(Report{MemTotal: 2200 * mib, MemAvailable: 500 * mib}, 2048*mib, 2048*mib)
+	p.Next(idle, 2048*mib, 2048*mib)
+	if _, ok := p.Next(idle, 2048*mib, 2048*mib); ok {
+		t.Error("shrank after a busy report")
+	}
+	// 1000 MiB used: 1250 kept, 994 past the base, rounded up to 1024.
+	q := &Policy{Base: Base, Cap: 4096 * mib}
+	half := Report{MemTotal: 3300 * mib, MemAvailable: 2300 * mib}
+	var got uint64
+	var ok bool
+	for range idleReports {
+		got, ok = q.Next(half, 3072*mib, 3072*mib)
+	}
+	if !ok || got != 1024*mib {
+		t.Errorf("shrank to %d MiB, %v", got/mib, ok)
+	}
+	// Less than a step to give back is left as it is.
+	for range idleReports {
+		got, ok = q.Next(half, 1100*mib, 1100*mib)
+	}
+	if ok {
+		t.Errorf("shrank by less than a step, to %d MiB", got/mib)
+	}
+}
+
+func TestPolicyCapLowered(t *testing.T) {
+	p := &Policy{Base: Base, Cap: 512 * mib}
+	if got, ok := p.Next(Report{MemTotal: 1500 * mib, MemAvailable: 100 * mib}, 1024*mib, 1024*mib); !ok || got != 512*mib {
+		t.Errorf("requested %d MiB, %v, over a cap of 512 MiB", got/mib, ok)
+	}
+}

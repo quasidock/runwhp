@@ -31,17 +31,21 @@ type GuestShape struct {
 	Modules []string
 	Memory  uint64
 	CPUs    int
+	// Grow lets the guest boot on less than Memory and have the rest
+	// plugged as it needs it: a container's guest may, a volume server's
+	// or a helper's does not.
+	Grow bool
 }
 
 // shapeOf is the shape of the guest bootContainer boots for cfg.
 func shapeOf(cfg *container.Config, opts guestOpts) GuestShape {
 	return GuestShape{Kernel: cfg.Kernel, Init: cfg.Init, Modules: cfg.Modules,
-		Memory: cmp.Or(opts.memory, cfg.Memory), CPUs: max(cmp.Or(opts.cpus, cfg.CPUs), 1)}
+		Memory: cmp.Or(opts.memory, cfg.Memory), CPUs: max(cmp.Or(opts.cpus, cfg.CPUs), 1), Grow: opts.serve == ""}
 }
 
 func (s GuestShape) equal(t GuestShape) bool {
 	return s.Kernel == t.Kernel && s.Init == t.Init && slices.Equal(s.Modules, t.Modules) &&
-		s.Memory == t.Memory && max(s.CPUs, 1) == max(t.CPUs, 1)
+		s.Memory == t.Memory && max(s.CPUs, 1) == max(t.CPUs, 1) && s.Grow == t.Grow
 }
 
 // EarlyGuest is a guest being made ready while the host does other work
@@ -84,17 +88,26 @@ func prepareGuest(ctx context.Context, root string, shape GuestShape, policy ima
 		return nil, nil, nil, err
 	}
 	defer done()
-	prof := openProfile(root, k, shape)
+	plug := plugLayout(shape)
+	plan := vm.Plan{Memory: shape.Memory, CPUs: shape.CPUs, Logf: logf}
+	profShape := shape
+	if plug.size > 0 {
+		// The guest's boot is that of one with its base.
+		plan.Memory, plan.Hotplug = plug.base, plug.size
+		profShape.Memory = plug.base
+	}
+	prof := openProfile(root, k, profShape)
+	plan.Prefault = prof.prefault()
 	type prepared struct {
 		p   *vm.Prepared
 		err error
 	}
 	ch := make(chan prepared, 1)
 	go func() {
-		p, err := vm.Prepare(vm.Plan{Memory: shape.Memory, CPUs: shape.CPUs, Prefault: prof.prefault(), Logf: logf})
+		p, err := vm.Prepare(plan)
 		ch <- prepared{p, err}
 	}()
-	g := &guestBoot{kernel: k, own: shape.Kernel == ""}
+	g := &guestBoot{kernel: k, own: shape.Kernel == "", plug: plug}
 	g.modules, err = readModules(shape.Modules)
 	if err == nil {
 		g.init, err = readInit(shape.Init)

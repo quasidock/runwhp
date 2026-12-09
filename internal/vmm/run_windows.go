@@ -176,6 +176,7 @@ type eventWriter struct {
 	onTop       func(*guestspec.Processes)
 	onFreeze    func(*guestspec.Freeze)
 	onLimits    func(*guestspec.NewLimits)
+	onMemory    func(*guestspec.MemoryReport)
 	// onFinal, when Exited says init has nothing left to do; onBooted,
 	// when the guest has booted: init is ready, or has started the
 	// container's process.
@@ -226,6 +227,8 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 				w.onFreeze(ev.Freeze)
 			case ev.Limits != nil && w.onLimits != nil:
 				w.onLimits(ev.Limits)
+			case ev.Memory != nil && w.onMemory != nil:
+				w.onMemory(ev.Memory)
 			}
 		}
 		w.buf = w.buf[i+1:]

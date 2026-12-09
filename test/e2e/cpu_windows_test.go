@@ -294,15 +294,21 @@ func TestPidsLimit(t *testing.T) {
 }
 
 // TestUpdateLimits changes a running container's CPUs and pids limit, a
-// paused one's too, checks that what its VM cannot change is refused and
-// changes nothing, and that the record goes for the next start. A created
-// container takes everything.
+// paused one's too, and on runwhp's kernel its memory, checks that what its
+// VM cannot change is refused and changes nothing, and that the record goes
+// for the next start. A created container takes everything.
 func TestUpdateLimits(t *testing.T) {
 	parallel(t)
 	update := func(args ...string) result { return cli(t, append([]string{"update"}, args...)...) }
+	// The last line is the container's memory in units of about 300 MB:
+	// its memory.max in a guest that grows, the guest's MemTotal in one
+	// that does not.
 	limits := func(name, want string) {
 		t.Helper()
-		expect(t, execIn(t, name, "sh", "-c", "nproc; cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/pids.max; awk '/MemTotal/ {print int($2/300000)}' /proc/meminfo"), want, 0)
+		expect(t, execIn(t, name, "sh", "-c", `nproc; cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/pids.max
+m=$(cat /sys/fs/cgroup/memory.max 2>/dev/null)
+case $m in ''|max) m=$(awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo);; esac
+echo $((m / 1024 / 300000))`), want, 0)
 	}
 	name := running(t, "--cpus", "2", "-m", "512m")
 	expect(t, update("--cpus", "0.5", "--pids-limit", "30", name), name+"\n", 0)
@@ -316,14 +322,25 @@ func TestUpdateLimits(t *testing.T) {
 		t.Fatalf("unpause: %+v", r)
 	}
 	limits(name, "2\n100000 100000\n30\n1\n")
-	for _, flags := range [][]string{{"--cpus", "3"}, {"-m", "1g"}} {
+	refused := [][]string{{"--cpus", "3"}}
+	if otherKernel() {
+		refused = append(refused, []string{"-m", "1g"})
+	}
+	for _, flags := range refused {
 		if r := update(append(flags, "--pids-limit", "99", "--restart", "always", name)...); r.code != 1 || !strings.Contains(r.stderr, "stop the container first") {
 			t.Errorf("update %q: %+v", flags, r)
 		}
 	}
 	limits(name, "2\n100000 100000\n30\n1\n")
+	mem := "1"
+	if !otherKernel() {
+		// Its guest grows: its memory changes while it runs.
+		expect(t, update("-m", "768m", name), name+"\n", 0)
+		mem = "2"
+		limits(name, "2\n100000 100000\n30\n"+mem+"\n")
+	}
 	expect(t, update("--pids-limit", "-1", name), name+"\n", 0)
-	limits(name, "2\n100000 100000\nmax\n1\n")
+	limits(name, "2\n100000 100000\nmax\n"+mem+"\n")
 
 	if r := cli(t, "stop", "-t", "0", name); r.code != 0 {
 		t.Fatalf("stop: %+v", r)

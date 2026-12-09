@@ -429,7 +429,7 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 func guestShape(s *runSpec) vmm.GuestShape {
 	var cfg container.Config
 	cfg.SetNanoCPUs(cmp.Or(s.nanoCPUs, int64(defaultCPUs(runtime.NumCPU()))*1e9))
-	shape := vmm.GuestShape{Memory: s.memory, CPUs: cfg.CPUs}
+	shape := vmm.GuestShape{Memory: s.memory, CPUs: cfg.CPUs, Grow: true}
 	if k := vmm.ExplicitKernel(s.kernel); k != "" {
 		shape.Kernel, _ = filepath.Abs(k)
 	}
@@ -798,9 +798,10 @@ func appendAbs(list []string, p string) ([]string, error) {
 // bytes without one) and rounds it up to 2 MiB. "" means defaultMemory.
 //
 // A guest takes from Windows only the memory it touches, a 2 MiB chunk at
-// a time, and gives back what it frees, so a large default costs little:
-// the guest kernel's page descriptors, 1/64 of its RAM, and about 8 ms of
-// start-up per GiB, which it spends describing them.
+// a time, and gives back what it frees, so a large default costs little.
+// On runwhp's own kernel it boots on 256 MiB and has the rest plugged as
+// it needs it; on another, it boots with it all, and its page descriptors,
+// 1/64 of its RAM, are Windows' for its whole life.
 func parseMemory(s string) (uint64, error) {
 	if s == "" {
 		return vmm.DefaultMemory(), nil

@@ -88,6 +88,10 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 			return guestspec.Status{}, fail(guestspec.ExitRuntime, "limiting the container: %v", err)
 		}
 	}
+	// In a guest that grows, memory.high is held before the process runs.
+	stopGrowth := make(chan struct{})
+	defer close(stopGrowth)
+	go watchGrowth(ctl, mem, stopGrowth)
 	stamp("limits set")
 	if err := waitConfinement(); err != nil {
 		return guestspec.Status{}, fail(guestspec.ExitRuntime, "%v", err)

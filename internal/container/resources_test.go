@@ -61,9 +61,19 @@ func TestResources(t *testing.T) {
 		{Resources{NanoCPUs: 5e8}, true}, {Resources{NanoCPUs: 4e9, PidsLimit: 3, Memory: 512 << 20}, true},
 		{Resources{NanoCPUs: 41e8}, false}, {Resources{Memory: 1 << 30}, false},
 	} {
-		err := x.r.CheckRunning(c, 4)
+		err := x.r.CheckRunning(c, 4, 0)
 		if x.ok && err != nil || !x.ok && !errors.Is(err, ErrResourcesRunning) {
 			t.Errorf("%+v: %v", x.r, err)
+		}
+	}
+	// A VM that grows can have its memory changed, as far as it can grow.
+	for _, x := range []struct {
+		mem uint64
+		ok  bool
+	}{{1 << 30, true}, {128 << 20, true}, {4 << 30, true}, {4<<30 + 2<<20, false}} {
+		err := Resources{Memory: x.mem}.CheckRunning(c, 4, 4<<30)
+		if x.ok && err != nil || !x.ok && !errors.Is(err, ErrResourcesRunning) {
+			t.Errorf("%d MiB in a VM that grows to 4 GiB: %v", x.mem>>20, err)
 		}
 	}
 }

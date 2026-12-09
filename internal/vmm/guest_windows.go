@@ -27,6 +27,8 @@ type guestBoot struct {
 	base []byte
 	// own is whether the kernel is runwhp's own, from the store.
 	own bool
+	// plug is how the guest boots if it grows.
+	plug hotplug
 }
 
 // openKernel reads the bzImage at path, runwhp's own kernel from the store

@@ -37,9 +37,11 @@ func memTotal(t *testing.T, out string) uint64 {
 
 // TestMemoryAboveHole boots a guest with RAM above 4 GiB and moves data
 // through it. The kernel fills its Normal zone, the RAM above 4 GiB,
-// before the RAM below, so a tmpfs file of 512 MiB lands there.
+// before the RAM below, so a tmpfs file of 512 MiB lands there. The guest
+// boots with all its memory, as one on another kernel does.
 func TestMemoryAboveHole(t *testing.T) {
 	parallel(t)
+	setEnv(t, "RUNWHP_VIRTIO_MEM", "0")
 	const size = 512 << 20
 	script := fmt.Sprintf(`
 grep MemTotal /proc/meminfo
@@ -74,14 +76,26 @@ echo after $(normal)`, size)
 	}
 }
 
-// TestMemoryDefault checks that a guest gets half this machine's memory
-// unless -m says otherwise, and that a kept container records it.
+// TestMemoryDefault checks that a container gets half this machine's
+// memory unless -m says otherwise, and that a kept container records it.
+// On runwhp's kernel, its guest boots on less and grows: the container's
+// memory.max is the container's memory.
 func TestMemoryDefault(t *testing.T) {
 	parallel(t)
 	want := defaultMemory()
-	r := run(t, alpine, "grep", "MemTotal", "/proc/meminfo")
-	if total := memTotal(t, r.stdout); total < want*95/100 || total > want {
-		t.Errorf("MemTotal is %d MiB; want about %d MiB", total>>20, want>>20)
+	r := run(t, alpine, "sh", "-c", "grep MemTotal /proc/meminfo; cat /sys/fs/cgroup/memory.max")
+	total := memTotal(t, r.stdout)
+	if otherKernel() {
+		if total < want*95/100 || total > want {
+			t.Errorf("MemTotal is %d MiB; want about %d MiB", total>>20, want>>20)
+		}
+	} else {
+		if total > want/2 {
+			t.Errorf("MemTotal is %d MiB of %d MiB: the guest did not boot on less", total>>20, want>>20)
+		}
+		if !strings.Contains(r.stdout, fmt.Sprintf("\n%d\n", want)) {
+			t.Errorf("memory.max is not %d:\n%s", want, r.stdout)
+		}
 	}
 
 	name := newName(t)
@@ -102,8 +116,8 @@ func TestMemoryTooLarge(t *testing.T) {
 }
 
 // TestMemoryCommittedLazily checks that a guest takes from Windows only
-// what it touches: its kernel's page descriptors, 1/64 of its RAM, and
-// what it uses besides.
+// what it touches: its kernel's page descriptors, 1/64 of the RAM it boots
+// with, and what it uses besides.
 func TestMemoryCommittedLazily(t *testing.T) {
 	parallel(t)
 	r := run(t, "--debug", alpine, "true")
@@ -113,9 +127,10 @@ func TestMemoryCommittedLazily(t *testing.T) {
 	}
 	total, _ := strconv.ParseUint(m[1], 10, 64)
 	peak, _ := strconv.ParseUint(m[2], 10, 64)
-	// 144 MiB besides: with 16 vCPUs, runwhp's kernel touches 236-252 MiB
-	// of a 7852 MiB guest, the 4 MiB more of them since it initialises page
-	// structures after boot.
+	// 144 MiB besides: with 16 vCPUs, runwhp's kernel touched 236-252 MiB
+	// of a 7852 MiB guest that booted with all of it, the 4 MiB more of
+	// them since it initialises page structures after boot. One that grows
+	// boots on 256 MiB.
 	limit := total/64 + 144
 	if otherKernel() {
 		limit += 64 // WSL's kernel, for one, takes more of its own
@@ -128,6 +143,61 @@ func TestMemoryCommittedLazily(t *testing.T) {
 	n := regexp.MustCompile(`(\d+) faults, (\d+) chunks prefaulted`).FindStringSubmatch(r.stderr)
 	if n == nil || n[1] == "0" && n[2] == "0" {
 		t.Errorf("no memory faulted or prefaulted, in:\n%s", r.stderr)
+	}
+}
+
+// TestMemoryPlugged fills 2 GiB of a container whose guest boots on less:
+// memory is plugged as the container needs it, and nothing is killed. Once
+// the memory is freed and the guest idle, it is unplugged. update -m
+// changes the container's memory while it runs.
+func TestMemoryPlugged(t *testing.T) {
+	parallel(t)
+	if otherKernel() {
+		t.Skip("a guest on another kernel boots with all its memory")
+	}
+	name := newName(t)
+	detached(t, "--name", name, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "300")
+	total := func() uint64 {
+		t.Helper()
+		return memTotal(t, execIn(t, name, "grep", "MemTotal", "/proc/meminfo").stdout)
+	}
+	if r := execIn(t, name, "sh", "-c", "ls /sys/bus/virtio/drivers/virtio_mem | grep -q virtio"); r.code != 0 {
+		t.Fatalf("no device is bound to the virtio_mem driver: %+v", r)
+	}
+	if before := total(); before > 512<<20 {
+		t.Fatalf("MemTotal is %d MiB before: the guest did not boot on less", before>>20)
+	}
+	if r := execIn(t, name, "sh", "-c", "head -c 2147483648 /dev/zero >/t/f"); r.code != 0 {
+		t.Fatalf("filling 2 GiB: %+v", r)
+	}
+	if full := total(); full < 2<<30 {
+		t.Errorf("MemTotal is %d MiB holding 2 GiB", full>>20)
+	}
+	if r := execIn(t, name, "rm", "/t/f"); r.code != 0 {
+		t.Fatalf("freeing memory: %+v", r)
+	}
+	start := time.Now()
+	for now := total(); now > 1<<30; now = total() {
+		if time.Since(start) > 90*time.Second {
+			t.Fatalf("MemTotal is still %d MiB 90 s after freeing 2 GiB", now>>20)
+		}
+		time.Sleep(time.Second)
+	}
+	t.Logf("unplugged in %.1f s", time.Since(start).Seconds())
+
+	for _, m := range []struct {
+		flag string
+		max  string
+	}{{"1g", "1073741824"}, {"6g", "6442450944"}} {
+		if r := cli(t, "update", "-m", m.flag, name); r.code != 0 {
+			t.Fatalf("update -m %s: %+v", m.flag, r)
+		}
+		if r := execIn(t, name, "cat", "/sys/fs/cgroup/memory.max"); strings.TrimSpace(r.stdout) != m.max {
+			t.Errorf("memory.max after update -m %s: %+v", m.flag, r)
+		}
+	}
+	if got := stateOf(t, name).Memory; got != 6<<30 {
+		t.Errorf("state records %d MiB after update -m 6g", got>>20)
 	}
 }
 
@@ -232,6 +302,10 @@ func TestMemoryReclaimedWhenIdle(t *testing.T) {
 			}
 		}},
 		subtest{"off", func(t *testing.T) {
+			// A guest that grows grows for the cache only as far as
+			// memory.high holds it; one that boots with all its memory
+			// keeps it all.
+			setEnv(t, "RUNWHP_VIRTIO_MEM", "0")
 			name, _ := start(t, "0")
 			time.Sleep(15 * time.Second)
 			if c := cached(t, name); c < 900<<20 {

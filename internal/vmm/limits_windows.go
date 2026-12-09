@@ -74,9 +74,11 @@ func (g *guestLimiter) set(l guestspec.Limits) error {
 
 // UpdateResources changes the container's resources as r says, and records
 // them. A running container's limits change at once, and the record once
-// init has changed them. What its VM has, memory and vCPUs, cannot change
-// while it runs, and asking for it changes nothing. A created container is
-// booted again, ready to start, before UpdateResources returns.
+// init has changed them. Its vCPUs cannot change while it runs, and nor can
+// its memory unless its guest grows: asking for that changes nothing. A
+// guest that grows is held to new memory at once, and has what is plugged
+// past it unplugged. A created container is booted again, ready to start,
+// before UpdateResources returns.
 func (s *Supervisor) UpdateResources(r container.Resources) container.Reply {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
@@ -89,17 +91,29 @@ func (s *Supervisor) UpdateResources(r container.Resources) container.Reply {
 	if status == container.Running && b != nil && b.vm != nil {
 		h, old := b.vm, s.rec.Config
 		s.mu.Unlock()
-		if err := r.CheckRunning(old, h.cpus); err != nil {
+		var maxMemory uint64
+		if h.plug != nil {
+			maxMemory = h.plug.maxLimit()
+		}
+		if err := r.CheckRunning(old, h.cpus, maxMemory); err != nil {
 			return container.Reply{Error: err.Error()}
 		}
-		if err := h.limiter.set(old.With(r).Limits(h.cpus)); err != nil {
+		cfg := old.With(r)
+		if err := h.limiter.set(h.limits(cfg)); err != nil {
 			return container.Reply{Error: fmt.Sprintf("limiting the container: %v", err)}
+		}
+		if h.plug != nil {
+			h.plug.setLimit(cfg.Memory)
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		// Its restart policy may have changed meanwhile.
 		if err := s.recordResources(r); err != nil {
-			go h.limiter.set(old.Limits(h.cpus))
+			go func() {
+				if h.limiter.set(h.limits(old)) == nil && h.plug != nil {
+					h.plug.setLimit(old.Memory)
+				}
+			}()
 			return container.Reply{Error: err.Error()}
 		}
 		return container.Reply{OK: true, Status: s.state.Status}
@@ -122,6 +136,16 @@ func (s *Supervisor) UpdateResources(r container.Resources) container.Reply {
 		return s.reply()
 	}
 	return s.bootAgain(b)
+}
+
+// limits are the limits init holds the processes of a container of
+// configuration c to, in this VM.
+func (h *vmHandles) limits(c *container.Config) guestspec.Limits {
+	l := c.Limits(h.cpus)
+	if h.plug != nil {
+		l.Memory = c.Memory
+	}
+	return l
 }
 
 // recordResources records the container's configuration with r. s.mu is

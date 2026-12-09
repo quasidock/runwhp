@@ -26,9 +26,11 @@ Change containers' restart policy and resources, each flag as run takes it.
       --pids-limit N     how many processes and threads; -1 is no limit
   -m, --memory SIZE      RAM
 
-A running container's CPUs and pids change at once. Its memory, and CPUs
-beyond the virtual processors its VM has, change only while it is stopped:
-asked for one that runs, they are refused, and nothing changes.
+A running container's CPUs and pids change at once, and so does its memory
+on runwhp's own kernel, whose guests grow as they need memory. CPUs beyond
+the virtual processors its VM has, and memory on another kernel, change
+only while it is stopped: asked for one that runs, they are refused, and
+nothing changes.
 `
 
 func cmdUpdate(args []string, stdout io.Writer) int {

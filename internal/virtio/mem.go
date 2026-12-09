@@ -80,6 +80,12 @@ func (m *Mem) Reset() {}
 
 func (m *Mem) Attach(t *Transport) { m.t = t }
 
+// RegionSize is the size of the device's region.
+func (m *Mem) RegionSize() uint64 { return m.size }
+
+// Driven reports whether the guest's driver has ever set the device up.
+func (m *Mem) Driven() bool { return m.t != nil && m.t.Driven() }
+
 // Config is struct virtio_mem_config: block_size, node_id and padding,
 // addr, region_size, usable_region_size, plugged_size and requested_size.
 func (m *Mem) Config() []byte {

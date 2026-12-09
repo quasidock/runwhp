@@ -254,12 +254,18 @@ func (g *containerCgroup) setLimits(l guestspec.Limits) error {
 			f.Close()
 		}
 	}()
-	settings := []struct {
+	type setting struct {
 		controller, file, value string
 		limited                 bool
-	}{
+	}
+	settings := []setting{
 		{"cpu", "cpu.max", fmt.Sprintf("%s %d", cpu, cpuPeriod), l.NanoCPUs > 0},
 		{"pids", "pids.max", pids, l.PidsLimit > 0},
+	}
+	if l.Memory > 0 {
+		// Only in a guest that grows: in any other the container has the
+		// guest's memory, and needs no limit.
+		settings = append(settings, setting{"memory", "memory.max", strconv.FormatUint(l.Memory, 10), true})
 	}
 	var values []string
 	for _, s := range settings {
@@ -275,6 +281,9 @@ func (g *containerCgroup) setLimits(l guestspec.Limits) error {
 		if _, err := f.WriteString(values[i]); err != nil {
 			return fmt.Errorf("writing %s to %s: %w", values[i], f.Name(), err)
 		}
+	}
+	if l.Memory > 0 {
+		setGrowLimit(l.Memory)
 	}
 	return nil
 }

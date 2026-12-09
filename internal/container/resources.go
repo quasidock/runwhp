@@ -86,10 +86,17 @@ func (c *Config) With(r Resources) *Config {
 }
 
 // CheckRunning checks that a running container of configuration c, whose VM
-// has so many vCPUs, can have its resources changed as r says.
-func (r Resources) CheckRunning(c *Config, vcpus int) error {
+// has so many vCPUs, can have its resources changed as r says. maxMemory is
+// the most memory the VM can have plugged while it runs, or 0 if its memory
+// cannot change.
+func (r Resources) CheckRunning(c *Config, vcpus int, maxMemory uint64) error {
 	if r.Memory != 0 && r.Memory != c.Memory {
-		return fmt.Errorf("the container has %d MiB of memory, and %w", c.Memory>>20, ErrResourcesRunning)
+		if maxMemory == 0 {
+			return fmt.Errorf("the container has %d MiB of memory, and %w", c.Memory>>20, ErrResourcesRunning)
+		}
+		if r.Memory > maxMemory {
+			return fmt.Errorf("the container's VM can have at most %d MiB of memory, and %w", maxMemory>>20, ErrResourcesRunning)
+		}
 	}
 	if n := c.With(r).CPUs; r.NanoCPUs != 0 && n > vcpus {
 		return fmt.Errorf("the container's VM has %d vCPUs, too few for %g CPUs, and %w", vcpus, float64(r.NanoCPUs)/1e9, ErrResourcesRunning)

@@ -256,6 +256,11 @@ type Limits struct {
 	// no limit.
 	NanoCPUs  int64 `json:"nanoCPUs,omitempty"`
 	PidsLimit int64 `json:"pidsLimit,omitempty"`
+	// Memory, if set, is the container's memory in a guest that boots on
+	// less and has the rest plugged as it needs it: init holds the
+	// container to it with memory.max, holds memory.high under what the
+	// guest has, and sends Event.Memory as the container crosses it.
+	Memory uint64 `json:"memory,omitempty"`
 }
 
 // NewLimits asks init to set the limits it holds, in place of those there
@@ -439,7 +444,23 @@ type Event struct {
 	Freeze *Freeze `json:"freeze,omitempty"`
 	// Limits answers Control.Limits.
 	Limits *NewLimits `json:"limits,omitempty"`
+	// Memory reports the guest's memory, in a guest that grows: at once
+	// as the container crosses memory.high, and every MemoryReportPeriod
+	// besides.
+	Memory *MemoryReport `json:"memory,omitempty"`
 }
+
+// MemoryReport is the guest's memory as /proc/meminfo gives it, and how
+// many times the container has crossed memory.high.
+type MemoryReport struct {
+	MemTotal     uint64 `json:"memTotal"`
+	MemAvailable uint64 `json:"memAvailable"`
+	High         uint64 `json:"high"`
+}
+
+// MemoryReportPeriod is how often a guest that grows reports its memory
+// when the container crosses nothing.
+const MemoryReportPeriod = 10 * time.Second
 
 // Stamp is when init reached a step of a boot, on the guest's monotonic
 // clock. The step named StampStarted is when it sent Started, which the host

@@ -276,7 +276,22 @@ func TestDockerLifecycle(t *testing.T) {
 	if st := d.dok("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}", "tocker"); st != "on-failure 3\n" {
 		t.Errorf("restart policy after update: %q", st)
 	}
-	if r := d.docker1("update", "--memory", "1g", "--restart", "always", "tocker"); r.code == 0 || !strings.Contains(r.stderr, "stop the container first") {
+	// A guest that grows, as one on runwhp's kernel does, can have its
+	// memory changed while it runs; any other cannot.
+	if d.docker1("exec", "tocker", "sh", "-c", "ls /sys/bus/virtio/drivers/virtio_mem | grep -q virtio").code == 0 {
+		if out := d.dok("update", "--memory", "1g", "tocker"); out != "tocker\n" {
+			t.Errorf("update --memory of a running container: %q", out)
+		}
+		if out := d.dok("exec", "tocker", "cat", "/sys/fs/cgroup/memory.max"); out != "1073741824\n" {
+			t.Errorf("memory.max after update --memory 1g: %q", out)
+		}
+		if out := d.dok("inspect", "-f", "{{.HostConfig.Memory}}", "tocker"); out != "1073741824\n" {
+			t.Errorf("memory after update --memory 1g: %q", out)
+		}
+		if r := d.docker1("update", "--memory", "64m", "tocker"); r.code == 0 {
+			t.Errorf("update --memory 64m: %+v", r)
+		}
+	} else if r := d.docker1("update", "--memory", "1g", "--restart", "always", "tocker"); r.code == 0 || !strings.Contains(r.stderr, "stop the container first") {
 		t.Errorf("update --memory of a running container: %+v", r)
 	}
 	if out := d.dok("update", "--cpus", "0.5", "--pids-limit", "50", "tocker"); out != "tocker\n" {
