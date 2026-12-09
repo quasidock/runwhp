@@ -458,7 +458,13 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 	// another running at once may have open.
 	tmp := t.TempDir()
 	temp := []string{"TMP=" + tmp, "TEMP=" + tmp}
-	up := d.run(ws, temp, node, js, "up", "--workspace-folder", ws, "--docker-path", d.docker, "--log-format", "json")
+	// With buildx, the CLI heads the Dockerfile it builds with `# syntax=
+	// docker/dockerfile:1.4`, which BuildKit, in the builder's guest, then
+	// fetches from Docker Hub, the one part of a build the e2e mirror does
+	// not serve: a token that took 60 s to come failed the build once. Left
+	// out, BuildKit's own frontend, which takes the named contexts too,
+	// builds it.
+	up := d.run(ws, temp, node, js, "up", "--workspace-folder", ws, "--docker-path", d.docker, "--log-format", "json", "--omit-syntax-directive")
 	outcome := lastJSONLine(up.stdout)
 	if up.code != 0 || outcome["outcome"] != "success" {
 		t.Fatalf("devcontainer up: exit %d, %v\n%s\n%s", up.code, outcome, lastLines(up.stdout, 30), up.stderr)
