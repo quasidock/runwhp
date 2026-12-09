@@ -219,10 +219,10 @@ A container's files:
 | `--network`, `--net` | `user` | `user` gives the container a network of its own through runwhp; `none` leaves it only loopback; a network's name puts it on that network, with the containers there, as `name=NAME,alias=ALIAS,ip=ADDRESS` does with an alias and an address; repeatable for networks of the user's. See **User-defined networks** under [Networking](#networking) |
 | `--network-alias` | | Another name for the container on its first network; repeatable |
 | `--ip` | | The container's address on its first network |
-| `-p`, `--publish` | | `[IP:][HOSTPORT:]PORT[/tcp\|/udp]`: listen on the host and forward to the container's TCP or UDP port; repeatable. IP defaults to `RUNWHP_PUBLISH_ADDRESS`, `127.0.0.1` unless set; without `HOSTPORT`, or with `0`, any free port is taken, which `port` shows |
+| `-p`, `--publish` | | `[IP:][HOSTPORT:]PORT[/tcp\|/udp]`: listen on the host and forward to the container's TCP or UDP port; repeatable. IP defaults to `RUNWHP_PUBLISH_ADDRESS`, `127.0.0.1` and `::1` unless set; without `HOSTPORT`, or with `0`, any free port is taken, which `port` shows |
 | `-P`, `--publish-all` | | Publish every exposed TCP and UDP port, the image's `EXPOSE` and `--expose`'s, on a free host port of the default address |
 | `--expose` | | `PORT[-PORT][/PROTO]`: a port the container listens on, published only by `-P`; repeatable |
-| `--add-host` | | `NAME:IP` or `NAME=IP`, added to `/etc/hosts`; repeatable. `NAME:host-gateway` also lets the container reach the host's `127.0.0.1` at that name |
+| `--add-host` | | `NAME:IP` or `NAME=IP`, added to `/etc/hosts`; repeatable. `NAME:host-gateway` also lets the container reach the host's `127.0.0.1`, and `::1`, at that name |
 | `--dns` | | An IPv4 DNS server: in `/etc/resolv.conf` on the default network; on a user-defined one, a server the embedded DNS asks for names that are not containers'. Repeatable. See **DNS** under [Networking](#networking) |
 | `--dns-search` | | A search domain for `/etc/resolv.conf`, or `.` for none; repeatable |
 | `--dns-option` | | A `/etc/resolv.conf` option, such as `ndots:2`; repeatable |
@@ -700,7 +700,7 @@ on a private network that exists only inside runwhp:
 | Address | What it is |
 | --- | --- |
 | `10.0.2.15/24` | The container |
-| `10.0.2.2` | The gateway, which is runwhp itself. With `--add-host NAME:host-gateway`, connections to it reach the host's `127.0.0.1`; without it they are refused |
+| `10.0.2.2` | The gateway, which is runwhp itself. With `--add-host NAME:host-gateway`, connections to it reach the host's `127.0.0.1`, or its `::1` for a port only `::1` or `::` listens on; without it they are refused |
 | `10.0.2.3` | DNS, answered by runwhp |
 
 runwhp ends the container's TCP connections and UDP flows itself and opens
@@ -716,7 +716,7 @@ it. A service that listens on all of the host's interfaces can still be
 reached at the host's LAN address, as with Docker.
 
 **Published ports.** `-p 8080:80` listens on the host's `127.0.0.1:8080`
-and forwards each connection to port 80 in the container, which sees it
+and `[::1]:8080` and forwards each connection to port 80 in the container, which sees it
 come from `10.0.2.2`. `-p 5353:53/udp` does the same for UDP: each client
 of the host's port has a flow of its own to the container's, from the
 gateway, which carries the container's answers back to that client and
@@ -730,17 +730,22 @@ ports do; `-P` publishes every TCP and UDP port the image exposes, or
 again may get other ports; `runwhp port` and the Engine API's inspect give
 those bound now, with their protocols.
 
-A port published without an address listens on `127.0.0.1`, where
-Docker's listens on every address, unless `RUNWHP_PUBLISH_ADDRESS` names
-another, as Docker's daemon's `--ip` does: `0.0.0.0` for every IPv4
-address, `::` for every address. Listening on more than the loopback,
+A port published without an address listens on `127.0.0.1` and `::1`,
+on one host port, so that a client that tries `localhost` as `::1` first,
+as Python and .NET do, finds it at once; Docker's listens on every
+address. A host without IPv6 listens on `127.0.0.1` alone.
+`RUNWHP_PUBLISH_ADDRESS` names other addresses, separated by commas, as
+Docker's daemon's `--ip` does: `0.0.0.0` for every IPv4 address, `::` for
+every address; a user-defined network's `host_binding_ipv4` comes before
+it. Listening on more than the loopback,
 `-p 0.0.0.0:8080:80` included, has Windows Firewall ask, once for each
 runwhp.exe, whether to allow it, and allowing it on public networks needs
 an administrator. The setting is read by the process that makes the
 container: `runwhp run` or `create`, `runwhp compose`, or the
 `docker-api` server, which reads it as it starts. nerdctl gives runwhp
 `0.0.0.0` for a port given without an address, as for one given with
-it, so its containers listen on every address either way.
+it, so its containers listen on every IPv4 and IPv6 address either
+way.
 
 **DNS.** `--dns`, `--dns-search` and `--dns-option`, and compose's `dns`,
 `dns_search` and `dns_opt`, set a container's `/etc/resolv.conf` as
@@ -774,7 +779,7 @@ other, by name, alias or address, as on a Docker network:
 
 | Command | |
 | --- | --- |
-| `network create [--label K=V]... NAME` | Make a network, and print its ID. Its subnet is runwhp's to choose |
+| `network create [OPTIONS] NAME` | Make a network, and print its ID. Options, as Docker's: `--subnet`, `--gateway`, `--ip-range`, `--aux-address NAME=IP`, `--internal`, `-o`/`--opt`, `--label`, `--ipam-opt` |
 | `network ls [-q] [--no-trunc] [-f FILTER]...` | List networks: the user's, and the built-in `user` and `none`; or those that match `name`, `id`, `label`, `driver` or `type` (`custom` or `builtin`) |
 | `network inspect NETWORK...` | Describe networks as JSON, in the shape of `docker network inspect`, with the containers running on them |
 | `network rm NETWORK...` | Remove networks no container is running on |
@@ -788,16 +793,35 @@ and `--ip`, which go with the first network named. `bridge` and `default`
 are other names for `user`; a container is on `user` or `none`, or on
 networks of the user's, not both.
 
-**Addresses.** A network gets a subnet from Docker's pools as it is made:
+**Addresses.** A network not given `--subnet` gets one from Docker's pools as it is made:
 `172.18.0.0/16`, then `172.19.0.0/16` and on to `172.31.0.0/16`, then
 `192.168.0.0/16` in `/20`s, past any the host's interfaces or other
-networks are on. Its gateway is the subnet's first address. A container
-leases the lowest free address after it as its VM boots, and gives it
-back as it stops, as Docker hands addresses out, unless `--ip` asked for
-one; its MAC address is `02:42` and its address, as Docker's were. A
+networks are on. One given may overlap the host's interfaces, as
+Docker's may, but not another network's. The gateway is `--gateway`, or
+the first address of `--ip-range`, or of the subnet. A container leases
+the lowest free address of the range, or the subnet, past the gateway and
+`--aux-address`'s, as its VM boots, and gives it back as it stops, as
+Docker hands addresses out, unless `--ip` asked for one anywhere in the
+subnet; its MAC address is `02:42` and its address, as Docker's were. A
 container on more than one network has an interface on each, `eth0` for
-the network whose name sorts first, with the default route, as Docker
-routes through that network, and the others after it.
+the network whose name sorts first, and the others after it, or as
+each network's `com.docker.network.container_iface_prefix` names them;
+the default route and published ports go through the first network that
+is not internal, as Docker routes them.
+
+**Internal networks and options.** A network made with `--internal`
+reaches nothing beyond its containers: no default route, no host,
+host-gateway included, and no names but theirs, which runwhp's DNS
+answers, as Docker's does. A container on it alone publishes no ports.
+Of the bridge's `-o` options, `com.docker.network.driver.mtu` sets the
+interfaces' MTU, from 68 to 65520; `com.docker.network.bridge.host_binding_ipv4`
+where ports published without an address listen;
+`com.docker.network.bridge.enable_icc=false` keeps the containers apart
+but for their names; and `com.docker.network.container_iface_prefix`
+names their interfaces. Those that would route containers' addresses
+beyond the network, `enable_ip_masquerade=false`, `inhibit_ipv4=true`
+and a `gateway_mode_ipv4` other than `nat`, are refused; others are kept
+and change nothing, as Docker keeps keys it does not know.
 
 **Names.** Each container's runwhp answers DNS at the gateway: the
 names, aliases, 12-digit IDs and hostnames of the containers running on
@@ -1708,8 +1732,8 @@ longer has are warned of, and `--remove-orphans` removes them.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
-| Refused, before anything is made | `network_mode` other than `none` or `bridge`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, `ipam`, `internal` and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `ssh`, `additional_contexts`, `cache_to`, other platforms, and git or URL contexts; lifecycle hooks, `provider`, `models` and `jobs` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, a network's `ipam` config, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
+| Refused, before anything is made | `network_mode` other than `none` or `bridge`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, IPAM drivers other than `default`, and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `ssh`, `additional_contexts`, `cache_to`, other platforms, and git or URL contexts; lifecycle hooks, `provider`, `models` and `jobs` |
 | Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
@@ -1775,7 +1799,7 @@ prints a create's warnings:
 
 | | |
 | --- | --- |
-| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
+| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
 | Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host` and `container:`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
 | Warned of | `--init` (runwhp's init is always there), `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
@@ -1946,8 +1970,8 @@ PATH or given with `--containerd`. runwhp works with neither unless asked.
 - **The network.** nerdctl's own networks need HNS, which needs an
   administrator, so runs say `--network none`, and every container gets
   runwhp's network anyway, with nerdctl's `-p` ports published on the host
-  as `runwhp run -p` publishes them, TCP and UDP, on `0.0.0.0` unless an
-  address is given, `RUNWHP_PUBLISH_ADDRESS` or not. `--annotation io.runwhp.network=none` leaves a container
+  as `runwhp run -p` publishes them, TCP and UDP, on `0.0.0.0` and `::`
+  unless an address is given, `RUNWHP_PUBLISH_ADDRESS` or not. `--annotation io.runwhp.network=none` leaves a container
   with loopback alone. `--add-host NAME:host-gateway` reaches the host's
   loopback with `host_gateway_ip = '10.0.2.2'` in nerdctl.toml.
 - **Mounts.** nerdctl on Windows takes `-v` destinations as Windows paths:

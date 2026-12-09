@@ -1490,3 +1490,19 @@
   cleans names as Win32 does, trailing dots and spaces and device names,
   and NtCreateFile relative to a handle does not, so only plain names can
   take the shorter way and stay go-archive's.
+
+- **Windows refuses a connect to a loopback port nothing listens on after
+  about 2 s, not at once,** for `::1` as for `127.0.0.1`. Python's urllib
+  and .NET Framework's WebClient try `localhost` as `::1` first, then
+  `127.0.0.1`, so each new connection to a server on `127.0.0.1` alone
+  waited 2 s; Go's net/http, Node and curl.exe did not. On the machine
+  measured, Python's first request to `localhost` takes about 55 ms
+  however fast the server, `getaddrinfo("localhost")` 19 ms of it in a new
+  process.
+- **`GetExtendedTcpTable` and `GetExtendedUdpTable` list the host's
+  listeners in 17-28 us a call,** cheap enough to look at on each
+  host-gateway connection. A dual-stack listener on `::` shows in the
+  IPv4 table, as `0.0.0.0`.
+- **Docker 29 pairs a random port's IPv4 and IPv6 bindings,** binding the
+  second on the port the first got and trying again when it is taken;
+  `docker port` lists both, and Docker Compose's `port` the first.

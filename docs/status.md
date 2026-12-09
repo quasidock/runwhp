@@ -1,5 +1,17 @@
 # Status
 
+- **Iteration 42** (2026-12-10): networking parity. A port published
+  without an address listens on `127.0.0.1` and `::1`, one host port for
+  both, so a client that tries `localhost` as `::1` first no longer waits
+  2 s for Windows to refuse it: Python's urllib took 2.10 s for its first
+  request and takes 58 ms, where it takes 55 against a server of the
+  host's own, and .NET Framework's 2.08 s and takes 39 ms. host-gateway
+  reaches a host service listening on `::1` alone, as Node 17 or later
+  binds `localhost`. `network create` takes `--subnet`, `--gateway`,
+  `--ip-range`, `--aux-address`, `--internal` and the bridge's `-o`
+  options, through runwhp's CLI, the Engine API and compose, as Docker 29's
+  does. `run` costs what it did. See [Iteration 42
+  results](#iteration-42-results).
 - **Iteration 41** (2026-12-09): images and layers. An image's layers are
   one disk, so 50 layers add 23 ms to a run rather than 105, and an image
   of 255 layers runs on one vCPU, where 127 needed two. A second push of
@@ -4128,3 +4140,126 @@ layer, a push or a
 
 Pulls take as long as before, 3.0-3.4 s for python:3.12-slim from the
 local mirror.
+
+## Iteration 42 results
+
+Iteration 42 took on networking parity with Docker, in the two parts the
+user chose: ports on `::1` too, and `network create`'s options. IPv6 inside
+containers, `network connect` on a running container and `--network
+container:NAME` were left out, and stay refused.
+
+- **The wait.** On Windows, a connect to a loopback port nothing listens
+  on is refused after about 2 s, not at once. Clients that try
+  `localhost` as `::1` first, then `127.0.0.1`, waited that long for each
+  new connection to a port runwhp published on `127.0.0.1` alone: Python's
+  urllib and .NET Framework's WebClient did; Go's net/http, Node and
+  curl did not.
+- **Ports on both.** A port published without an address, by `-p`, `-P`,
+  the Engine API or compose, listens on `127.0.0.1` and `::1`, as Docker's
+  listens on `0.0.0.0` and `::`. A random host port is the same on both:
+  runwhp binds the first address on a port the system picks and the
+  others on that one, and tries again, up to 8 times, if one of them is
+  taken. A host without IPv6 listens on `127.0.0.1` alone.
+  `RUNWHP_PUBLISH_ADDRESS` takes a comma-separated list, and a network's
+  `host_binding_ipv4` comes before it. `port`, `list`, `ps` and inspect
+  list each address, IPv4 first; inspect's `PortBindings` keep a port
+  asked for without an address as one binding with none, as Docker's do,
+  and compose's `port` prints the first, as Docker Compose's does.
+  nerdctl's `0.0.0.0` listens on `::` too.
+- **host-gateway to `::1`.** A connection a container with host-gateway
+  makes to its gateway goes to `127.0.0.1` if something listens on the
+  port there or on `0.0.0.0`, else to `::1` if something listens there or
+  on `::`, else to `127.0.0.1`, which refuses it as before. Windows lists
+  its TCP listeners and UDP sockets in 17-28 us, so runwhp looks at each
+  connection's port, with no cache.
+- **What Docker does.** Before any code, Docker 29.10.1 in WSL was asked
+  each option's edge cases, and runwhp follows what it answered, in its
+  words. A gateway defaults to the range's first address, or the
+  subnet's; a `/31` or `/32` keeps no network or broadcast address; an
+  auxiliary address is never handed out; a subnet may overlap the host's
+  interfaces but not another network; an IPv6 configuration is dropped
+  from a network made without IPv6, and an `--aux-address` with no name
+  is dropped; `-o` keys Docker does not know are kept and change nothing.
+  A container on internal networks alone has no default route, gets
+  SERVFAIL for names beyond its networks, and has its ports published
+  nowhere, silently. `enable_icc=false` drops traffic between the
+  containers but still answers their names, and `container_iface_prefix`
+  numbers each prefix on its own.
+- **Addresses.** A network's record keeps its range, auxiliary addresses,
+  whether it is internal, and its driver's and IPAM's options; old
+  records read as before. Containers' addresses come from the range,
+  past the gateway's, the auxiliary ones and the network's and broadcast
+  addresses; `--ip` may be anywhere in the subnet but on those. The CLI
+  matches each range, gateway and auxiliary address to the subnet holding
+  it, as Docker's CLI does, and the Engine API and compose take a
+  network's IPAM configuration, so `docker network create` and Docker
+  Compose make such networks.
+- **Internal networks.** An internal network's stack reaches nothing
+  beyond the network, host-gateway included, and its DNS answers its
+  containers' names alone. A container's default route and published
+  ports go through its first network that is not internal, rather than
+  its first network.
+- **Bridge options.** `com.docker.network.driver.mtu` sets the guest's
+  interface and its stack's link, from 68 to runwhp's 65520;
+  `host_binding_ipv4` where ports given no address listen;
+  `enable_icc=false` has the containers' runwhps carry ARP between them
+  but no IPv4; `container_iface_prefix` names the interfaces. runwhp
+  refuses the options it cannot honour, as its containers reach beyond
+  their networks only through the host's sockets:
+  `enable_ip_masquerade=false`, `inhibit_ipv4=true` and a
+  `gateway_mode_ipv4` other than `nat`.
+
+| | Iteration 41 | Iteration 42 |
+| --- | --- | --- |
+| Python 3.13 urllib, first request to `localhost:P`, a new process each | 2102 ms | 57.9 ms |
+| the same, later requests in one process | 2055 ms | 23.6 ms |
+| .NET Framework WebClient, first request, a new process each | 2075 ms | 39.3 ms |
+| Go net/http, first request | 19.4 ms | 19.8 ms |
+| `run --rm -m 512m alpine:3.20 true` | 157.4 ms | 155.2 ms |
+| the same with `-p 80` | 156.8 ms | 158.0 ms |
+| 200 MB between two containers, default MTU, 5 runs | 0.48 s | 0.42 s |
+
+Medians of 25, the builds interleaved (`out/bench/i42.sh`), against `run
+-d -p P:80` of each build.
+
+The target for a first request, 50 ms, was met by .NET Framework and Go
+but not by Python, by 8 ms, and is below what Python reaches on this
+machine without runwhp: urllib's first request to `localhost` of a server
+of the host's own, listening on both families, takes 55 ms, of which
+`getaddrinfo("localhost")` alone takes 19 ms in a new process. runwhp's
+port adds about 3 ms to that.
+
+Commits on `dev`: `RUNWHP_PUBLISH_ADDRESS` taking a list; ports on `::1`
+as well; host-gateway reaching `::1`; a network's own subnet, gateway,
+range and auxiliary addresses; internal networks; bridge options;
+`network create`'s options by the CLI, the Engine API and compose; ports
+as Docker shows them; the e2e tests; compose's kill waiting for a killed
+container; a kernel's download tried again; `TestMemoryPlugged`'s
+diagnostics; and these docs.
+
+**Checks.** Unit tests pair random ports and retry one taken, with an
+injected listener; choose the host's loopback from its listener tables;
+check every option against Docker's texts; hand addresses out from ranges
+past auxiliary ones; route an internal network's container through its
+next network, and drop IPv4 between isolated containers but not ARP;
+name interfaces by prefix and set the MTU in the guest's spec; and match
+the CLI's flags to subnets. The e2e suite adds `TestPublishLocalhost`,
+`TestNetworkHostGatewayIPv6`, `TestUserNetworkSubnet`,
+`TestUserNetworkInternal` and `TestUserNetworkOptions`, takes a list in
+`TestPublishAddress`, and makes such networks with the docker CLI,
+`runwhp compose` and Docker Compose.
+
+The matrix ran nine times, and the last three passed whole: 295 tests in
+each configuration besides nerdctl's six, and 289 on WSL's kernel, with
+7 skipped. Of the six before, four failed, one test each, and two passed; each
+failure was looked into before the count started again, and none was a
+port's or a network's:
+
+- `TestComposeCommands`: `compose kill` said a container was killed once
+  the signal was sent, so a second kill right after found it still
+  running and failed as it ended. With SIGKILL, kill now waits up to
+  10 s for the container to stop, as Docker's daemon does.
+- `TestMemoryPlugged` at 16 vCPUs, twice: filling 2 GiB was killed. See
+  [gaps](gaps.md); the test now prints why the next time.
+- `TestKernelFetch`: GitHub's CDN reset the connection as runwhp read the
+  kernel. A download cut short is now tried again, up to three times.

@@ -208,16 +208,18 @@
   whose TTL the host's sockets do not keep, and other ICMP stop there. A
   ping waits on a thread of its own, and a container has at most 64 out
   at once.
-- A port published without an address listens on 127.0.0.1, or
-  `RUNWHP_PUBLISH_ADDRESS`, where Docker's listens on every IPv4 and IPv6
+- A port published without an address listens on 127.0.0.1 and ::1, or
+  on `RUNWHP_PUBLISH_ADDRESS`'s addresses, or its network's
+  `host_binding_ipv4`, where Docker's listens on every IPv4 and IPv6
   address; a container started again may get another random port, as
   with Docker. SCTP ports cannot be published. A UDP port's datagrams come
   to the container from the gateway, as a TCP port's connections do, not
   from their client's address, and a client's flow ends after 60 s with
   nothing sent; at most 1024 clients a port have flows at once.
-- nerdctl's containers listen on every address for a port given without
-  one: nerdctl says `0.0.0.0` either way, which runwhp cannot tell from
-  one given, so `RUNWHP_PUBLISH_ADDRESS` does not apply to them.
+- nerdctl's containers listen on every IPv4 and IPv6 address for a port
+  given without one: nerdctl says `0.0.0.0` either way, which runwhp
+  cannot tell from one given, so `RUNWHP_PUBLISH_ADDRESS` does not apply
+  to them, and a port given `0.0.0.0` listens on `::` too.
 - A transfer between two containers on a user-defined network stalled once,
   unexplained: 200 MB took 59.7 s where it takes about 0.5, in
   TestUserNetworkThroughput during iteration 32, with no other test running.
@@ -233,6 +235,19 @@
   containers takes 0.6-0.9 s rather than 0.15: the receiving guest keeps
   its window at 84 KiB, under two segments, for the whole transfer, with no
   loss.
+- At 16 vCPUs, under the e2e matrix's load, a container filling 2 GiB
+  of tmpfs in a guest that boots on 256 MiB was killed twice in nine
+  matrices, the guest at 2408 MiB, as if memory was plugged too late: the
+  writer outran `memory.high`'s headroom. It happened once in 37 runs of
+  the test outside the matrix, alone or beside others, in none of 33
+  fills by hand, four writers at once among them, and in none of
+  iteration 41's twenty matrices, before iteration 42 added tests to
+  the mix. A guest's kernel log cannot be read from a container, so the test
+  now prints the guest's and the container's OOM counts and its memory
+  when it happens. One suspect is unproven: a memory block's `struct
+  page`s are allocated from the guest's own memory as it comes online,
+  which a full guest may not have; `memory_hotplug.memmap_on_memory=1`,
+  which the kernel has, would put them in the block, and is not on.
 - A `--rm` container whose runwhp died is removed, with its anonymous
   volumes, only when something lists the containers.
 - A runwhp did not end once, in iteration 36's e2e matrix: `run --rm
@@ -251,11 +266,19 @@
 - `network connect` and `disconnect` refuse a running container: its VM
   cannot take or give up a network device while it runs. A created
   container's VM is booted again for them.
-- `network create` takes no `--subnet`, `--gateway`, `--ip-range`,
-  `--internal`, `--ipv6` or `-o`, and no driver but `bridge`:
-  runwhp chooses each network's subnet as it is made, and a host route
-  that comes later may hide part of the host's network from its
-  containers. `--ip` needs no `--subnet`, where Docker's does.
+- `network create` takes no `--ipv6`, no driver but `bridge` and no IPAM
+  driver but `default`. Of the bridge's options it honours the MTU,
+  `host_binding_ipv4`, `enable_icc` and `container_iface_prefix`, and
+  refuses those that would route containers' addresses beyond their
+  networks: `enable_ip_masquerade=false`, `inhibit_ipv4=true` and a
+  `gateway_mode_ipv4` other than `nat`. Others, `bridge.name` among them,
+  and `--ipam-opt`'s, are kept and change nothing, as Docker keeps keys it
+  does not know. A subnet given may overlap the host's interfaces, as
+  Docker's may, and hides the host's addresses there from the network's
+  containers; one runwhp chooses, as a network is made, may be hidden in
+  part by a host route that comes later. `--ip` needs no `--subnet`,
+  where Docker's does. Containers on an internal network still reach
+  their gateway's DNS, which answers their names alone.
 - There is no `--network host`, `container:NAME`, `--link`,
   `--mac-address` or `gw-priority`, and a container on runwhp's default
   network cannot join another, as one on Docker's `bridge` can. MAC
