@@ -596,9 +596,12 @@ func TestRandomPorts(t *testing.T) {
 		if r.code != 0 {
 			t.Fatalf("port %s: %+v", guest, r)
 		}
-		addr := strings.TrimSpace(r.stdout)
+		addr := firstAddr(r.stdout)
 		if !strings.HasPrefix(addr, "127.0.0.1:") || strings.HasSuffix(addr, ":0") {
 			t.Fatalf("port %s: %q", guest, addr)
+		}
+		if _, p, _ := net.SplitHostPort(addr); r.stdout != loopbackLines(p) {
+			t.Errorf("port %s: %q, want %q", guest, r.stdout, loopbackLines(p))
 		}
 		return addr
 	}

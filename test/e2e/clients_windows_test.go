@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -155,7 +156,10 @@ func TestDockerCompose(t *testing.T) {
 volumes:
   dbdata: {}
 networks:
-  back: {}
+  back:
+    internal: true
+    ipam: {config: [{subnet: 10.147.0.0/24, gateway: 10.147.0.254, aux_addresses: {r: 10.147.0.2}}]}
+    driver_opts: {com.docker.network.driver.mtu: "1400"}
   front: {}
 `,
 		"app/Dockerfile": "FROM alpine:3.20\nRUN echo built > /index.html\nCMD [\"nc\", \"-lk\", \"-p\", \"80\", \"-e\", \"cat\", \"/index.html\"]\n",
@@ -177,7 +181,7 @@ networks:
 	if out := ok("up", "-d", "--wait"); !strings.Contains(out, "classic builder") {
 		t.Errorf("up gave no word of the classic builder:\n%s", out)
 	}
-	addr := strings.TrimSpace(ok("port", "app", "80"))
+	addr := firstAddr(ok("port", "app", "80"))
 	if !strings.HasPrefix(addr, "127.0.0.1:") || strings.HasSuffix(addr, ":0") {
 		t.Fatalf("port app 80: %q", addr)
 	}
@@ -186,6 +190,13 @@ networks:
 	}
 	if got := tcpBody(t, "127.0.0.1:"+fixed); got != "fixed\n" {
 		t.Errorf("web at %s: %q", fixed, got)
+	}
+	// back is internal, on the subnet asked, its auxiliary address kept.
+	if out := d.dok("network", "inspect", "-f", `{{.Internal}} {{range .IPAM.Config}}{{.Subnet}} {{.Gateway}} {{.AuxAddress}}{{end}} {{index .Options "com.docker.network.driver.mtu"}}`, "rwc_back"); out != "true 10.147.0.0/24 10.147.0.254 map[r:10.147.0.2] 1400\n" {
+		t.Errorf("network inspect rwc_back: %q", out)
+	}
+	if out := ok("exec", "-T", "db", "sh", "-c", "cat /sys/class/net/eth0/mtu; ip -4 -o addr show eth0 | grep -o 'inet [0-9.]*'; ip route | grep -q default || echo no route"); !regexp.MustCompile(`^1400\ninet 10\.147\.0\.([13-9]|\d\d|1\d\d|2[0-4]\d|25[0-3])\nno route\n$`).MatchString(out) {
+		t.Errorf("db on back: %q", out)
 	}
 	ps := ok("ps")
 	for _, want := range []string{"rwc-app-1", "rwc-db-1", "rwc-web-1", "rwc-backup-1", "rwc-backup-2", "(healthy)", addr + "->80/tcp"} {

@@ -402,7 +402,7 @@ func TestPublishUDP(t *testing.T) {
 	name := newName(t)
 	detached(t, "--name", name, "-p", "9999/udp", "--expose", "9998/udp", "-P", "python:3.12-slim", "python3", "-c", udpEcho)
 	r := cli(t, "port", name, "9999/udp")
-	addr := strings.TrimSpace(r.stdout)
+	addr := firstAddr(r.stdout)
 	if r.code != 0 || !strings.HasPrefix(addr, "127.0.0.1:") || strings.HasSuffix(addr, ":0") {
 		t.Fatalf("port 9999/udp: %+v", r)
 	}
@@ -455,8 +455,21 @@ func TestPublishAddress(t *testing.T) {
 			t.Errorf("%s served %q", addr, got)
 		}
 	}
+	// A list: a port given no address listens on each, on one host port.
+	setEnv(t, "RUNWHP_PUBLISH_ADDRESS", "127.0.0.2,127.0.0.3")
+	name = newName(t)
+	detached(t, "--name", name, "-p", "8080", alpine, "sh", "-c", "exec nc -lk -p 8080 -e echo served")
+	out := cli(t, "port", name, "8080").stdout
+	addr := firstAddr(out)
+	_, p, _ := net.SplitHostPort(addr)
+	if out != "127.0.0.2:"+p+"\n127.0.0.3:"+p+"\n" {
+		t.Errorf("port 8080 on a list: %q", out)
+	}
+	if got := tcpBody(t, "127.0.0.3:"+p); got != "served\n" {
+		t.Errorf("127.0.0.3:%s served %q", p, got)
+	}
 	setEnv(t, "RUNWHP_PUBLISH_ADDRESS", "nowhere")
-	if r := run(t, "-p", "80", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, `RUNWHP_PUBLISH_ADDRESS="nowhere" is not an IP address`) {
+	if r := run(t, "-p", "80", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, `RUNWHP_PUBLISH_ADDRESS="nowhere": "nowhere" is not an IP address`) {
 		t.Errorf("a bad setting: %+v", r)
 	}
 }

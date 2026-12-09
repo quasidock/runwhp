@@ -123,7 +123,10 @@ volumes:
   data: {}
 networks:
   front: {}
-  back: {}
+  back:
+    internal: true
+    ipam: {config: [{subnet: 10.146.0.0/24, ip_range: 10.146.0.64/26}]}
+    driver_opts: {com.docker.network.driver.mtu: "1400"}
 `),
 		"app/Dockerfile": "FROM " + mirrored(t, alpine) + "\nLABEL from.image=yes\nCMD [\"sh\", \"-c\", \"echo app says $GREETING; exec sleep 1d\"]\n",
 	})
@@ -158,9 +161,14 @@ networks:
 	if got := p.ok("exec", "-T", "app", "sh", "-c", "wget -qO- http://www/; nc db 5000 </dev/null").stdout; got != "web-ok\nhi\n" {
 		t.Errorf("web and db from app: %q", got)
 	}
+	// back is internal, on the subnet and range asked, at the MTU asked.
+	if got := p.ok("exec", "-T", "db", "sh", "-c", "cat /sys/class/net/eth0/mtu; ip -4 -o addr show eth0 | grep -o 'inet [0-9.]*'; ip route | grep -q default || echo no route").stdout; !regexp.MustCompile(`^1400\ninet 10\.146\.0\.(6[5-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\nno route\n$`).MatchString(got) {
+		t.Errorf("db on back: %q", got)
+	}
 	if got := p.ok("logs", "--no-log-prefix", "app").stdout; got != "app says hello\n" {
 		t.Errorf("logs app: %q", got)
 	}
+	// One address, the first, as Docker Compose's port prints.
 	if got := p.ok("port", "web", "80").stdout; got != "127.0.0.1:"+port+"\n" {
 		t.Errorf("port: %q", got)
 	}

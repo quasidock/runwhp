@@ -612,6 +612,21 @@ func TestDockerNetworksVolumes(t *testing.T) {
 		t.Errorf("network prune: %q", out)
 	}
 
+	// docker network create's options, as Docker's default IPAM and bridge
+	// driver take them.
+	d.dok("network", "create", "--subnet", "10.145.0.0/24", "--gateway", "10.145.0.254", "--ip-range", "10.145.0.128/25",
+		"--aux-address", "a=10.145.0.128", "--internal", "-o", "com.docker.network.driver.mtu=1400", "opts")
+	if out := d.dok("network", "inspect", "-f", `{{range .IPAM.Config}}{{.Subnet}} {{.IPRange}} {{.Gateway}} {{.AuxAddress}}{{end}} {{.Internal}} {{index .Options "com.docker.network.driver.mtu"}}`, "opts"); out != "10.145.0.0/24 10.145.0.128/25 10.145.0.254 map[a:10.145.0.128] true 1400\n" {
+		t.Errorf("network inspect opts: %q", out)
+	}
+	if out := d.dok("run", "--rm", "--network", "opts", img, "sh", "-c", "cat /sys/class/net/eth0/mtu; ip -4 -o addr show eth0 | grep -o 'inet [0-9.]*'; ip route | grep -q default || echo no route"); out != "1400\ninet 10.145.0.129\nno route\n" {
+		t.Errorf("a container on opts: %q", out)
+	}
+	if r := d.docker1("network", "create", "--subnet", "10.145.0.0/16", "overlap"); r.code == 0 || !strings.Contains(r.stderr, "Pool overlaps with other one on this address space") {
+		t.Errorf("an overlapping subnet: %+v", r)
+	}
+	d.dok("network", "rm", "opts")
+
 	d.dok("volume", "create", "--label", "k=v", "data")
 	if out := d.dok("volume", "inspect", "-f", "{{.Name}} {{.Driver}} {{.Labels.k}}", "data"); out != "data local v\n" {
 		t.Errorf("volume inspect: %q", out)
@@ -655,7 +670,7 @@ func TestDockerNetworksVolumes(t *testing.T) {
 	// --expose's ports, as docker port and inspect report them.
 	d.dok("run", "-d", "--name", "rand", "-p", "80", "--expose", "9000", "-P", img, "sh", "-c",
 		"nc -lk -p 9000 -e echo nine & while true; do echo served | nc -l -p 80; done")
-	addr := strings.TrimSpace(d.dok("port", "rand", "80"))
+	addr := firstAddr(d.dok("port", "rand", "80"))
 	if !strings.HasPrefix(addr, "127.0.0.1:") || strings.HasSuffix(addr, ":0") {
 		t.Fatalf("port rand 80: %q", addr)
 	}
@@ -689,7 +704,7 @@ func TestDockerNetworksVolumes(t *testing.T) {
 	if b := insp[0].HostConfig.PortBindings["80/tcp"]; len(b) != 1 || b[0].HostPort != "" {
 		t.Errorf("PortBindings %+v: want 80/tcp asked for with no host port", insp[0].HostConfig.PortBindings)
 	}
-	if p := insp[0].NetworkSettings.Ports["80/tcp"]; len(p) != 1 || "127.0.0.1:"+p[0].HostPort != addr {
+	if p := insp[0].NetworkSettings.Ports["80/tcp"]; len(p) != loopbacks() || "127.0.0.1:"+p[0].HostPort != addr {
 		t.Errorf("Ports %+v: want 80/tcp at %s", insp[0].NetworkSettings.Ports, addr)
 	}
 	if _, ok := insp[0].Config.ExposedPorts["9000/tcp"]; !ok {
@@ -698,7 +713,7 @@ func TestDockerNetworksVolumes(t *testing.T) {
 
 	// A UDP port, which busybox's nc answers.
 	d.dok("run", "-d", "--name", "udp", "-p", "9999/udp", img, "sh", "-c", udpPonger)
-	uaddr := strings.TrimSpace(d.dok("port", "udp", "9999/udp"))
+	uaddr := firstAddr(d.dok("port", "udp", "9999/udp"))
 	if !strings.HasPrefix(uaddr, "127.0.0.1:") || strings.HasSuffix(uaddr, ":0") {
 		t.Fatalf("port udp 9999/udp: %q", uaddr)
 	}
@@ -709,7 +724,7 @@ func TestDockerNetworksVolumes(t *testing.T) {
 	if err := json.Unmarshal([]byte(d.dok("inspect", "udp")), &insp); err != nil || len(insp) != 1 {
 		t.Fatalf("inspect udp: %v", err)
 	}
-	if p := insp[0].NetworkSettings.Ports["9999/udp"]; len(p) != 1 || "127.0.0.1:"+p[0].HostPort != uaddr {
+	if p := insp[0].NetworkSettings.Ports["9999/udp"]; len(p) != loopbacks() || "127.0.0.1:"+p[0].HostPort != uaddr {
 		t.Errorf("Ports %+v: want 9999/udp at %s", insp[0].NetworkSettings.Ports, uaddr)
 	}
 	if _, ok := insp[0].HostConfig.PortBindings["9999/udp"]; !ok {

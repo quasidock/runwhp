@@ -87,13 +87,13 @@ func TestUserNetworkCommands(t *testing.T) {
 		t.Fatalf("create printed %q", id)
 	}
 	for args, want := range map[string]string{
-		"network create front":                     "network with name front already exists",
-		"network create bridge":                    "operation is not permitted on predefined bridge network",
-		"network create -d macvlan back":           "network driver macvlan is not supported",
-		"network create --subnet 10.9.0.0/16 back": "--subnet not supported",
-		"network rm user":                          "operation is not permitted on predefined user network",
-		"network rm nosuch":                        "network nosuch not found",
-		"network inspect nosuch":                   "network nosuch not found",
+		"network create front":           "network with name front already exists",
+		"network create bridge":          "operation is not permitted on predefined bridge network",
+		"network create -d macvlan back": "network driver macvlan is not supported",
+		"network create --ipv6 back":     "--ipv6 is not supported",
+		"network rm user":                "operation is not permitted on predefined user network",
+		"network rm nosuch":              "network nosuch not found",
+		"network inspect nosuch":         "network nosuch not found",
 	} {
 		if r := s.cli("", strings.Fields(args)...); r.code != 1 || !strings.Contains(r.stderr, want) {
 			t.Errorf("%s: %+v, want %q", args, r, want)
