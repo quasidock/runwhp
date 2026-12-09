@@ -180,7 +180,11 @@ func (m *machine) logf(format string, a ...any) {
 
 // Plan is what Prepare makes a machine ready with.
 type Plan struct {
-	Memory uint64 // guest RAM in bytes
+	Memory uint64 // guest RAM in bytes, which the guest boots with
+	// Hotplug is the size of a region for a virtio-mem device to plug
+	// memory into, from HotplugBase(Memory), a multiple of HotplugAlign,
+	// or 0 for none.
+	Hotplug uint64
 	// CPUs is the number of vCPUs, at most MaxCPUs. Zero means one.
 	CPUs int
 	// Prefault lists chunks of guest RAM, by guest physical address, to
@@ -224,6 +228,9 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	if maxMem := MaxMemory(); plan.Memory > maxMem || plan.Memory%(2<<20) != 0 {
 		return nil, fmt.Errorf("guest memory must be a multiple of 2 MiB and at most %d MiB", maxMem>>20)
 	}
+	if plan.Hotplug%HotplugAlign != 0 {
+		return nil, fmt.Errorf("a hot-plug region of %d MiB is not a whole number of GiB", plan.Hotplug>>20)
+	}
 	if !whp.Present() {
 		return nil, fmt.Errorf("the Windows Hypervisor Platform is not available; enable the \"Windows Hypervisor Platform\" feature")
 	}
@@ -246,6 +253,9 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	span := p.low
 	if p.high > 0 {
 		span = boot.HighMemoryBase + p.high
+	}
+	if plan.Hotplug > 0 {
+		span = HotplugBase(plan.Memory) + plan.Hotplug
 	}
 	host, mem, err := whp.ReserveMemory(span)
 	if err != nil {
@@ -284,7 +294,11 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	boottrace.Mark("vm partition set up")
 	// Nothing is committed or mapped yet: each chunk is, the first time
 	// the loader, a device or the guest touches it, or as it is prefaulted.
-	m.mem = newGuestMemory(mem, p.low, p.high, &hostBacking{part: part, base: host})
+	var plug uint64
+	if plan.Hotplug > 0 {
+		plug = HotplugBase(plan.Memory)
+	}
+	m.mem = newGuestMemory(mem, p.low, p.high, plug, plan.Hotplug, &hostBacking{part: part, base: host})
 	if len(plan.Prefault) > 0 {
 		p.stopPrefault = make(chan struct{})
 		done := make(chan struct{})

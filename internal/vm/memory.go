@@ -27,6 +27,18 @@ func splitMemory(size uint64) (low, high uint64) {
 	return low, size - low
 }
 
+// HotplugAlign is what a hot-plug region's start and size are multiples
+// of: Linux's memory blocks, on x86 with less than 64 GiB at boot, are 128
+// MiB, and a whole GiB lets its direct map use 1 GiB pages.
+const HotplugAlign = 1 << 30
+
+// HotplugBase is where the hot-plug region of a guest with memory bytes of
+// RAM starts: at the first whole GiB past its RAM, and at 4 GiB at least.
+func HotplugBase(memory uint64) uint64 {
+	_, high := splitMemory(memory)
+	return (boot.HighMemoryBase + high + HotplugAlign - 1) &^ (HotplugAlign - 1)
+}
+
 // backing commits host memory to chunks of guest RAM and takes it back. It
 // is called for distinct chunks from many goroutines at once.
 type backing interface {
@@ -47,20 +59,22 @@ const (
 	chunkMapped
 )
 
-// guestMemory is guest RAM: low bytes from address 0, and high bytes from
-// boot.HighMemoryBase. One reservation of host address space holds both,
-// so a guest physical address is also the offset of its byte in host; the
-// hole between the two is never backed.
+// guestMemory is guest RAM: low bytes from address 0, high bytes from
+// boot.HighMemoryBase, and a hot-plug region of plugSize bytes from plug,
+// whose memory a virtio-mem device plugs. One reservation of host address
+// space holds them all, so a guest physical address is also the offset of
+// its byte in host; the holes between them are never backed.
 //
 // RAM is committed and mapped a chunk at a time, the first time the guest
 // or a device touches the chunk, and given back a chunk at a time when the
 // guest reports it free. No lock is held across the host's calls: each
 // chunk's state changes by compare-and-swap.
 type guestMemory struct {
-	host      []byte
-	low, high uint64
-	backing   backing
-	chunks    []atomic.Uint32 // low RAM's chunks, then high RAM's
+	host           []byte
+	low, high      uint64
+	plug, plugSize uint64
+	backing        backing
+	chunks         []atomic.Uint32 // low RAM's chunks, then high RAM's, then the region's
 
 	faults, maps, unmaps, discards atomic.Uint64
 	discarded                      atomic.Uint64 // bytes of partial chunks
@@ -79,33 +93,41 @@ type guestMemory struct {
 	scan      sync.WaitGroup
 }
 
-func newGuestMemory(host []byte, low, high uint64, b backing) *guestMemory {
-	return &guestMemory{host: host, low: low, high: high, backing: b,
-		chunks: make([]atomic.Uint32, (low+high)/ChunkSize)}
+func newGuestMemory(host []byte, low, high, plug, plugSize uint64, b backing) *guestMemory {
+	return &guestMemory{host: host, low: low, high: high, plug: plug, plugSize: plugSize, backing: b,
+		chunks: make([]atomic.Uint32, (low+high+plugSize)/ChunkSize)}
 }
 
 // Contains reports whether the n bytes at guest physical address addr are
-// all RAM, in one of its two ranges.
+// all RAM, in one of its ranges: the hot-plug region counts, plugged or
+// not.
 func (g *guestMemory) Contains(addr, n uint64) bool {
 	end := addr + n
 	if end < addr {
 		return false
 	}
-	return end <= g.low || g.high > 0 && addr >= boot.HighMemoryBase && end <= boot.HighMemoryBase+g.high
+	return end <= g.low || g.high > 0 && addr >= boot.HighMemoryBase && end <= boot.HighMemoryBase+g.high ||
+		g.plugSize > 0 && addr >= g.plug && end <= g.plug+g.plugSize
 }
 
 // chunk returns the index of the chunk holding addr, which is RAM.
 func (g *guestMemory) chunk(addr uint64) int {
-	if addr < g.low {
+	switch {
+	case addr < g.low:
 		return int(addr / ChunkSize)
+	case g.plugSize > 0 && addr >= g.plug:
+		return int((g.low + g.high + addr - g.plug) / ChunkSize)
 	}
 	return int((g.low + addr - boot.HighMemoryBase) / ChunkSize)
 }
 
 // chunkAddr is the guest physical address of chunk i.
 func (g *guestMemory) chunkAddr(i int) uint64 {
-	if a := uint64(i) * ChunkSize; a < g.low {
+	switch a := uint64(i) * ChunkSize; {
+	case a < g.low:
 		return a
+	case a >= g.low+g.high:
+		return g.plug + a - g.low - g.high
 	}
 	return boot.HighMemoryBase + uint64(i)*ChunkSize - g.low
 }

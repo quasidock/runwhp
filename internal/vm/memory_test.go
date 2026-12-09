@@ -84,7 +84,7 @@ const testLow, testHigh = 2 * ChunkSize, 2 * ChunkSize
 // Discard are concerned: the model would otherwise need a 4 GiB slice.
 func testMemory(t *testing.T) (*guestMemory, *fakeBacking) {
 	b := newFakeBacking(t)
-	return newGuestMemory(make([]byte, testLow), testLow, testHigh, b), b
+	return newGuestMemory(make([]byte, testLow), testLow, testHigh, 0, 0, b), b
 }
 
 func TestGuestMemoryRanges(t *testing.T) {
@@ -110,7 +110,7 @@ func TestGuestMemoryRanges(t *testing.T) {
 	}
 
 	// Without high RAM, nothing above the hole is RAM, not even empty.
-	low := newGuestMemory(make([]byte, testLow), testLow, 0, newFakeBacking(t))
+	low := newGuestMemory(make([]byte, testLow), testLow, 0, 0, 0, newFakeBacking(t))
 	if low.Contains(boot.HighMemoryBase, 0) {
 		t.Error("an empty span at 4 GiB counts as RAM in a guest without high RAM")
 	}
@@ -122,6 +122,51 @@ func TestGuestMemoryRanges(t *testing.T) {
 	}
 	if a := g.chunkAddr(2); a != boot.HighMemoryBase {
 		t.Errorf("chunk 2 is at %#x, want 4 GiB", a)
+	}
+}
+
+// A hot-plug region is RAM as far as Contains, Fault and Discard go: its
+// chunks follow high RAM's.
+func TestHotplugRegion(t *testing.T) {
+	b := newFakeBacking(t)
+	plug := HotplugBase(LowMemoryEnd + testHigh)
+	if plug != boot.HighMemoryBase+HotplugAlign {
+		t.Fatalf("region at %#x", plug)
+	}
+	if got := HotplugBase(512 << 20); got != boot.HighMemoryBase {
+		t.Errorf("a guest with no high RAM has its region at %#x, want 4 GiB", got)
+	}
+	g := newGuestMemory(make([]byte, testLow), testLow, testHigh, plug, 4*ChunkSize, b)
+	for _, c := range []struct {
+		addr, n uint64
+		ok      bool
+	}{
+		{plug, 4 * ChunkSize, true},
+		{plug - 1, 2, false},
+		{plug + 4*ChunkSize - 1, 1, true},
+		{plug + 4*ChunkSize, 1, false},
+		{boot.HighMemoryBase + testHigh, 1, false}, // between high RAM and the region
+	} {
+		if got := g.Contains(c.addr, c.n); got != c.ok {
+			t.Errorf("Contains(%#x, %d) = %v, want %v", c.addr, c.n, got, c.ok)
+		}
+	}
+	for i := range 8 {
+		if got := g.chunk(g.chunkAddr(i)); got != i {
+			t.Errorf("chunk(chunkAddr(%d)) = %d", i, got)
+		}
+	}
+	if a := g.chunkAddr(4); a != plug {
+		t.Errorf("chunk 4 is at %#x, want the region's start %#x", a, plug)
+	}
+	if ram, err := g.Fault(plug + ChunkSize + 8); !ram || err != nil || b.maps[plug+ChunkSize] != 1 {
+		t.Errorf("Fault in the region = %v, %v; maps %v", ram, err, b.maps)
+	}
+	if !g.Discard(plug+ChunkSize, ChunkSize) || b.mapped[plug+ChunkSize] {
+		t.Error("Discard in the region did not unmap its chunk")
+	}
+	if now, _ := g.Committed(); now != 0 {
+		t.Errorf("%d committed after the discard", now)
 	}
 }
 
@@ -235,7 +280,7 @@ func TestDiscard(t *testing.T) {
 func TestDiscardRacesFaults(t *testing.T) {
 	b := newFakeBacking(t)
 	const low = 64 * ChunkSize
-	g := newGuestMemory(make([]byte, low), low, 0, b)
+	g := newGuestMemory(make([]byte, low), low, 0, 0, 0, b)
 	var wg sync.WaitGroup
 	for w := range 4 {
 		wg.Go(func() {
@@ -263,7 +308,7 @@ func TestDiscardRacesFaults(t *testing.T) {
 func TestPrefault(t *testing.T) {
 	b := newFakeBacking(t)
 	const n = 8
-	g := newGuestMemory(make([]byte, n*ChunkSize), n*ChunkSize, 0, b)
+	g := newGuestMemory(make([]byte, n*ChunkSize), n*ChunkSize, 0, 0, 0, b)
 	g.record(true)
 	if _, ok := g.Slice(4*ChunkSize, 1); !ok { // mapped already: passed over
 		t.Fatal("Slice failed")
@@ -311,7 +356,7 @@ func TestPrefault(t *testing.T) {
 func TestPrefaultUnwritten(t *testing.T) {
 	b := newFakeBacking(t)
 	const n = 8
-	g := newGuestMemory(make([]byte, n*ChunkSize), n*ChunkSize, 0, b)
+	g := newGuestMemory(make([]byte, n*ChunkSize), n*ChunkSize, 0, 0, 0, b)
 	g.record(true)
 	g.prefault([]uint64{0, ChunkSize, 2 * ChunkSize, 5 * ChunkSize}, nil)
 	if _, err := g.Fault(6 * ChunkSize); err != nil { // the guest's own: not looked at
@@ -333,14 +378,14 @@ func TestPrefaultUnwritten(t *testing.T) {
 		}
 	}
 	// With no boot done, there is nothing to wait for.
-	if got := newGuestMemory(make([]byte, ChunkSize), ChunkSize, 0, b).unwrittenChunks(); got != nil {
+	if got := newGuestMemory(make([]byte, ChunkSize), ChunkSize, 0, 0, 0, b).unwrittenChunks(); got != nil {
 		t.Errorf("unwritten %#x with no boot", got)
 	}
 }
 
 func TestPrefaultStops(t *testing.T) {
 	b := newFakeBacking(t)
-	g := newGuestMemory(make([]byte, 4*ChunkSize), 4*ChunkSize, 0, b)
+	g := newGuestMemory(make([]byte, 4*ChunkSize), 4*ChunkSize, 0, 0, 0, b)
 	stop := make(chan struct{})
 	close(stop)
 	g.prefault([]uint64{0, ChunkSize}, stop)
