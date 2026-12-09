@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 41** (2026-12-09): images and layers. An image's layers are
+  one disk, so 50 layers add 23 ms to a run rather than 105, and an image
+  of 255 layers runs on one vCPU, where 127 needed two. A second push of
+  python:3.12-slim takes 0.10 s rather than 3.9, and a pulled image
+  pushed to another repository of the same registry is mounted there,
+  keeping its digests, rather than recompressed. `cp` of 10,000 small
+  files out to Windows takes 9.1 s rather than 12.3 on E: and 11.1 rather
+  than 17.0 on C:. Its target, 4 s, was missed: what is left is Defender
+  scanning each new file, one at a time; where Defender does not scan
+  runwhp, its extraction takes 1.9 s rather than go-archive's 5.1. `save`
+  is faster too. See [Iteration 41 results](#iteration-41-results).
 - **Iteration 40** (2026-12-09): density. At the default memory, an idle
   `alpine` container holds 88 MiB of this machine's memory rather than
   284, an idle `postgres` 160 rather than 437, a container 180 s after a
@@ -3971,3 +3982,149 @@ one round's. A guest given 2.5 GB and then freeing it is back on its base 37 s l
 Idle CPU varies three- to fivefold with the order containers of two
 builds were started in, whichever started second using more, so each
 build was measured alone, twice.
+
+## Iteration 41 results
+
+Iteration 41 took on three gaps in how images and layers are handled, the
+three the user chose: layers that cost a device each, a push that
+remembered nothing, and `cp` out to Windows. `save`'s throughput was left
+out, on condition that it got no slower; it got faster.
+
+- **Layers on one disk.** runwhp makes up a GPT disk from an image's layer
+  files as the guest reads it: a protective MBR, the table, each layer a
+  partition starting on a 1 MiB boundary, zeros between, the backup table
+  at the end, the same bytes each time. It is one read-only virtio-blk
+  device, serial `layers`, with a queue for each vCPU, up to 16. init
+  waits for its partitions, mounts them 16 at a time, and has RCU expedite
+  grace periods from the layers' mounts until the container's cgroup is
+  made. Linux reads at most 255 partitions on a disk, so an image has at
+  most 255 non-empty layers, and `run` says so of one with more.
+  `RUNWHP_LAYER_DISK=0` gives each layer a disk of its own, as before. The
+  guest `save` and `push` boot to read layers takes them all on one disk
+  too, so one guest serves every layer of an image.
+- **Where a layer's boot cost went.** The spike, run before anything was
+  kept, found 50 layers' cost in three places: the devices' probe, gone
+  with one disk; the ext4 mounts, one after another; and an RCU grace
+  period the mounts left pending, which the first `synchronize_rcu` after
+  them, the first open of `/proc/<pid>` or the network's configuration,
+  waited 8-16 ms on. Every gate passed: 50 layers' cost fell from 100.9 ms
+  to 19.5, alpine's run was unchanged, 127, 195 and 255 layers ran with
+  `--cpus 1`, WSL's 6.6 kernel read the disk, and dmesg was clean.
+- **Push remembers.** Beside each layer, `<hex>.sources.json` lists the
+  compressed blobs it is known by, up to 32, each with its registry and
+  repository: those a pull downloaded and verified against the digest, and
+  those runwhp uploaded. A layer the store had already when an image is
+  pulled is remembered for the new repository only if its blob's digest
+  was remembered already. For each layer, push asks the target repository
+  for a remembered blob, then mounts one from another repository of the
+  same registry, as Docker does, and only then rebuilds, gzips and uploads
+  it, and remembers what it uploaded. Looking up the tag to push among the
+  store's 499 records had cost every push 0.75 s; push now reads that
+  tag's record alone.
+- **`cp` out.** `internal/untar` extracts a tar as go-archive's `Unpack`
+  does, but keeps a handle on each directory, opened relative to its
+  parent and never through a link, creates each file relative to its
+  directory's handle, and has eight workers write, time and close the
+  files. Only directories and regular files with plain names, with nothing
+  in their way, take that path: links, devices, extended attributes, names
+  Windows would rewrite and names already taken go to go-archive itself,
+  as a tar of that entry alone, once the workers are done. `cp` out and
+  the Docker API's build contexts extract with it.
+- **The `cp` target.** 10,000 small files in 4 s could not be met. Defender
+  scans each new file as runwhp closes it, about 0.8 ms for a small one,
+  one at a time however many threads close files, and that is most of
+  what is left: runwhp's extraction of the tree takes 8.1 s to
+  go-archive's 11.1 when Defender scans the process, and 1.9 s to 5.1
+  when it does not. The comparison the target was set against, GNU tar's
+  2.7 s, was that of a process Defender excludes by name on this machine,
+  as it excludes `python.exe`.
+
+Commits on `dev`: the GPT disk; layers on one disk; the layers' disk's
+queues; one layer server; what registries know a layer as; pulls
+recording it; push asking before it rebuilds; push reading one record;
+untar; `cp`; build contexts; a `cp`'s hold on a container told from
+another start's; and seven to tests the matrix failed, below.
+
+**Checks.** Unit tests parse the GPT disk with a reader of their own, CRCs,
+backup copies and reads across every boundary included, with 1, 127 and
+200 partitions; count the devices with 1, 127 and 255 layers and refuse
+256; record a pull's blobs, and not a skipped layer's unknown one; and
+push to a registry that keeps each repository's blobs: a second push opens
+no layer, a push to another repository mounts, and one the registry
+declines rebuilds. untar's tests extract 32 tars with untar and with
+go-archive and compare errors, trees, contents, links and times: escapes,
+symlinks, junctions, hard links, replacements both ways with and without
+`NoOverwriteDirNonDir`, device names, odd names, devices, extended
+attributes and truncated tars among them. The e2e suite runs 127 layers
+with `--cpus 1`, and checks the old refusal with `RUNWHP_LAYER_DISK=0`.
+
+The matrix ran twenty times, and the last three passed whole: 291 tests in
+each configuration besides nerdctl's six, of which one is skipped, and
+seven on WSL's kernel. Of the seventeen before, nine failed, none on a
+layer, a push or a
+`cp`, and each failure was looked into before the count started again:
+
+- `TestConcurrentStart`: a start that found a container's lock held gave
+  another start 2 s to show it was running, and under load said the
+  container was busy, as when a `cp` holds it. A `cp`, `export`, `diff` or
+  `commit` now says so beside the lock, and a start looks for 10 s.
+- `TestDockerPy`: one request read nothing for 60 s, and not in 12 runs
+  alone; docker-py now logs each request, so another shows which.
+- `TestRestarting`, in three configurations: it took `wait` to last a
+  second of a 2 s restart delay, which a prune reading the 515 records of
+  the store it ran in outlasted; iteration 40's build fails it too. It
+  now checks that the wait saw the next run.
+- `TestRestartLeak` at 16 vCPUs: one count of handles, at any moment of a
+  boot; it now takes the fewest over 1.5 s, as it does of memory.
+- `TestDevcontainerBuildx` at one vCPU: BuildKit waited 60 s for Docker
+  Hub's token for `docker/dockerfile:1.4`, the frontend the Dev Containers
+  CLI heads its Dockerfile with. The test now has the CLI leave it out,
+  and BuildKit's own frontend builds it.
+- `TestNetworkPortReuse` at 16 vCPUs, as in iteration 36: a connection
+  from the port of the one before failed with "Address not available",
+  that one's socket still waiting for its last ACK. The test raced
+  itself; it now waits for the guest to let the port go.
+- `TestDevcontainerCLI` at one vCPU: apk, installing the Common Utilities
+  feature's packages from Alpine's CDN, said `vim-common: IO ERROR`, as
+  it says of any read that fails as it downloads. 24 such installs at
+  once, the test three times and 240 downloads of the package from guests
+  of one vCPU found no error of a guest's disk and no failed dial of
+  runwhp's; one download was refused by the CDN. Nothing was changed for
+  it.
+- `TestUserNetworkCommands` at one vCPU, the next run: its store of its
+  own pulled alpine from Docker Hub, whose token request the remote end
+  reset. It and `TestUserNetworkSystemPrune` run the e2e mirror's copy
+  now.
+- `TestUserNetworkConnect` at 16 vCPUs, after one clean run: `network
+  connect` on a created container got no answer from its runwhp, which
+  closed the pipe, though every request it takes is answered. About 150
+  runs under load did not do it again, and the container's log went with
+  it; the test now prints the container's state and log when it fails.
+- On WSL's kernel, the next run, `TestWritableLayerBeyondMemory` and
+  `TestMemoryReclaimedWhenIdle` got I/O errors writing a GiB each: the
+  test machine's C:, where the shared store was, had under 3 GB free,
+  and a clean run took it down to 0.76 GB. The matrix's shared store is
+  on E: since. `TestLabels` there was Docker Hub again.
+
+**Benchmarks**, against iteration 40's build, the two run in turn; each
+`run` is the median of 25:
+
+| | Iteration 40 | Iteration 41 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 160.2 ms | 159.9 ms |
+| the same with `l5`, 5 layers | 167.2 ms | 162.6 ms |
+| the same with `l50`, 50 layers | 265.1 ms | 183.0 ms |
+| what 50 layers add | 104.9 ms | 23.1 ms |
+| 127 and 255 layers with `--cpus 1` | refused | run |
+| uncached tar of golang:1.26's `/usr/local/go`, one at a time | 1.2-2.5 s | 1.1-1.2 s |
+| the same, four at once | 0.8-1.8 s | 0.73-0.89 s |
+| push python:3.12-slim to a new repository of the same registry | 3.9 s | 0.11 s |
+| push it again | 3.9 s | 0.10 s |
+| `save golang:1.26` | 6.4-6.5 s | 4.9-5.0 s |
+| `save python:3.12-slim` | 1.65-1.72 s | 1.27-1.28 s |
+| `cp` out of 10,000 small files to E: (ReFS) | 12.2-12.6 s | 9.1 s |
+| the same to C: (NTFS) | 16.9-17.0 s | 11.1 s |
+| extracting those files where Defender does not scan, go-archive against untar | 5.1 s | 1.9 s |
+
+Pulls take as long as before, 3.0-3.4 s for python:3.12-slim from the
+local mirror.

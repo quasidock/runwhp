@@ -187,16 +187,20 @@
 - A guest has room for 100 devices with one vCPU, 133 with two, 160 with
   four and 188 with sixteen, as Linux runs out of interrupt vectors. The
   console, the vsock device, the balloon, the writable layer, each network,
-  bind mounts, delegated ones, each volume and each non-empty layer are one
-  each, so an image of 127 layers, Docker's most, needs at least two vCPUs.
+  bind mounts, delegated ones and each volume are one each, and an image's
+  layers one in all, as partitions of one disk. An image has at most 255
+  non-empty layers, the most partitions Linux reads on a disk, where
+  Docker's most is 127. With `RUNWHP_LAYER_DISK=0`, each layer is a device
+  of its own, as before iteration 41, and an image of 127 layers needs two
+  vCPUs.
 - A kernel given with `--kernel` needs virtio over PCI, MSI and PCI's
   memory-mapped configuration built in (`CONFIG_VIRTIO_PCI`,
   `CONFIG_PCI_MSI`, `CONFIG_PCI_MMCONFIG`), as runwhp's has from 6.18.64-2
   on and WSL's does. There is no virtio-mmio any more.
 - Booting takes longer with each device, as Linux scans the bus and sizes
   each one's registers: some 6 ms more than over virtio-mmio with the usual
-  six devices, and 36 ms more with 50 layers. Layers could share a disk to save
-  that.
+  six devices. Each layer is an ext4 mount besides: 50 layers add 23 ms to
+  a boot, mounted 16 at a time.
 - The network is IPv4 only: there are no IPv6 addresses, AAAA answers
   or IPv6 `--dns` servers.
 - Of ICMP, only echo requests go beyond the gateway, sent again from the
@@ -498,11 +502,17 @@
   runwhp's kernel, or `RUNWHP_KERNEL`'s, never with `--module`.
 - A RUN step's environment has `HOSTNAME`, which init sets and BuildKit
   does not.
-- `push` rebuilds and gzips every layer of the image, though the
-  registry has it, and recompresses a pulled image's layers, which then
-  get digests of their own: runwhp keeps no compressed layers, and
-  remembers no digests a layer was pulled or pushed with. A second push
-  of the same image uploads nothing.
+- `push` rebuilds and gzips a layer when no compressed blob runwhp
+  remembers for it is in the registry: a layer is remembered by the blobs
+  a pull downloaded or a push uploaded, with their registry and
+  repository, and push asks the target repository for one, then mounts
+  one from another repository of the same registry. So a layer pushed to
+  a registry it was not pulled from or pushed to is recompressed, and
+  gets a digest of its own, as do the layers of an image built,
+  committed, loaded or imported, on their first push. A layer pulled
+  before iteration 41 is remembered from its next pull or push; one the
+  store had already when an image was pulled, only if its blob's digest
+  was remembered already.
 - A prune waits for a build or a push to finish.
 - `cp`, `export`, `diff` and `commit` on a stopped container boot a guest
   with its storage, about 0.1 s, and hold its lock meanwhile: a `start`
@@ -540,7 +550,8 @@
   times as large does no better.
 - A layer whose tar names a file twice, or holds a GNU sparse file,
   cannot be rebuilt byte for byte, and `save` fails on it; none of the
-  images checked has either.
+  images checked has either. One whose tar replaces a directory with a
+  file, or a file with a directory, fails the pull: tar2ext4 refuses it.
 - `load` refuses images other than linux/amd64, where Docker loads them;
   from a multi-platform index, it takes the linux/amd64 image alone. `import`
   takes no xz and no URL.
@@ -567,10 +578,11 @@
   `--cap-add SYS_BOOT` is refused. It shares init's PID namespace,
   so it can see init and signal it, though init ignores the signals.
 - There is no `--cpuset-cpus`.
-- Image layers, the network, the console and the vsock device have one
-  virtqueue, or one each way, which every vCPU shares, and whose interrupt
-  comes to one vCPU. Reads of a layer that the guest has not cached, and the
-  network, gain nothing from more vCPUs.
+- The network, the console and the vsock device have one virtqueue, or
+  one each way, which every vCPU shares, and whose interrupt comes to one
+  vCPU, so the network gains nothing from more vCPUs. The disk of an
+  image's layers has a queue for each vCPU, up to 16, as the writable
+  layer does.
 - Device register accesses other than plain movs, which Linux does not
   make, still go through `WinHvEmulation.dll`, several times slower.
 - 200 MB of console output takes either about 1.0 s or about 1.75 s, run to
@@ -616,9 +628,13 @@
 - String port I/O is not handled and stops the VMM with an error.
 - It is unknown whether hosted Windows CI runners expose WHP, so the
   end-to-end tests run only by hand.
-- `cp` of many small files out to Windows takes about 1 ms a file,
-  extracting them through go-archive, as Docker's CLI does: 11.7 s for
-  10,000, where GNU tar takes 2.7 s for the same tar.
+- `cp` of many small files out to Windows takes about 0.9 ms a file, 9.1 s
+  for 10,000 on E: (ReFS) and 11.1 s on C:, nearly all of it Defender
+  scanning each new file as runwhp closes it, one at a time, however many
+  threads close them. Where Defender does not scan runwhp, it extracts the
+  same tar in 1.9 s. GNU tar's 2.7 s, given here before, was that of a
+  process Defender excluded by name on the machine measured. `docker cp`
+  extracts in docker.exe, through go-archive, and is unchanged.
 - nerdctl runs Linux containers on runwhp only when told to, every time:
   `--runtime io.containerd.runwhp.v1 --platform linux/amd64 --network
   none`, as nerdctl.toml has no setting for the runtime or the platform.

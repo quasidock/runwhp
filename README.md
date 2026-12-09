@@ -1177,7 +1177,11 @@ do, whether it is running, created, paused or stopped.
   user. A symlink copied out to Windows needs the right to make one,
   Developer Mode or an administrator, as with Docker's CLI. Without a
   console on stdout it prints nothing; with one, `Successfully copied`
-  and the size. Errors are Docker's words.
+  and the size. Errors are Docker's words. Copied out, directories and
+  plain files are made by runwhp's own extraction, which keeps a handle
+  on each directory and makes files relative to it, eight at a time;
+  anything else, and any name in the way of something, is left to
+  go-archive, so the result and the refusals are go-archive's.
 - **export** writes the overlay alone, without what is mounted in it, as
   `docker export` does: the image's files, the container's changes, the
   init layer's mount points, and the directories of volumes, but not their
@@ -1492,10 +1496,14 @@ and come into it from them, keeping their IDs, as well as by `pull`.
   the image keeps its ID and `docker pull` gives it back. The store keeps
   no compressed layers, so push rebuilds each from its metadata and files,
   as `save` does, in a guest booted for the purpose, gzips it and uploads
-  it, three at a time while the next is rebuilt; a layer the registry has
-  already is not uploaded, and as gzip gives the same bytes each time, a
-  second push of an image uploads nothing. A pulled image pushed to
-  another repository gets layer digests of its own. The pushed digest is
+  it, three at a time while the next is rebuilt. Before that, it asks the
+  registry for the blobs it remembers the layer by: those a pull
+  downloaded and a push uploaded, with their registry and repository,
+  kept beside the layer as `<hex>.sources.json`. A blob the repository has
+  is not uploaded, `Layer already exists`, and one in another repository
+  of the same registry is mounted from it, `Mounted from`, as Docker
+  does, so a pulled image pushed back keeps its digests, and a second
+  push of an image takes about 0.1 s. The pushed digest is
   kept, and `image inspect` lists it in `RepoDigests`. Credentials are
   those `docker login` stored; a registry on localhost, a loopback or a
   private address, or a `.local` name is spoken to over plain HTTP, as
@@ -2104,15 +2112,19 @@ bzImage.
    `stderr`, `stdin` and `control`; a virtio socket device; a virtio
    memory balloon; a virtio network device, unless `--network none`; a
    virtio-fs device, with bind mounts, and a second for delegated ones; one
-   read-only virtio-blk disk per layer; the writable layer; and one disk
-   per named volume. Every device offers notification suppression
+   read-only virtio-blk disk for the image's layers, serial `layers`, whose
+   bytes runwhp makes up as they are read: a GPT disk whose partition i+1
+   is layer i's ext4 file, on a 1 MiB boundary, with zeros between, or with
+   `RUNWHP_LAYER_DISK=0` one disk per layer; the writable layer; and one
+   disk per named volume. Every device offers
+   notification suppression
    (`VIRTIO_RING_F_EVENT_IDX`): the guest asks for interrupts only once it
    has taken what it had, and runwhp for notifications only once it has run
    out of buffers, so a guest refills its receive queues without an exit.
-   The writable layer, volumes and bind mounts have a queue for each vCPU,
-   up to 16, each with a vector that interrupts that vCPU: the answer comes
-   to the vCPU that asked, which needs no waking. The other devices, the
-   layers among them, have one.
+   The layers, the writable layer, volumes and bind mounts have a queue for
+   each vCPU, up to 16, each with a vector that interrupts that vCPU: the
+   answer comes to the vCPU that asked, which needs no waking. The other
+   devices have one.
    Each disk's
    serial number names it, so init does not depend on probe order. The vCPU
    that submits disk requests serves the first itself, without holding the
@@ -2145,7 +2157,9 @@ bzImage.
    as a OneDrive placeholder, always goes to a goroutine. A read or write
    carries up to 512 KiB. Delegated mounts have a FUSE server of their own,
    whose connection takes the kernel's writeback cache.
-7. `runwhp-init` mounts the layers under an overlay whose upper layer is on
+7. `runwhp-init` mounts the layers' partitions, 16 at a time, with RCU's
+   grace periods expedited until the container's cgroup is made, under an
+   overlay whose upper layer is on
    the writable layer, adds `/proc`, `/sys`, a minimal `/dev` and a
    hostname, configures `eth0` when there is a network, resolves the
    container's user, mounts the virtio-fs device, tells it who owns host

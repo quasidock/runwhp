@@ -1451,3 +1451,42 @@
   profiling's tables more than a MiB once anything is allocated, though no
   profile is taken; `MemProfileRate = 0` as main starts
   avoids the second.
+- **Linux reads a GPT disk the host makes up as it is read,** runwhp's
+  kernel and WSL's 6.6 alike, without a warning, given a protective MBR,
+  the backup entries and header ending on the last LBA, and both copies'
+  CRCs right. It reads at most 255 partitions on a disk: an image of 256
+  layers gave "has 255 partitions, not 256". The partitions past the 15th
+  get numbers of the extended range, which needs nothing more of the
+  kernel or of init than polling `/sys/block` for them.
+- **Fifty ext4 mounts in a row left an RCU grace period pending,** and the
+  first `synchronize_rcu` after them, the first open of `/proc/<pid>` or
+  the network's configuration, waited 8-16 ms on it. Writing 1 to
+  `/sys/kernel/rcu_expedited` from the layers' mounts until the cgroup's
+  took that away; with the mounts made 16 at a time, 50 layers cost a boot
+  23 ms rather than 105.
+- **One queue for all the layers had uncached reads at half the speed of
+  a queue for each vCPU:** a tar of golang:1.26's `/usr/local/go` took
+  2.3 s rather than 1.1, and four at once 1.6 s rather than 0.85; the
+  queues cost a boot nothing.
+- **Listing the store's records cost every push 0.75 s,** with 499 of them;
+  a push of one tag now reads its record alone. `images` still lists them
+  all, in about a second.
+- **go-containerregistry's in-memory registry shares blobs between
+  repositories and has no cross-repository mounts,** so a test of a push
+  that mounts has to keep each repository's blobs, and answer mounts,
+  itself.
+- **Defender scans each new file a process it does not exclude closes,
+  about 0.8 ms for a small one, one at a time, however many threads close
+  them;** 4 to 64 threads made it slower, not faster. It remembers its
+  verdicts, so files of the same contents are cheap, and a benchmark needs
+  distinct ones. On the machine measured, it excludes processes named
+  `python.exe` and `tar.exe`: a Go program writing 10,000 small files
+  took 9.8 s under its own name, 2.0 s named `python.exe` and 1.6 s
+  named `tar.exe`.
+- **go-archive's Unpack on Windows costs about eight opens and closes a
+  file,** as `os.Root` walks each name from the root: 5.1 s for 10,000
+  small files where Defender does not scan, against 1.9 s with a handle
+  kept on each directory and files made relative to it. Go's `os.Root`
+  cleans names as Win32 does, trailing dots and spaces and device names,
+  and NtCreateFile relative to a handle does not, so only plain names can
+  take the shorter way and stay go-archive's.
