@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -27,8 +28,9 @@ import (
 // mapSource serves layers' files from their tars, as the guest serves
 // them from their ext4 images: by cleaned name, the last entry winning.
 type mapSource struct {
-	files map[string]map[string][]byte // diffID -> name -> contents
-	lie   string                       // a name to serve wrong contents for
+	files  map[string]map[string][]byte // diffID -> name -> contents
+	lie    string                       // a name to serve wrong contents for
+	opened atomic.Int32                 // layers opened
 }
 
 func newMapSource(t *testing.T, imgs ...v1.Image) *mapSource {
@@ -64,6 +66,7 @@ type mapFiles struct {
 }
 
 func (m *mapSource) Open(diffID string, names []string, sizes []int64) (LayerFiles, error) {
+	m.opened.Add(1)
 	files, ok := m.files[diffID]
 	if !ok {
 		return nil, fmt.Errorf("no layer %s", diffID)
