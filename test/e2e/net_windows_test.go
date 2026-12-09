@@ -113,7 +113,8 @@ cat /tmp/down1 /tmp/down2 /tmp/down3 /tmp/down4 /tmp/upsum1 /tmp/upsum2 /tmp/ups
 // server that closes first: the stack, which then holds the addresses in
 // TIME-WAIT for 200 ms, must take each connection at once, whenever its
 // SYN comes. The connections' input is held open for 0.1 to 0.3 s, so
-// that they start again before, as and after the TIME-WAIT ends.
+// that they start again before, as and after the TIME-WAIT ends. Each
+// waits for the guest's last socket on the port to be gone.
 func TestNetworkPortReuse(t *testing.T) {
 	parallel(t)
 	runwhp(t)
@@ -142,11 +143,16 @@ s=$(cut -d" " -f1 /proc/uptime)
 i=0
 for hold in 0.1 0.15 0.2 0.25 0.3 0.2; do
 	i=$((i + 1))
+	# The last connection's socket stays in LAST_ACK until the stack's ACK
+	# of its FIN comes, which under load may be after nc is gone, and a
+	# connect from its port then fails with "Address not available".
+	w=0
+	while grep -q ':9C40 ' /proc/net/tcp && [ $w -lt 100 ]; do sleep 0.05; w=$((w + 1)); done
 	tcp > /tmp/a
 	o=$(sleep $hold | nc -v -p 40000 -w 20 host.docker.internal `+port+` 2>&1)
 	rc=$?
 	tcp > /tmp/b
-	echo "$i rc=$rc [$o] at $(cut -d" " -f1 /proc/uptime) {$(awk 'NR == FNR { a[$1] = $2; next } $2 != a[$1] && $1 !~ /Segs$|CurrEstab/ { printf "%s+%d ", $1, $2 - a[$1] }' /tmp/a /tmp/b)}" | tr "\n" " "
+	echo "$i rc=$rc [$o] waited $w at $(cut -d" " -f1 /proc/uptime) {$(awk 'NR == FNR { a[$1] = $2; next } $2 != a[$1] && $1 !~ /Segs$|CurrEstab/ { printf "%s+%d ", $1, $2 - a[$1] }' /tmp/a /tmp/b)}" | tr "\n" " "
 	echo
 done
 e=$(cut -d" " -f1 /proc/uptime)
