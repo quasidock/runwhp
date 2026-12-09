@@ -234,7 +234,12 @@ func TestParseNetworkFlags(t *testing.T) {
 	}
 
 	n, err := parseNetworkFlags(root, networkFlags{publish: []string{"8080:80"}, addHosts: []string{"h:host-gateway", "x:1.2.3.4"}})
-	if err != nil || !n.enabled || n.mode != "user" || n.networks != nil || !n.hostGateway || len(n.publish) != 1 || len(n.hosts) != 2 {
+	// -p 8080:80 listens on 127.0.0.1 and ::1, where the host has IPv6.
+	ports := "[127.0.0.1:8080->80/tcp [::1]:8080->80/tcp]"
+	if !netstack.HasIPv6Loopback() {
+		ports = "[127.0.0.1:8080->80/tcp]"
+	}
+	if err != nil || !n.enabled || n.mode != "user" || n.networks != nil || !n.hostGateway || fmt.Sprint(n.publish) != ports || len(n.hosts) != 2 {
 		t.Fatalf("default: %+v, %v", n, err)
 	}
 	for _, m := range []string{"bridge", "default", "user"} {

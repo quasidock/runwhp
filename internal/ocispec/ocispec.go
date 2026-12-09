@@ -358,13 +358,25 @@ func network(cfg *container.Config, ann map[string]string) error {
 				return fmt.Errorf("-p %s:%d:%d: %w", pm.HostIP, pm.HostPort, pm.ContainerPort, err)
 			}
 		}
-		cfg.Publish = append(cfg.Publish, netstack.Port{Host: netip.AddrPortFrom(ip, uint16(pm.HostPort)), Guest: uint16(pm.ContainerPort), Proto: proto})
+		p := netstack.Port{Host: netip.AddrPortFrom(ip, uint16(pm.HostPort)), Guest: uint16(pm.ContainerPort), Proto: proto}
+		cfg.Publish = append(cfg.Publish, p)
+		// nerdctl says 0.0.0.0 whether or not an address was given, and
+		// Docker's daemon publishes a port given none on :: too: so does
+		// the shim, where the host has IPv6, the two sharing a random port.
+		if ip == netip.IPv4Unspecified() && hasIPv6() {
+			p.Host = netip.AddrPortFrom(netip.IPv6Unspecified(), p.Host.Port())
+			cfg.Publish = append(cfg.Publish, p)
+		}
 	}
 	if !cfg.Network && (len(cfg.Publish) > 0 || cfg.HostGateway) {
 		return fmt.Errorf("%s=none cannot be combined with -p or --add-host NAME:host-gateway", NetworkAnnotation)
 	}
 	return nil
 }
+
+// hasIPv6 reports whether the host has IPv6, for ports on ::; tests
+// replace it.
+var hasIPv6 = netstack.HasIPv6Loopback
 
 // initMounts are the mounts init makes itself, which the spec may list.
 var initMounts = map[string]bool{

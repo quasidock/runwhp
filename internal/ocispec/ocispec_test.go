@@ -90,6 +90,9 @@ func TestPlain(t *testing.T) {
 }
 
 func TestDetached(t *testing.T) {
+	real := hasIPv6
+	defer func() { hasIPv6 = real }()
+	hasIPv6 = func() bool { return true }
 	ports := `{"portMappings":[{"HostPort":8080,"ContainerPort":80,"Protocol":"tcp","HostIP":"0.0.0.0"},` +
 		`{"HostPort":8081,"ContainerPort":81,"Protocol":"tcp","HostIP":"127.0.0.1"},` +
 		`{"HostPort":5353,"ContainerPort":53,"Protocol":"udp","HostIP":"0.0.0.0"}]}`
@@ -111,11 +114,23 @@ func TestDetached(t *testing.T) {
 	}
 	want := []netstack.Port{
 		{Host: netip.MustParseAddrPort("0.0.0.0:8080"), Guest: 80},
+		{Host: netip.MustParseAddrPort("[::]:8080"), Guest: 80},
 		{Host: netip.MustParseAddrPort("127.0.0.1:8081"), Guest: 81},
 		{Host: netip.MustParseAddrPort("0.0.0.0:5353"), Guest: 53, Proto: "udp"},
+		{Host: netip.MustParseAddrPort("[::]:5353"), Guest: 53, Proto: "udp"},
 	}
 	if !reflect.DeepEqual(cfg.Publish, want) {
 		t.Errorf("publish %v", cfg.Publish)
+	}
+
+	// Without IPv6 on the host, 0.0.0.0 alone.
+	hasIPv6 = func() bool { return false }
+	cfg, err = Config(Task{Spec: loadSpec(t, "detached.json", ports), Rootfs: testRootfs, Stdin: true, Terminal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Publish) != 3 || cfg.Publish[1].Host.Addr() != netip.MustParseAddr("127.0.0.1") {
+		t.Errorf("publish without IPv6 %v", cfg.Publish)
 	}
 }
 

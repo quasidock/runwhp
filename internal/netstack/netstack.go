@@ -252,19 +252,9 @@ func New(cfg Config) (*Stack, error) {
 		pings: make(chan struct{}, pingsInFlight)}
 
 	// Listeners first, so a busy port fails before anything else starts.
-	for _, p := range cfg.Publish {
-		var ps publishedSocket
-		var err error
-		if p.Protocol() == "udp" {
-			ps.pc, err = net.ListenUDP("udp", net.UDPAddrFromAddrPort(p.Host))
-		} else {
-			ps.ln, err = net.Listen("tcp", p.Host.String())
-		}
-		if err != nil {
-			s.closeListeners()
-			return nil, fmt.Errorf("publishing port %s: %w", p, err)
-		}
-		s.published = append(s.published, ps)
+	var err error
+	if s.published, err = listenPublished(cfg.Publish); err != nil {
+		return nil, err
 	}
 
 	s.stack = stack.New(stack.Options{
@@ -550,10 +540,8 @@ func (s *Stack) Published() []Port {
 	ps := make([]Port, 0, len(s.published))
 	for i, sock := range s.published {
 		p := s.cfg.Publish[i]
-		if sock.pc != nil {
-			p.Host = netip.AddrPortFrom(p.Host.Addr(), uint16(sock.pc.LocalAddr().(*net.UDPAddr).Port))
-		} else if a, ok := sock.ln.Addr().(*net.TCPAddr); ok {
-			p.Host = netip.AddrPortFrom(p.Host.Addr(), uint16(a.Port))
+		if port := sock.port(); port != 0 {
+			p.Host = netip.AddrPortFrom(p.Host.Addr(), port)
 		}
 		ps = append(ps, p)
 	}

@@ -176,8 +176,12 @@ func TestPublishUDP(t *testing.T) {
 
 // RUNWHP_PUBLISH_ADDRESS sets the addresses of ports published without one.
 func TestDefaultPublishAddresses(t *testing.T) {
+	loopback := "[127.0.0.1 ::1]"
+	if !HasIPv6Loopback() {
+		loopback = "[127.0.0.1]"
+	}
 	for v, want := range map[string]string{
-		"": "[127.0.0.1]", "0.0.0.0": "[0.0.0.0]", "::": "[::]", "[::]": "[::]", " 192.168.2.10 ": "[192.168.2.10]",
+		"": loopback, "0.0.0.0": "[0.0.0.0]", "::": "[::]", "[::]": "[::]", " 192.168.2.10 ": "[192.168.2.10]",
 		"::ffff:127.0.0.2": "[127.0.0.2]", "127.0.0.1,::1": "[127.0.0.1 ::1]", "0.0.0.0, [::] ,0.0.0.0": "[0.0.0.0 ::]",
 	} {
 		t.Setenv(PublishAddressEnv, v)
