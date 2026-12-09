@@ -298,7 +298,7 @@ func TestUserNetworkConnect(t *testing.T) {
 	c := newName(t)
 	created(t, "--name", c, "--network", a, alpine, "sh", "-c", "ls /sys/class/net; nc -lk -p 5000 -e echo "+c)
 	if r := cli(t, "network", "connect", "--alias", "cc", b, c); r.code != 0 {
-		t.Fatalf("connect a created container: %+v", r)
+		t.Fatalf("connect a created container: %+v\nstate: %s%s", r, cli(t, "state", c).stdout, diagLog(t, c))
 	}
 	if r := cli(t, "network", "connect", b, c); r.code != 1 || !strings.Contains(r.stderr, "already exists in network "+b) {
 		t.Errorf("connect twice: %+v", r)

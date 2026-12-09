@@ -163,7 +163,7 @@ awk -v s=$s -v e=$e "BEGIN { printf \"took %.1f\n\", e - s }"`)
 	}
 	var took float64
 	fmt.Sscanf(lines[6], "took %f", &took)
-	t.Logf("6 connections from one port in %.1f s", took)
+	t.Logf("6 connections from one port in %.1f s:\n%s", took, r.stdout)
 	if took > 10 {
 		t.Errorf("6 connections from one port took %.1f s", took)
 	}
