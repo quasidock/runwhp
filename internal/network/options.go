@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/quasidock/runwhp/internal/netstack"
 )
 
 // CreateOptions are what network create may be given beyond a name, as
@@ -30,6 +34,9 @@ type CreateOptions struct {
 // check checks the options on their own, in Docker's words: those its CLI
 // says first, then its daemon's.
 func (o *CreateOptions) check() error {
+	if err := checkOptions(o.Options); err != nil {
+		return err
+	}
 	sub := o.Subnet
 	if !sub.IsValid() {
 		switch {
@@ -174,4 +181,120 @@ func (n *Network) reservedSet() map[netip.Addr]bool {
 		s[n.Subnet.Masked().Addr()], s[lastAddr(n.Subnet)] = true, true
 	}
 	return s
+}
+
+// The bridge driver's options runwhp honours, as Docker names them.
+const (
+	OptMTU         = "com.docker.network.driver.mtu"
+	OptHostBinding = "com.docker.network.bridge.host_binding_ipv4"
+	OptICC         = "com.docker.network.bridge.enable_icc"
+	OptIfacePrefix = "com.docker.network.container_iface_prefix"
+	optMasquerade  = "com.docker.network.bridge.enable_ip_masquerade"
+	optGatewayMode = "com.docker.network.bridge.gateway_mode_ipv4"
+	optInhibitIPv4 = "com.docker.network.bridge.inhibit_ipv4"
+)
+
+// checkOptions checks the driver's options as Docker's bridge driver does,
+// in its words, and refuses those that would have runwhp route containers'
+// addresses beyond their networks, which it cannot: they reach beyond only
+// through the host's sockets. Others, the bridge's name and keys Docker
+// does not know among them, are kept, and change nothing, as with Docker.
+func checkOptions(opts map[string]string) error {
+	parseBool := func(k string) (bool, error) {
+		b, err := strconv.ParseBool(opts[k])
+		if err != nil {
+			return false, fmt.Errorf("failed to parse %s value: %s (%v)", k, opts[k], err)
+		}
+		return b, nil
+	}
+	for _, k := range sortedKeys(opts) {
+		v := opts[k]
+		switch k {
+		case OptMTU:
+			mtu, err := strconv.Atoi(v)
+			switch {
+			case err != nil:
+				return fmt.Errorf("failed to parse %s value: %s (%v)", k, v, err)
+			case mtu < 68 || mtu > 65535:
+				return fmt.Errorf("invalid argument")
+			case mtu > netstack.MTU:
+				return fmt.Errorf("%s=%d: runwhp's links carry at most %d bytes", k, mtu, netstack.MTU)
+			}
+		case OptHostBinding:
+			if _, err := netip.ParseAddr(v); err != nil {
+				return fmt.Errorf("failed to parse %s value: %s (nil ip)", k, v)
+			}
+		case OptICC:
+			if _, err := parseBool(k); err != nil {
+				return err
+			}
+		case OptIfacePrefix:
+			if v == "" || len(v) > 12 || strings.Trim(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" {
+				return fmt.Errorf("%s=%q: give up to 12 letters, digits, - or _, for interface names", k, v)
+			}
+		case optMasquerade:
+			b, err := parseBool(k)
+			if err != nil {
+				return err
+			}
+			if !b {
+				return fmt.Errorf("%s=false is not supported: runwhp's containers reach beyond their networks only through the host's sockets", k)
+			}
+		case optInhibitIPv4:
+			b, err := parseBool(k)
+			if err != nil {
+				return err
+			}
+			if b {
+				return fmt.Errorf("%s=true is not supported: runwhp's networks are IPv4 only", k)
+			}
+		case optGatewayMode:
+			if v != "nat" && v != "nat-unprotected" {
+				return fmt.Errorf("%s=%s is not supported: runwhp's containers reach beyond their networks only through the host's sockets, as with nat", k, v)
+			}
+		}
+	}
+	return nil
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// MTU is the network's links' MTU: -o com.docker.network.driver.mtu's, or
+// runwhp's own.
+func (n *Network) MTU() int {
+	if mtu, err := strconv.Atoi(n.Options[OptMTU]); err == nil && mtu > 0 && mtu <= netstack.MTU {
+		return mtu
+	}
+	return netstack.MTU
+}
+
+// HostBinding is where the ports of a container this network publishes
+// for listen when published without an address, if the network says.
+func (n *Network) HostBinding() (netip.Addr, bool) {
+	a, err := netip.ParseAddr(n.Options[OptHostBinding])
+	return a.Unmap(), err == nil
+}
+
+// Isolated reports whether the network's containers may not reach each
+// other, as enable_icc=false has Docker drop their traffic; they still
+// find each other's names.
+func (n *Network) Isolated() bool {
+	b, err := strconv.ParseBool(n.Options[OptICC])
+	return err == nil && !b
+}
+
+// IfacePrefix is what a container's interface on the network is named
+// after: eth, or the network's container_iface_prefix.
+func (n *Network) IfacePrefix() string {
+	if p := n.Options[OptIfacePrefix]; p != "" {
+		return p
+	}
+	return "eth"
 }

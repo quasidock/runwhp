@@ -149,6 +149,45 @@ func TestOpenInternalNetworks(t *testing.T) {
 	}
 }
 
+// A network's options reach the guest's spec: its MTU, and its interface's
+// name, each prefix counted on its own.
+func TestOpenNetworkOptions(t *testing.T) {
+	root := t.TempDir()
+	st := network.Open(root)
+	st.HostPrefixes = func() []netip.Prefix { return nil }
+	var cfg = &container.Config{ID: container.NewID(), Hostname: "h", Network: true}
+	for _, c := range []struct {
+		name string
+		opts map[string]string
+	}{
+		{"na", map[string]string{network.OptMTU: "1500", network.OptIfacePrefix: "lan"}},
+		{"nb", nil},
+		{"nc", map[string]string{network.OptIfacePrefix: "lan", network.OptICC: "false"}},
+	} {
+		nw, err := st.CreateWith(c.name, network.CreateOptions{Options: c.opts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Networks = append(cfg.Networks, container.Attachment{Network: nw.ID, Name: c.name})
+	}
+	cfg.NetworkMode = "na"
+	n, err := openNetwork(root, cfg, true, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.close(t.Logf)
+	var got []string
+	for _, s := range n.specs {
+		got = append(got, fmt.Sprintf("%s/%d", s.Name, s.MTU))
+	}
+	if want := "[lan0/1500 eth0/65520 lan1/65520]"; fmt.Sprint(got) != want {
+		t.Errorf("specs %s, want %s", got, want)
+	}
+	if n.nics[0].router.Isolated || n.nics[1].router.Isolated || !n.nics[2].router.Isolated {
+		t.Errorf("isolated routers wrong")
+	}
+}
+
 // Each network takes a device; so does each layer, on a disk of its own.
 func TestCheckDevicesNetworks(t *testing.T) {
 	t.Setenv("RUNWHP_LAYER_DISK", "0")

@@ -154,6 +154,8 @@ type Config struct {
 	// Internal stacks carry nothing beyond their gateway: an internal
 	// network's, whose containers reach only each other, as Docker's do.
 	Internal bool
+	// MTU is the link's; 0 means MTU.
+	MTU int
 	// Publish lists guest ports to listen for on the host.
 	Publish []Port
 	// Dial opens host connections; nil means a net.Dialer. Tests replace it.
@@ -264,7 +266,11 @@ func New(cfg Config) (*Stack, error) {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4},
 	})
-	s.link = channel.New(inboundQueue, MTU+header.EthernetMinimumSize, tcpip.LinkAddress(cfg.Addresses.GatewayMAC[:]))
+	mtu := cfg.MTU
+	if mtu <= 0 || mtu > MTU {
+		mtu = MTU
+	}
+	s.link = channel.New(inboundQueue, uint32(mtu+header.EthernetMinimumSize), tcpip.LinkAddress(cfg.Addresses.GatewayMAC[:]))
 	if err := s.setup(); err != nil {
 		s.closeListeners()
 		s.stack.Destroy()

@@ -196,6 +196,7 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 	}
 	store := network.Open(root)
 	seen := map[string]bool{}
+	records := map[string]*network.Network{}
 	for _, w := range ws {
 		switch {
 		case w.name == "host":
@@ -223,6 +224,7 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 			return n, fmt.Errorf("network %s is given more than once", nw.Name)
 		}
 		seen[nw.ID] = true
+		records[nw.ID] = nw
 		a := container.Attachment{Network: nw.ID, Name: nw.Name, Aliases: w.aliases}
 		if w.ip != "" {
 			ip, err := netip.ParseAddr(w.ip)
@@ -255,14 +257,34 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 			need = need || !p.Host.Addr().IsValid()
 		}
 		if need {
-			var err error
-			if n.publishAddrs, err = netstack.DefaultPublishAddresses(); err != nil {
-				return n, err
+			n.publishAddrs = hostBinding(n.networks, records)
+			if n.publishAddrs == nil {
+				var err error
+				if n.publishAddrs, err = netstack.DefaultPublishAddresses(); err != nil {
+					return n, err
+				}
 			}
 		}
 		n.publish = publishOn(r.publish, n.publishAddrs)
 	}
 	return n, nil
+}
+
+// hostBinding is where the network that publishes a container's ports, the
+// first of its networks not internal, has ports published without an
+// address listen, as its host_binding_ipv4 option says, or nil.
+func hostBinding(as []container.Attachment, records map[string]*network.Network) []netip.Addr {
+	for _, a := range as {
+		nw := records[a.Network]
+		if nw == nil || nw.Internal {
+			continue
+		}
+		if b, ok := nw.HostBinding(); ok {
+			return []netip.Addr{b}
+		}
+		return nil
+	}
+	return nil
 }
 
 // publishOn gives each port published without an address one on each of

@@ -104,6 +104,9 @@ type Router struct {
 	Deliver func(frame []byte, off virtio.Offload)
 	Dir     Directory
 	Links   Links
+	// Isolated routers carry no IPv4 between the guest and its peers, as
+	// Docker's enable_icc=false drops it; ARP still passes.
+	Isolated bool
 
 	arp       chan arpRequest
 	done      chan struct{}
@@ -170,7 +173,7 @@ func (r *Router) FromGuest(frame []byte, off virtio.Offload) {
 	switch {
 	case dst == r.GatewayMAC:
 		r.local(frame)
-	case [6]byte(frame[6:12]) != r.Self.MAC:
+	case [6]byte(frame[6:12]) != r.Self.MAC, r.Isolated:
 		r.dropped.Add(1)
 	case dst == broadcast || dst[0] == 0x01 && dst[1] == 0x00 && dst[2] == 0x5e:
 		peers := r.Dir.Peers()
@@ -310,7 +313,8 @@ func (r *Router) FromPeer(from Peer, frame []byte, off virtio.Offload) {
 		return
 	}
 	dst := [6]byte(frame[0:6])
-	if dst != r.Self.MAC && dst != broadcast && !(dst[0] == 0x01 && dst[1] == 0x00 && dst[2] == 0x5e) {
+	if dst != r.Self.MAC && dst != broadcast && !(dst[0] == 0x01 && dst[1] == 0x00 && dst[2] == 0x5e) ||
+		r.Isolated && binary.BigEndian.Uint16(frame[12:14]) != etherARP {
 		r.refused.Add(1)
 		return
 	}

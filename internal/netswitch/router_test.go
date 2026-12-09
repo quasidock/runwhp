@@ -235,6 +235,38 @@ func TestRouterFromGuest(t *testing.T) {
 	}
 }
 
+// An isolated router, as enable_icc=false makes one, carries no IPv4
+// between the guest and its peers, but ARP still, and the gateway's
+// traffic.
+func TestRouterIsolated(t *testing.T) {
+	tr := newTestRouter(t, peerIP)
+	tr.Isolated = true
+	self := tr.Self.MAC
+	tr.fromGuest(ether(MAC(peerIP), self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	tr.fromGuest(ether(broadcast, self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	if s := tr.links.take(); len(s) != 0 || tr.dropped.Load() != 2 {
+		t.Errorf("to peers: sent %d, dropped %d", len(s), tr.dropped.Load())
+	}
+	tr.fromGuest(ether(MAC(gwIP), self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	if l := tr.takeLocal(); len(l) != 1 {
+		t.Errorf("%d frames to the gateway, want 1", len(l))
+	}
+
+	from := Peer{Container: "c", IP: peerIP, MAC: MAC(peerIP)}
+	tr.FromPeer(from, ether(self, from.MAC, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	tr.FromPeer(from, ether(broadcast, from.MAC, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	if len(tr.delivered) != 0 || tr.refused.Load() != 2 {
+		t.Errorf("from a peer: delivered %d, refused %d", len(tr.delivered), tr.refused.Load())
+	}
+	tr.FromPeer(from, ether(broadcast, from.MAC, etherARP, make([]byte, arpLen)), virtio.Offload{})
+	select {
+	case <-tr.delivered:
+		<-tr.offs
+	case <-time.After(time.Second):
+		t.Fatal("ARP from a peer not delivered")
+	}
+}
+
 func TestRouterFromPeer(t *testing.T) {
 	tr := newTestRouter(t, peerIP)
 	from := Peer{Container: "c", IP: peerIP, MAC: MAC(peerIP)}

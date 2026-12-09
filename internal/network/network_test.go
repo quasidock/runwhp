@@ -154,6 +154,46 @@ func TestCreateOptionsCheck(t *testing.T) {
 	}
 }
 
+// The driver's options, checked as Docker's bridge driver checks them, and
+// what runwhp makes of them.
+func TestDriverOptions(t *testing.T) {
+	for want, opts := range map[string]map[string]string{
+		`failed to parse com.docker.network.driver.mtu value: abc (strconv.Atoi: parsing "abc": invalid syntax)`: {OptMTU: "abc"},
+		"invalid argument":  {OptMTU: "60"},
+		"invalid argument ": {OptMTU: "70000"},
+		"com.docker.network.driver.mtu=65530: runwhp's links carry at most 65520 bytes":                                          {OptMTU: "65530"},
+		"failed to parse com.docker.network.bridge.host_binding_ipv4 value: nope (nil ip)":                                       {OptHostBinding: "nope"},
+		`failed to parse com.docker.network.bridge.enable_icc value: maybe (strconv.ParseBool: parsing "maybe": invalid syntax)`: {OptICC: "maybe"},
+		"com.docker.network.bridge.enable_ip_masquerade=false is not supported":                                                  {optMasquerade: "false"},
+		"com.docker.network.bridge.inhibit_ipv4=true is not supported":                                                           {optInhibitIPv4: "true"},
+		"com.docker.network.bridge.gateway_mode_ipv4=routed is not supported":                                                    {optGatewayMode: "routed"},
+		`com.docker.network.container_iface_prefix="a b": give up to 12 letters`:                                                 {OptIfacePrefix: "a b"},
+	} {
+		want = strings.TrimSpace(want)
+		o := CreateOptions{Options: opts}
+		if err := o.check(); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%v: %v, want %q", opts, err, want)
+		}
+	}
+	opts := map[string]string{
+		OptMTU: "1500", OptHostBinding: "127.0.0.2", OptICC: "false", OptIfacePrefix: "net",
+		optMasquerade: "true", optGatewayMode: "nat", optInhibitIPv4: "false",
+		"com.docker.network.bridge.name": "br-x", "made.up": "anything",
+	}
+	o := CreateOptions{Options: opts}
+	if err := o.check(); err != nil {
+		t.Fatalf("accepted options: %v", err)
+	}
+	n := &Network{Options: opts}
+	if b, ok := n.HostBinding(); n.MTU() != 1500 || !ok || b.String() != "127.0.0.2" || !n.Isolated() || n.IfacePrefix() != "net" {
+		t.Errorf("mtu %d, binding %v %v, isolated %v, prefix %q", n.MTU(), b, ok, n.Isolated(), n.IfacePrefix())
+	}
+	n = &Network{}
+	if _, ok := n.HostBinding(); n.MTU() != 65520 || ok || n.Isolated() || n.IfacePrefix() != "eth" {
+		t.Errorf("no options: mtu %d, binding %v, isolated %v, prefix %q", n.MTU(), ok, n.Isolated(), n.IfacePrefix())
+	}
+}
+
 func TestBuiltin(t *testing.T) {
 	for _, name := range []string{"user", "bridge", "default"} {
 		n := Builtin(name)

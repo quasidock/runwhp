@@ -56,7 +56,11 @@ func configureNetworks(ns []guestspec.Network) error {
 			}
 		}
 	}
-	if err := nameInterfaces(ifaces); err != nil {
+	names := make([]string, len(ns))
+	for i, n := range ns {
+		names[i] = n.Name
+	}
+	if err := nameInterfaces(ifaces, names); err != nil {
 		return err
 	}
 	for i, n := range ns {
@@ -67,12 +71,18 @@ func configureNetworks(ns []guestspec.Network) error {
 	return nil
 }
 
-// nameInterfaces names the interfaces eth0, eth1 and so on in the spec's
-// order, as Docker names a container's networks. The kernel numbers them as
-// their drivers probe them, which with driver_async_probe is in any order.
-// They are still down, as the kernel allows a rename only then.
-func nameInterfaces(ifaces []net.Interface) error {
-	want := func(i int) string { return fmt.Sprintf("eth%d", i) }
+// nameInterfaces names the interfaces as names says, or eth0, eth1 and so
+// on in the spec's order, as Docker names a container's networks. The
+// kernel numbers them as their drivers probe them, which with
+// driver_async_probe is in any order. They are still down, as the kernel
+// allows a rename only then.
+func nameInterfaces(ifaces []net.Interface, names []string) error {
+	want := func(i int) string {
+		if i < len(names) && names[i] != "" {
+			return names[i]
+		}
+		return fmt.Sprintf("eth%d", i)
+	}
 	fd := -1
 	rename := func(i int, name string) error {
 		var req struct {

@@ -266,6 +266,31 @@ func TestParseNetworkFlags(t *testing.T) {
 		t.Errorf("by ID prefix: %+v, %v", n, err)
 	}
 
+	// The publishing network's host_binding_ipv4 is where a port given no
+	// address listens; an internal network publishes nothing, so its own
+	// is not.
+	if _, err := st.CreateWith("bound", network.CreateOptions{Options: map[string]string{network.OptHostBinding: "127.0.0.2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateWith("aa-inside", network.CreateOptions{Internal: true, Options: map[string]string{network.OptHostBinding: "127.0.0.3"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		modes   []string
+		publish string
+		want    string
+	}{
+		{[]string{"bound"}, "8080:80", "[127.0.0.2:8080->80/tcp]"},
+		{[]string{"bound"}, "[::1]:8080:80", "[[::1]:8080->80/tcp]"},
+		{[]string{"aa-inside", "bound"}, "8080:80", "[127.0.0.2:8080->80/tcp]"},
+		{[]string{"bound", "back"}, "8080:80", ports},
+	} {
+		n, err := parseNetworkFlags(root, networkFlags{modes: c.modes, publish: []string{c.publish}})
+		if err != nil || fmt.Sprint(n.publish) != c.want {
+			t.Errorf("%v -p %s: %v, %v, want %s", c.modes, c.publish, n.publish, err, c.want)
+		}
+	}
+
 	for _, c := range []struct {
 		f    networkFlags
 		want string

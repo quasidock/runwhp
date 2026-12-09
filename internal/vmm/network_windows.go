@@ -262,13 +262,15 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 		logf("ports not published: the container's networks are all internal")
 	}
 	routers := map[string]*guestNIC{}
+	ifaceNames := interfaceNames(n.leases)
 	for i, l := range n.leases {
 		nic := n.nics[i]
 		var publish []netstack.Port
 		if i == n.primary {
 			publish = cfg.Publish
 		}
-		nic.dev = &virtio.Net{MAC: l.MAC(), MTU: netstack.MTU, Timed: nettrace.On}
+		mtu := l.Net.MTU()
+		nic.dev = &virtio.Net{MAC: l.MAC(), MTU: uint16(min(mtu, 65535)), Timed: nettrace.On}
 		if nic.stack, err = netstack.New(netstack.Config{
 			Output:         nic.dev.Deliver,
 			GuestChecksums: nic.dev.GuestChecksums,
@@ -276,6 +278,7 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 			Refuse:         refuse,
 			HostGateway:    cfg.HostGateway,
 			Internal:       l.Net.Internal,
+			MTU:            mtu,
 			Publish:        publish,
 			Resolver:       names,
 			Logf:           logf,
@@ -291,6 +294,7 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 		nic.router = &netswitch.Router{
 			Self: l.Peer(), Gateway: l.Net.Gateway, GatewayMAC: netswitch.MAC(l.Net.Gateway),
 			Local: nic.stack.Inject, LocalParts: nic.stack.InjectParts, Deliver: nic.dev.DeliverWith, Dir: nic.dir, Links: nic.sender,
+			Isolated: l.Net.Isolated(),
 		}
 		nic.router.Start()
 		nic.dev.RecvParts = nic.router.FromGuestParts
@@ -299,7 +303,8 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 		spec := guestspec.Network{
 			MAC:     netswitch.MACString(l.MAC()),
 			Address: netip.PrefixFrom(l.IP, l.Net.Subnet.Bits()).String(),
-			MTU:     netstack.MTU,
+			MTU:     mtu,
+			Name:    ifaceNames[i],
 		}
 		if i == n.primary {
 			spec.Gateway = l.Net.Gateway.String()
@@ -355,6 +360,23 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 		}
 	}()
 	return nil
+}
+
+// interfaceNames are the names of a container's interfaces on its
+// networks, as Docker numbers them, each prefix counting on its own: eth0,
+// eth1, or foo0 for a network whose container_iface_prefix is foo. Those
+// eth0 and on in their place are left empty, as init names them so anyway.
+func interfaceNames(ls []*network.Lease) []string {
+	names := make([]string, len(ls))
+	next := map[string]int{}
+	for i, l := range ls {
+		p := l.Net.IfacePrefix()
+		if name := fmt.Sprintf("%s%d", p, next[p]); name != fmt.Sprintf("eth%d", i) {
+			names[i] = name
+		}
+		next[p]++
+	}
+	return names
 }
 
 // primaryLease is the index of the first lease on a network that is not

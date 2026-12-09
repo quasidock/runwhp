@@ -306,6 +306,9 @@ type Network struct {
 	// Gateway, if set, is the default route's; one interface has it.
 	Gateway string `json:"gateway,omitempty"`
 	MTU     int    `json:"mtu,omitempty"`
+	// Name is the interface's name; empty means eth and its place among
+	// the interfaces, as before names could be given.
+	Name string `json:"name,omitempty"`
 }
 
 // Resolv is what /etc/resolv.conf says.
