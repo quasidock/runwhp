@@ -168,7 +168,8 @@ func TestMemoryPlugged(t *testing.T) {
 		t.Fatalf("MemTotal is %d MiB before: the guest did not boot on less", before>>20)
 	}
 	if r := execIn(t, name, "sh", "-c", "head -c 2147483648 /dev/zero >/t/f"); r.code != 0 {
-		t.Fatalf("filling 2 GiB: %+v", r)
+		// The guest's kernel says why, as an OOM kill names its cause.
+		t.Fatalf("filling 2 GiB: %+v\nMemTotal %d MiB; dmesg:\n%s", r, total()>>20, execIn(t, name, "sh", "-c", "dmesg | tail -60").stdout)
 	}
 	if full := total(); full < 2<<30 {
 		t.Errorf("MemTotal is %d MiB holding 2 GiB", full>>20)
