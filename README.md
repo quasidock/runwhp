@@ -1962,7 +1962,7 @@ configuration, [`kernel/runwhp.config`](kernel/runwhp.config), applies over
 | Booting on runwhp's VMM | Hyper-V clock and APIC enlightenments without VMBus, ACPI, PCI with MSI-X and its configuration space in memory, virtio over PCI (and over mmio, for runwhps of before iteration 31), the COM1 console, an uncompressed initramfs |
 | runwhp-init | ext4, overlayfs, tmpfs with xattrs, devtmpfs, virtio block, console and network devices, IPv4 and Unix sockets |
 | Containers | Namespaces, cgroup v2 controllers, seccomp, BPF, IPv6, 32-bit binaries, `binfmt_misc`, FUSE, TUN, veth, bridges, nftables and iptables (both over nftables and legacy) |
-| Later work | Host file sharing: virtio-fs, which bind mounts now use, and 9p, which nothing uses yet; vsock, which `runwhp exec` uses; the virtio balloon with free page reporting, which gives back the memory a guest frees |
+| Later work | Host file sharing: virtio-fs, which bind mounts now use, and 9p, which nothing uses yet; vsock, which `runwhp exec` uses; the virtio balloon with free page reporting, which gives back the memory a guest frees; virtio-mem, memory hot-plug and compaction, for guests that boot small and grow |
 
 CPU vulnerability mitigations stay at upstream's defaults. The kernel is
 LZ4-compressed, which decompresses fastest. To boot sooner it has no virtual
