@@ -81,6 +81,7 @@ type Transport struct {
 	raise func(q int)
 
 	status        uint32
+	configGen     uint8 // moves on each time the device's configuration changes
 	driven        bool
 	devFeatureSel uint32
 	drvFeatureSel uint32
@@ -207,6 +208,17 @@ func (t *Transport) Interrupt(q int) {
 		return
 	}
 	t.raise(q)
+}
+
+// ConfigChanged tells the driver that the device's configuration changed:
+// the generation it reads around the configuration moves on, so that it
+// reads it again whole, and, once it has set the device up, it is
+// interrupted on its configuration vector. The lock must be held.
+func (t *Transport) ConfigChanged() {
+	t.configGen++
+	if t.status&statusDriverOK != 0 {
+		t.raise(-1)
+	}
 }
 
 // offered is the half of the offered features the driver selected. The lock

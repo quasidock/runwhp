@@ -250,3 +250,39 @@ func TestQueueVector(t *testing.T) {
 	}
 	p.Write(barNotify+4*9, 2, 9)
 }
+
+// A configuration change moves the generation on, and interrupts the driver
+// on its configuration vector only once it has set the device up.
+func TestConfigChanged(t *testing.T) {
+	p, sent := testFunction(t, &Blk{})
+	p.ConfigWrite(cfgMSIX+2, 2, msixEnable)
+	m := message{0xfee00000, 0x61}
+	setVector(p, 0, m, 0)
+	p.Write(commonConfigVector, 2, 0)
+	gen := func() uint64 { return p.Read(commonConfigGen, 1) }
+	change := func() { p.t.Do(p.t.ConfigChanged) }
+
+	g := gen()
+	change()
+	if gen() == g {
+		t.Error("the generation did not move")
+	}
+	if got := sent(); len(got) != 0 {
+		t.Errorf("interrupted before DRIVER_OK: %v", got)
+	}
+	p.Write(commonStatus, 1, statusDriverOK)
+	g = gen()
+	change()
+	if gen() == g {
+		t.Error("the generation did not move once driven")
+	}
+	if got := sent(); !slices.Equal(got, []message{m}) {
+		t.Errorf("sent %v, want %v", got, m)
+	}
+	// Without a configuration vector, nothing is sent.
+	p.Write(commonConfigVector, 2, noVector)
+	change()
+	if got := sent(); len(got) != 0 {
+		t.Errorf("sent %v without a vector", got)
+	}
+}

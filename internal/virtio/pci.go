@@ -167,9 +167,13 @@ func NewPCI(dev Device, mem Memory, o PCIOptions) *PCI {
 // Transport is the device's transport.
 func (p *PCI) Transport() *Transport { return p.t }
 
-// raise interrupts the guest for queue q, with the transport's lock held.
+// raise interrupts the guest for queue q, or for a change to the device's
+// configuration if q is negative, with the transport's lock held.
 func (p *PCI) raise(q int) {
-	if q < len(p.vectors) {
+	switch {
+	case q < 0:
+		p.msix.raise(p.configVector)
+	case q < len(p.vectors):
 		p.msix.raise(p.vectors[q])
 	}
 }
@@ -310,6 +314,8 @@ func (p *PCI) readCommon(off uint64) uint64 {
 		return uint64(len(t.queues))
 	case commonStatus:
 		return uint64(t.status)
+	case commonConfigGen:
+		return uint64(t.configGen)
 	case commonQueueSel:
 		return uint64(t.queueSel)
 	}
