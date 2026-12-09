@@ -153,8 +153,16 @@ type vcpu struct {
 	index uint32
 	emu   *whp.Emulator
 
-	exits        map[uint32]int
-	exitTicks    map[uint32]int64 // performance-counter ticks spent handling each kind
+	exits     map[uint32]int
+	exitTicks map[uint32]int64 // performance-counter ticks spent handling each kind
+	// longest is the exit that took longest to handle: its ticks, kind and
+	// the address it touched, so that a guest that stalls on a device says
+	// which.
+	longest struct {
+		ticks int64
+		kind  uint32
+		gpa   uint64
+	}
 	ioPorts      map[uint16]int
 	mmioCount    int
 	mmioOps      map[uint16]int // opcodes of the instructions the emulator ran
@@ -721,12 +729,16 @@ func (m *machine) drain(ctx context.Context) bool {
 	m.draining = true
 	m.devMu.Unlock()
 	ts := m.transports()
-	idle := true
-	for _, t := range ts {
+	var busy []string
+	for i, t := range ts {
 		if d, ok := t.Device().(drainer); ok && !d.Drain(ctx) {
-			idle = false
+			busy = append(busy, fmt.Sprintf("virtio %d (%T)", i, d))
 		}
 	}
+	if len(busy) > 0 {
+		m.logf("devices still busy: %s", strings.Join(busy, ", "))
+	}
+	idle := len(busy) == 0
 	for _, t := range ts {
 		t.Close()
 	}
@@ -840,8 +852,18 @@ func (v *vcpu) loop() {
 			reason = exitMemFault
 		}
 		kind := v.handle(reason, &exit)
+		took := whp.Ticks() - began
 		v.exits[kind]++
-		v.exitTicks[kind] += whp.Ticks() - began
+		v.exitTicks[kind] += took
+		if took > v.longest.ticks {
+			v.longest.ticks, v.longest.kind = took, kind
+			v.longest.gpa = 0
+			if kind != whp.ExitIoPort && kind != whp.ExitHalt && kind != whp.ExitCanceled {
+				v.longest.gpa = exit.MemGpa()
+			} else if kind == whp.ExitIoPort {
+				v.longest.gpa = uint64(exit.IoPort())
+			}
+		}
 	}
 }
 
@@ -1192,7 +1214,11 @@ func (m *machine) stats() []string {
 	exits, ioPorts, mmioCount := map[uint32]int{}, map[uint16]int{}, 0
 	ticks, ops := map[uint32]int64{}, map[uint16]int{}
 	var perCPU []string
+	slowest := m.cpus[0]
 	for _, v := range m.cpus {
+		if v.longest.ticks > slowest.longest.ticks {
+			slowest = v
+		}
 		total := 0
 		for reason, n := range v.exits {
 			exits[reason] += n
@@ -1225,6 +1251,9 @@ func (m *machine) stats() []string {
 	sort.Strings(parts)
 	sort.Strings(handling)
 	out := []string{"exits: " + strings.Join(parts, " "), "exit handling (average): " + strings.Join(handling, " ")}
+	if l := slowest.longest; l.ticks > 0 {
+		out = append(out, fmt.Sprintf("longest exit: %s at %#x on CPU %d, %.1f ms", name(l.kind), l.gpa, slowest.index, float64(l.ticks)/perSecond*1e3))
+	}
 	if len(m.cpus) > 1 {
 		out = append(out, "exits per CPU: "+strings.Join(perCPU, " "))
 	}
