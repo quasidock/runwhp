@@ -537,7 +537,10 @@ func spreadQueues(devices []virtio.Device, cpus int) {
 	for _, d := range devices {
 		switch d := d.(type) {
 		case *virtio.Blk:
-			if !d.ReadOnly {
+			// The layers' disk too: one device, whose reads then go as
+			// fast again, where a queue for each vCPU on each of 50 layers'
+			// disks cost boots 100 ms.
+			if !d.ReadOnly || d.Serial == guestspec.LayersSerial {
 				d.Queues = min(cpus, maxQueues)
 			}
 		case *virtio.Fs:
