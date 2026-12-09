@@ -83,7 +83,24 @@ const (
 	ctrlTxQueue = 3 // driver to device
 )
 
-func (c *Console) maxPorts() int    { return len(c.Ports) + 1 }
+func (c *Console) maxPorts() int { return len(c.Ports) + 1 }
+
+// QueueSize offers small receive queues where the host sends little: Linux
+// keeps each port's receive queue full of page-sized buffers, a MiB for a
+// queue of MaxQueueSize. Port 0 is never used, ports without In get
+// nothing, and the control queue gets a message for each port.
+func (c *Console) QueueSize(q int) int {
+	id, transmit := portForQueue(q)
+	switch {
+	case transmit:
+		return MaxQueueSize
+	case q == ctrlRxQueue:
+		return 16
+	case id == 0 || id > len(c.Ports) || c.Ports[id-1].In == nil:
+		return 8
+	}
+	return 64
+}
 func (c *Console) DeviceID() uint32 { return 3 }
 func (c *Console) NumQueues() int   { return 2 * (c.maxPorts() + 1) }
 func (c *Console) Features() uint64 { return FeatVersion1 | consoleFeatMultiport }

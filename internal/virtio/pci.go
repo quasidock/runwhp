@@ -326,7 +326,7 @@ func (p *PCI) readCommon(off uint64) uint64 {
 	switch off {
 	case commonQueueSize:
 		if q.Size == 0 {
-			return MaxQueueSize
+			return uint64(maxQueueSize(t.dev, int(t.queueSel)))
 		}
 		return uint64(q.Size)
 	case commonQueueVector:

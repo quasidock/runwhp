@@ -10,6 +10,23 @@ import (
 // MaxQueueSize is the largest queue a driver may configure.
 const MaxQueueSize = 256
 
+// QueueSizer is implemented by devices some of whose queues are offered
+// smaller than MaxQueueSize: a driver that fills a queue with buffers of
+// its own, as Linux's console fills each port's, holds less of the guest's
+// memory for a queue the host sends little on.
+type QueueSizer interface {
+	// QueueSize is the most entries queue q may have, a power of two.
+	QueueSize(q int) int
+}
+
+// maxQueueSize is the size dev offers for queue q.
+func maxQueueSize(dev Device, q int) int {
+	if s, ok := dev.(QueueSizer); ok {
+		return min(s.QueueSize(q), MaxQueueSize)
+	}
+	return MaxQueueSize
+}
+
 // Descriptor flags.
 const (
 	descNext  = 1

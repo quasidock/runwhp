@@ -112,15 +112,18 @@ func (d *driver) alloc(n uint64) uint64 {
 }
 
 func (d *driver) setupQueue(i int, size uint16) {
+	tr := d.pci
+	tr.Write(commonQueueSel, 2, uint64(i))
+	// As Linux does, the driver takes what the device offers, if less.
+	offered := tr.Read(commonQueueSize, 2)
+	if offered == 0 || offered > MaxQueueSize || offered&(offered-1) != 0 {
+		d.t.Fatalf("queue %d: bad queue size %d", i, offered)
+	}
+	size = min(size, uint16(offered))
 	q := &driverQueue{size: size}
 	q.desc = d.alloc(16 * uint64(size))
 	q.avail = d.alloc(6 + 2*uint64(size))
 	q.used = d.alloc(6 + 8*uint64(size))
-	tr := d.pci
-	tr.Write(commonQueueSel, 2, uint64(i))
-	if tr.Read(commonQueueSize, 2) != MaxQueueSize {
-		d.t.Fatalf("queue %d: bad queue size", i)
-	}
 	tr.Write(commonQueueSize, 2, uint64(size))
 	vector := uint64(1) // the queues', or the queue's own
 	if d.pci.msix.size() > 2 {
@@ -584,4 +587,19 @@ func equalMsgs(a, b []ctrlMsg) bool {
 		}
 	}
 	return true
+}
+
+// Receive queues the host sends little on are offered small, since Linux
+// fills each with page-sized buffers; transmit queues are offered whole.
+func TestConsoleQueueSizes(t *testing.T) {
+	con := &Console{Ports: []Port{{Name: "stdin", In: strings.NewReader("")}, {Name: "stdout"}}}
+	p, _ := testFunction(t, con)
+	// port 0 rx, tx; control rx, tx; stdin rx, tx; stdout rx, tx
+	want := []uint64{8, MaxQueueSize, 16, MaxQueueSize, 64, MaxQueueSize, 8, MaxQueueSize}
+	for q, w := range want {
+		p.Write(commonQueueSel, 2, uint64(q))
+		if got := p.Read(commonQueueSize, 2); got != w {
+			t.Errorf("queue %d offered %d, want %d", q, got, w)
+		}
+	}
 }
