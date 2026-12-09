@@ -126,8 +126,26 @@ func TestParsePublish(t *testing.T) {
 		"0.0.0.0:5353:53/UDP": "0.0.0.0:5353->53/udp",
 	} {
 		got, err := parsePublish(in)
+		if err == nil {
+			// Without an address, planNetwork gives it the default ones.
+			got = publishOn([]netstack.Port{got}, []netip.Addr{netip.MustParseAddr("127.0.0.1")})[0]
+		}
 		if err != nil || got.String() != want {
 			t.Errorf("parsePublish(%q) = %v, %v; want %s", in, got, err, want)
+		}
+	}
+	// One without an address is published on each default address, in
+	// their order; one with one, on it alone.
+	defaults := []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1")}
+	for in, want := range map[string]string{
+		"8080:80":           "[127.0.0.1:8080->80/tcp [::1]:8080->80/tcp]",
+		"53/udp":            "[127.0.0.1:0->53/udp [::1]:0->53/udp]",
+		"127.0.0.1:8080:80": "[127.0.0.1:8080->80/tcp]",
+		"[::1]:8080:80":     "[[::1]:8080->80/tcp]",
+	} {
+		p, err := parsePublish(in)
+		if got := fmt.Sprint(publishOn([]netstack.Port{p}, defaults)); err != nil || got != want {
+			t.Errorf("-p %s: %v, %v; want %s", in, got, err, want)
 		}
 	}
 	for in, msg := range map[string]string{
@@ -160,12 +178,13 @@ func TestExposeAndPublishAll(t *testing.T) {
 		}
 	}
 
+	loopback := []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 	pub := func(s string) netstack.Port {
 		p, err := parsePublish(s)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return p
+		return publishOn([]netstack.Port{p}, loopback)[0]
 	}
 	image := map[string]struct{}{"6379/tcp": {}, "53/udp": {}, "9000": {}, "132/sctp": {}}
 	published := []netstack.Port{pub("8080:80"), pub("5000:5000/udp")}
@@ -173,13 +192,17 @@ func TestExposeAndPublishAll(t *testing.T) {
 	if want := []string{"53/tcp", "53/udp", "80/tcp", "132/sctp", "443/tcp", "5000/udp", "6379/tcp", "9000/tcp"}; !reflect.DeepEqual(exposed, want) {
 		t.Errorf("exposed %q, want %q", exposed, want)
 	}
-	more, skipped := publishAll(exposed, published, netip.MustParseAddr("127.0.0.1"))
+	more, skipped := publishAll(exposed, published, loopback)
 	var got []string
 	for _, p := range more {
 		got = append(got, p.String())
 	}
 	if want := []string{"127.0.0.1:0->53/tcp", "127.0.0.1:0->53/udp", "127.0.0.1:0->443/tcp", "127.0.0.1:0->6379/tcp", "127.0.0.1:0->9000/tcp"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("-P published %q, want %q", got, want)
+	}
+	more, _ = publishAll([]string{"80/tcp"}, nil, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1")})
+	if got := fmt.Sprint(more); got != "[127.0.0.1:0->80/tcp [::1]:0->80/tcp]" {
+		t.Errorf("-P on two addresses: %s", got)
 	}
 	if !reflect.DeepEqual(skipped, []string{"132/sctp"}) {
 		t.Errorf("-P skipped %q", skipped)

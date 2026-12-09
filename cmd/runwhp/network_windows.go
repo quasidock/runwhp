@@ -25,6 +25,8 @@ type networkOptions struct {
 	hosts       []string // /etc/hosts lines
 	hostGateway bool
 	dns         dnsOptions
+	// publishAddrs are where ports published without an address listen.
+	publishAddrs []netip.Addr
 }
 
 // dnsOptions are --dns, --dns-search and --dns-option's, checked.
@@ -187,7 +189,7 @@ func parseDNS(servers, search, options []string) (dnsOptions, error) {
 // planNetwork checks what a container asks of the network together,
 // resolving the networks it names in the store at root.
 func planNetwork(root string, r networkRequest) (networkOptions, error) {
-	n := networkOptions{publish: r.publish, hosts: r.hosts, hostGateway: r.hostGateway, dns: r.dns}
+	n := networkOptions{hosts: r.hosts, hostGateway: r.hostGateway, dns: r.dns}
 	ws := r.attach
 	if len(ws) == 0 {
 		ws = []networkWant{{name: network.User}}
@@ -239,19 +241,53 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 		n.enabled = true
 	}
 	container.SortNetworks(n.networks)
-	if !n.enabled && (len(n.publish) > 0 || n.hostGateway) {
+	if !n.enabled && (len(r.publish) > 0 || n.hostGateway) {
 		return n, fmt.Errorf("--network none cannot be combined with -p or --add-host NAME:host-gateway")
 	}
 	if !n.enabled && n.dns.given() {
 		return n, errors.New("conflicting options: dns and the network mode")
 	}
+	if n.enabled {
+		// The default addresses are read only when a port needs them, so
+		// that a bad setting fails only what it would change.
+		need := r.publishAll
+		for _, p := range r.publish {
+			need = need || !p.Host.Addr().IsValid()
+		}
+		if need {
+			var err error
+			if n.publishAddrs, err = netstack.DefaultPublishAddresses(); err != nil {
+				return n, err
+			}
+		}
+		n.publish = publishOn(r.publish, n.publishAddrs)
+	}
 	return n, nil
 }
 
+// publishOn gives each port published without an address one on each of
+// addrs, in their order, and keeps the others as they are.
+func publishOn(ps []netstack.Port, addrs []netip.Addr) []netstack.Port {
+	var out []netstack.Port
+	for _, p := range ps {
+		if p.Host.Addr().IsValid() {
+			out = append(out, p)
+			continue
+		}
+		for _, a := range addrs {
+			q := p
+			q.Host = netip.AddrPortFrom(a, p.Host.Port())
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
 // parsePublish reads -p [[IP:][HOSTPORT]:]CONTAINERPORT[/tcp|/udp].
-// Without an IP the port listens on RUNWHP_PUBLISH_ADDRESS, 127.0.0.1
-// unless set; without a host port, or with 0, on any port the system has
-// free, as Docker's random host ports.
+// Without an IP the port's address is left out, for planNetwork to publish
+// it on RUNWHP_PUBLISH_ADDRESS's addresses; without a host port, or with
+// 0, it listens on any port the system has free, as Docker's random host
+// ports.
 func parsePublish(s string) (netstack.Port, error) {
 	bad := func(format string, a ...any) (netstack.Port, error) {
 		return netstack.Port{}, fmt.Errorf("-p %s: "+format, append([]any{s}, a...)...)
@@ -272,12 +308,10 @@ func parsePublish(s string) (netstack.Port, error) {
 		hostIP = strings.TrimSuffix(strings.TrimPrefix(hostIP, "["), "]")
 	}
 	var ip netip.Addr
-	if hostIP == "" {
-		if ip, err = netstack.DefaultPublishAddress(); err != nil {
-			return bad("%v", err)
+	if hostIP != "" {
+		if ip, err = netip.ParseAddr(hostIP); err != nil {
+			return bad("%q is not an IP address", hostIP)
 		}
-	} else if ip, err = netip.ParseAddr(hostIP); err != nil {
-		return bad("%q is not an IP address", hostIP)
 	}
 	var hp uint16
 	if hostPort != "" && hostPort != "0" {
@@ -362,8 +396,9 @@ func comparePorts(a, b string) int {
 }
 
 // publishAll is -P: every exposed TCP and UDP port not already published,
-// on a random host port of addr, and the SCTP ones it cannot publish.
-func publishAll(exposed []string, publish []netstack.Port, addr netip.Addr) (more []netstack.Port, skipped []string) {
+// on a random host port of each of addrs, and the SCTP ones it cannot
+// publish.
+func publishAll(exposed []string, publish []netstack.Port, addrs []netip.Addr) (more []netstack.Port, skipped []string) {
 	have := map[string]bool{}
 	for _, p := range publish {
 		have[fmt.Sprintf("%d/%s", p.Guest, p.Protocol())] = true
@@ -380,7 +415,9 @@ func publishAll(exposed []string, publish []netstack.Port, addr netip.Addr) (mor
 			continue
 		}
 		have[e] = true
-		more = append(more, netstack.Port{Host: netip.AddrPortFrom(addr, 0), Guest: port, Proto: proto})
+		for _, a := range addrs {
+			more = append(more, netstack.Port{Host: netip.AddrPortFrom(a, 0), Guest: port, Proto: proto})
+		}
 	}
 	return more, skipped
 }

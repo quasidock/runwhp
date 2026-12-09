@@ -99,14 +99,12 @@ func networkOf(c compose.Container) (networkRequest, error) {
 		}
 	}
 	for _, p := range c.Ports {
-		var ip netip.Addr
+		var ip netip.Addr // left out: planNetwork's addresses
 		var err error
-		if p.HostIP == "" {
-			if ip, err = netstack.DefaultPublishAddress(); err != nil {
-				return r, fmt.Errorf("port %d: %v", p.Target, err)
+		if p.HostIP != "" {
+			if ip, err = netip.ParseAddr(p.HostIP); err != nil {
+				return r, fmt.Errorf("port %d: %q is not an IP address", p.Target, p.HostIP)
 			}
-		} else if ip, err = netip.ParseAddr(p.HostIP); err != nil {
-			return r, fmt.Errorf("port %d: %q is not an IP address", p.Target, p.HostIP)
 		}
 		proto, err := netstack.ParseProto(p.Protocol)
 		if err != nil {

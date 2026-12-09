@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"os"
@@ -113,7 +114,7 @@ func TestSpecFromCreate(t *testing.T) {
 		t.Errorf("networks %+v", s.network.attach)
 	}
 	ports := map[string]bool{}
-	for _, p := range s.network.publish {
+	for _, p := range publishOn(s.network.publish, []netip.Addr{netip.MustParseAddr("127.0.0.1")}) {
 		ports[p.String()] = true
 	}
 	if !ports["127.0.0.1:8080->80/tcp"] || !ports["0.0.0.0:8443->443/tcp"] || !ports["127.0.0.1:0->5432/tcp"] ||
@@ -310,10 +311,11 @@ func TestPipePath(t *testing.T) {
 // RUNWHP_PUBLISH_ADDRESS is where ports listen that were published with no
 // address: by -p, by -P, by the API and by compose. One given stays.
 func TestPublishAddressSetting(t *testing.T) {
+	root := t.TempDir()
 	t.Setenv("RUNWHP_PUBLISH_ADDRESS", "0.0.0.0")
-	for in, want := range map[string]string{"8080:80": "0.0.0.0:8080->80/tcp", "53/udp": "0.0.0.0:0->53/udp", "127.0.0.1:8080:80": "127.0.0.1:8080->80/tcp"} {
-		if got, err := parsePublish(in); err != nil || got.String() != want {
-			t.Errorf("-p %s: %v, %v; want %s", in, got, err, want)
+	for in, want := range map[string]string{"8080:80": "[0.0.0.0:8080->80/tcp]", "53/udp": "[0.0.0.0:0->53/udp]", "127.0.0.1:8080:80": "[127.0.0.1:8080->80/tcp]"} {
+		if n, err := parseNetworkFlags(root, networkFlags{publish: []string{in}}); err != nil || fmt.Sprint(n.publish) != want {
+			t.Errorf("-p %s: %v, %v; want %s", in, n.publish, err, want)
 		}
 	}
 	req := createRun(t)
@@ -325,8 +327,12 @@ func TestPublishAddressSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	n, err := planNetwork(root, s.network)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var got []string
-	for _, p := range s.network.publish {
+	for _, p := range n.publish {
 		got = append(got, p.String())
 	}
 	sort.Strings(got)
@@ -335,10 +341,10 @@ func TestPublishAddressSetting(t *testing.T) {
 	}
 
 	t.Setenv("RUNWHP_PUBLISH_ADDRESS", "localhost")
-	if _, err := parsePublish("8080:80"); err == nil || !strings.Contains(err.Error(), `RUNWHP_PUBLISH_ADDRESS="localhost" is not an IP address`) {
+	if _, err := parseNetworkFlags(root, networkFlags{publish: []string{"8080:80"}}); err == nil || !strings.Contains(err.Error(), `RUNWHP_PUBLISH_ADDRESS="localhost": "localhost" is not an IP address`) {
 		t.Errorf("a bad setting: %v", err)
 	}
-	if _, err := parsePublish("127.0.0.1:8080:80"); err != nil {
+	if _, err := parseNetworkFlags(root, networkFlags{publish: []string{"127.0.0.1:8080:80"}}); err != nil {
 		t.Errorf("a bad setting, with an address given: %v", err)
 	}
 }
