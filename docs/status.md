@@ -1,5 +1,15 @@
 # Status
 
+- **Iteration 40** (2026-12-09): density. At the default memory, an idle
+  `alpine` container holds 88 MiB of this machine's memory rather than
+  284, an idle `postgres` 160 rather than 437, a container 180 s after a
+  `go build` 221 rather than 1376, and a 10-service compose project 1235
+  MiB rather than 3317. On runwhp's kernel, now `6.18.64-4`, a container's
+  guest boots on 256 MiB and runwhp plugs the rest of its memory into it
+  through virtio-mem as it needs it, throttling the container for a moment
+  rather than killing it; once idle, the guest gives it back. `update -m`
+  changes a running container's memory. `run` at the default memory takes
+  179 ms rather than 216. See [Iteration 40 results](#iteration-40-results).
 - **Iteration 39** (2026-12-07): reliability. The e2e matrix, all four
   configurations with nerdctl's tests, passed three times in a row, where
   iteration 38's never passed twice. A file just written in a bind mount
@@ -3867,3 +3877,97 @@ guard's own.
 | `rm -rf` of them | 3.28 s | 3.19 s |
 | `tar -x`, Dev Drive, median of 7 | 10.65 s | 10.63 s |
 | `rm -rf` of them | 2.38 s | 2.40 s |
+
+## Iteration 40 results
+
+Iteration 40 cut what a running container holds of this machine's memory,
+its runwhp's commit, at the default memory of 7852 MiB. Its targets, an
+idle alpine at 90 MiB or less, an idle postgres at 250 or less and a
+container after a `go build` at 400 or less, could not be met by tuning:
+most of an idle container's memory was its guest's page descriptors, a
+sixty-fourth of the RAM it boots with, held for the guest's life. So the
+iteration went in two stages, as the user chose: tuning first, then
+guests that boot small and grow, tried first on a kernel built locally,
+and published as `6.18.64-4` only once it had passed every gate.
+
+- **Stage 1, tuning.** `stats --format json` gives the guest's committed
+  RAM, free memory and cache. Each runwhp holds 32 MiB less: Go's unused
+  32 MiB entropy buffer is made read-only, which Windows takes back. An
+  idle guest reclaims its page cache after 30 s rather than 60, a quarter
+  at a time down to 32 MiB, and drops the kernel's caches once it gets
+  there. Idle alpine went from 287 to 252 MiB, postgres from 440 to 377.
+- **Guests that grow.** A container of 512 MiB or more boots on 256 MiB,
+  with a virtio-mem device whose region holds the rest. init holds the
+  container's `memory.max` at its memory, as Docker does, and its
+  `memory.high` a sixteenth under what the guest has, 128 MiB at least; as
+  the container crosses it, the kernel throttles and reclaims, and init
+  tells runwhp at once, which plugs a quarter more, 256 MiB at least.
+  After three of init's reports, every 10 s, of more than half the guest
+  available, runwhp unplugs all but what is used and a quarter more.
+  Volume servers, helpers and other kernels boot as before;
+  `RUNWHP_VIRTIO_MEM=0` has every guest do so.
+- **The kernel.** `6.18.64-4` adds memory hot-plug and hot-remove,
+  migration, compaction and virtio-mem, plugged memory coming online at
+  once in ZONE_MOVABLE where it can. Its `/proc/config.gz` is
+  `kernel/full.config`.
+- **What a build leaves.** init compacts memory once each idle round,
+  after dropping the kernel's caches, so that free page reporting finds
+  whole 2 MiB blocks: without it, a guest 180 s after a `go build` held
+  780 MiB, with it 324, and with the 256 MiB base 221.
+- **Smaller pieces.** The console's receive queues are offered small, as
+  Linux fills each with page-sized buffers, 6 MiB in all; runwhp lets go
+  of init's program and the initramfs once they are in guest memory,
+  makes the block device's MiB of zeros on first use, and keeps no heap
+  profile.
+- **`update -m`** changes the memory of a running container whose guest
+  grows, up to this machine's memory; the Docker API's `update` too.
+  `stats --format json` gives `vmMemory`, what the guest has now.
+
+The gate that failed on the way: the spike's first base, 512 MiB, left an
+idle alpine at 116 MiB. The user chose to keep the 90 MiB target and chase
+it before the kernel was published; the 256 MiB base and the smaller
+pieces above met it. The spike's first throttle never let the guest grow,
+its headroom taken from the container's limit, and its first policy polled
+the guest every second, at about 30 times an idle container's CPU; both
+were fixed before the gates were run again.
+
+Commits on `dev`: stats; the entropy buffer; idle reclaim; the kernel;
+its pin; configuration changes; console queues; what boots alone need;
+compaction; the virtio-mem device; the hot-plug region; a stale test;
+guests that grow and `update -m`; stats' `vmMemory`.
+
+**Checks.** Unit tests cover the configuration change and its vector,
+each virtio-mem request and its refusals, the hot-plug region's chunks,
+the console's queue sizes, and the plug policy's growth, shrinking and a
+lowered limit. The e2e suite boots a default container on less with
+`memory.max` its memory, fills 2 GiB of a 4 GiB container's tmpfs and
+sees the guest grow and, once it is freed, shrink, changes a running
+container's memory with `update -m` and the Docker API, and keeps the
+full-memory path's tests with `RUNWHP_VIRTIO_MEM=0`.
+
+The e2e matrix, all four configurations with nerdctl's tests apart,
+passed the first three times it ran, 291 tests in each configuration
+besides nerdctl's; on WSL's kernel the tests of guests that grow are
+skipped.
+
+**Benchmarks**, against iteration 39's build, at the default memory
+unless said, host commit of the container's runwhp:
+
+| | Iteration 39 | Iteration 40 |
+| --- | --- | --- |
+| idle `alpine:3.20 sleep`, at 120 s | 284 MiB | 88 MiB |
+| idle `postgres:17`, at 120 s | 437 MiB | 160 MiB |
+| 180 s after a `go build` of runwhp | 1376 MiB | 221 MiB |
+| the `go build` itself | 26 s | 26 s |
+| 10 idle services of a compose project, all their runwhps | 3317 MiB | 1235 MiB |
+| `run --rm alpine:3.20 true`, median of 20 | 215.5 ms | 178.5 ms |
+| `run --rm -m 512m alpine:3.20 true`, median of 20 | 177 ms | 179 ms |
+| 3 GB `dd` into a tmpfs | 1.9-2.0 GB/s | 1.8 GB/s |
+| idle CPU of 3 containers over 230 s, each build alone | 10.2-12.7 s | 3.8-5.7 s |
+
+The idle figures for iteration 40 are the median of three rounds, run
+beside the spike's build, which held 96 and 166 MiB; iteration 39's are
+one round's. A guest given 2.5 GB and then freeing it is back on its base 37 s later.
+Idle CPU varies three- to fivefold with the order containers of two
+builds were started in, whichever started second using more, so each
+build was measured alone, twice.

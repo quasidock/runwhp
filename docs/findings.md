@@ -1419,3 +1419,35 @@
   for good,** as it waits on the process before anything else; a context
   or `WaitDelay` does not help. Only a goroutine left waiting, with a
   deadline beside it, does.
+- **A guest's page descriptors were most of an idle container's memory:**
+  at the default 7852 MiB, 123 MiB of the 206 an alpine `true` held, set by
+  the RAM in the e820 map and kept for the guest's life. Only booting on
+  less shrinks them; tuning the reclaimer cannot.
+- **virtio-mem works on WHP without an SRAT,** with `nokaslr`: the region
+  sits at the first whole GiB past the RAM, 4 GiB at least, Linux adds a
+  128 MiB memory block as it plugs into it, in 4 MiB sub-blocks of the
+  device's 2 MiB blocks, and with `memory_hotplug.online_policy=
+  auto-movable` most of it comes online in ZONE_MOVABLE, so it can be
+  unplugged. Each plug of 256-640 MiB took 0.13-0.25 s; after a 2.5 GB
+  fill was freed, the guest was back on its base 37 s later.
+- **Free memory in pieces under 2 MiB was most of what a guest kept after
+  a build:** a guest 180 s after a `go build` held 780 MiB of committed
+  memory with free page reporting alone, and 324 MiB once init wrote
+  `compact_memory` each idle round.
+- **A memory.high set from the container's limit never let the guest
+  grow:** a sixteenth of 7852 MiB is 490 MiB, more than the base, so the
+  host always saw plenty available and the container was throttled for
+  good. The headroom has to come from what the guest has.
+- **Polling a guest's memory every second cost about 30 times an idle
+  container's CPU,** host and guest together; init's reports are sent as
+  the container crosses memory.high, and every 10 s besides, and the host
+  polls nothing. An idle container's CPU over a few minutes varies by
+  about 10% with the order containers were started in, and Windows counts
+  it in 15.6 ms ticks: one minute says nothing.
+- **Linux's console driver fills every port's receive queue, and the
+  control receive queue, with page-sized buffers:** six queues of 256
+  held 6 MiB of each guest, though the host sends on two of them.
+- **Every Go process on Windows commits its arena map, 8 MiB,** and heap
+  profiling's tables more than a MiB once anything is allocated, though no
+  profile is taken; `MemProfileRate = 0` as main starts
+  avoids the second.

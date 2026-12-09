@@ -414,8 +414,9 @@
 - In a privileged `exec`, `/proc/self` names a process the container's
   `/proc` does not have, so `grep x /proc/self/status` fails there; it did in
   iteration 33 too.
-- `update` cannot change a running container's memory, nor give it more CPUs
-  than its VM has.
+- `update` cannot give a running container more CPUs than its VM has, nor
+  change the memory of one on another kernel than runwhp's, whose guest
+  boots with all its memory.
 - nerdctl on Windows sends none of its Linux options to the shim: its
   `--privileged`, `--cap-*`, `--security-opt`, `--ulimit`, `--sysctl`,
   `--pids-limit` and `--device-cgroup-rule` change nothing, and a container
@@ -575,20 +576,36 @@
 - 200 MB of console output takes either about 1.0 s or about 1.75 s, run to
   run, for reasons not yet known.
 - A guest gives back only the RAM it has free in whole, aligned 2 MiB
-  blocks. Without compaction in runwhp's kernel, the pages a guest keeps,
-  its own kernel's included, end up scattered over the RAM it has used:
-  after a `go build` in a 4 GiB guest freed its memory, about 600 MiB of
-  it stayed with the guest, in blocks too small to report.
+  blocks. runwhp's kernel compacts its memory once each idle round, which
+  gathers most of what a build frees into such blocks, but not the pages
+  compaction cannot move, the kernel's own, which stay scattered over the
+  RAM the guest booted with. A guest on another kernel without
+  compaction keeps more: after a `go build` in a 4 GiB guest freed its
+  memory, about 600 MiB of it stayed with the guest.
 - `runwhp stats` keeps no history, and shows only running containers.
 - A guest gives back its page cache only once it is idle, and gradually:
-  a busy container keeps what it has cached, up to all its free RAM, and
-  an idle one keeps 2% of its RAM cached, 157 MiB with this machine's
-  default.
+  a busy container keeps what it has cached, and an idle one keeps 32 MiB.
+  A guest that grows is not plugged more for its cache, which memory.high
+  holds to what the guest has: a container that reads more files than
+  that reads them again from the host, which caches them too.
 - A guest that hands the balloon RAM it still uses can make its own VMM
   fault on it, and end its own container.
-- Every guest's kernel describes all of its RAM, in 1/64 of it, which
-  each container holds for as long as it runs: 128 MiB with 8 GiB of
-  RAM. Hot-plugging memory (virtio-mem) would avoid it.
+- A guest's kernel describes all the RAM it boots with, in 1/64 of it,
+  which its container holds for as long as it runs, and the memory it has
+  plugged while that is plugged. A guest that grows boots on 256 MiB; one
+  on another kernel, a volume server's and a helper's boot with all their
+  memory: 16 MiB for a volume server's 1 GiB.
+- In a container whose guest grows, `/proc/meminfo` and `free` show what
+  the guest has now, 256 MiB at first, not `-m`: a program that sizes
+  itself from MemTotal rather than from its cgroup's `memory.max`, which
+  is `-m`, sizes itself small. Docker's containers show the host's memory
+  instead, which is no better a guide.
+- A guest that grows is plugged more only as its container crosses
+  memory.high, a little under what it has, and is throttled until the
+  memory comes, about 0.15 s for each step of 256 MiB or a quarter of what
+  is plugged. A container that fills memory faster than that runs slower
+  than one whose guest booted with it all: a 3 GB tmpfs fill goes at 1.8
+  GB/s rather than 1.9-2.0.
 - The guest's clock follows the host's, but only every minute and when
   Windows resumes: a container that sets its own clock, with CAP_SYS_TIME,
   has it put back.

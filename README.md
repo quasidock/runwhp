@@ -212,7 +212,7 @@ A container's files:
 | `-w`, `--workdir` | image's, else `/` | Working directory; created if missing |
 | `-u`, `--user` | image's, else root | `name`, `uid`, `name:group` or `uid:gid`, resolved against the image's `/etc/passwd` and `/etc/group` |
 | `--group-add` | none | Another group for the container's process and every `exec`, whoever its user, by name or gid; repeatable |
-| `-m`, `--memory` | half this machine's memory | Guest RAM, from `128m` up to this machine's memory. A guest takes only the memory it touches; see [Memory](#memory) |
+| `-m`, `--memory` | half this machine's memory | The container's memory, from `128m` up to this machine's memory. A guest takes only the memory it touches, and on runwhp's kernel boots on less and grows; see [Memory](#memory) |
 | `--cpus` | the host's, up to 4 | CPUs' worth of processor time, from `0.01` to the host's logical processors, at most 64: that many vCPUs, rounded up, and for a fraction a quota too. `--cpu-quota` and `--cpu-period` say it in microseconds |
 | `--pids-limit` | none | How many processes and threads the container may have at once; `0` and `-1` are no limit |
 | `--hostname` | the ID's first 12 digits | Hostname, also in `/etc/hostname` and `/etc/hosts` |
@@ -1060,12 +1060,28 @@ maps guest RAM 2 MiB at a time, the first time the guest or a device uses
 it, rather than all of it when the VM starts. Task Manager's commit size
 for the container's `runwhp.exe` shows what it has taken.
 
-- **A floor per GiB.** The guest's kernel describes every page of its
-  RAM when it boots, in 1/64 of the RAM, so a guest always takes that
-  much: 128 MiB for an 8 GiB guest. Describing the pages costs about 8 ms
-  of start-up per GiB. A guest with the default memory, half of this
-  15 GiB machine's, runs `true` in about 225 ms, holding about 206 MiB;
-  one with `-m 512m` in about 165 ms, holding 62 MiB. Iteration 8, which
+- **A guest grows as it needs memory.** The guest's kernel describes every
+  page of the RAM it boots with, in 1/64 of it, which the container holds
+  for as long as it runs. So on runwhp's own kernel, a container with
+  512 MiB or more boots on 256 MiB, and runwhp plugs the rest into it
+  through a virtio-mem device as it needs it. init holds the container's
+  `memory.max` at `-m`, as Docker does, and its `memory.high` a little
+  under what the guest has: as the container crosses it, the kernel
+  throttles it for a moment and runwhp plugs a quarter more, 256 MiB at
+  least. Once the guest has had more than half its memory available for
+  30 s, runwhp unplugs all but what it uses and a quarter more. Inside the
+  container, `/proc/meminfo` shows what the guest has now, not `-m`.
+  With this machine's default of 7852 MiB, an idle alpine holds 88 MiB
+  rather than 284, an idle postgres 160 rather than 437, and ten idle
+  services of a compose project 1235 MiB rather than 3317. A guest on
+  another kernel, a volume server's and a helper's boot with all their
+  memory, as does every guest with `RUNWHP_VIRTIO_MEM=0`;
+  `RUNWHP_VIRTIO_MEM=1` lets a guest on another kernel that has virtio-mem
+  grow. `update -m` changes the memory of a running container whose guest
+  grows.
+- **Start-up.** Describing pages costs about 8 ms of start-up per GiB the
+  guest boots with. A container with the default memory runs `true` in
+  about 180 ms, one with `-m 512m` in about the same. Iteration 8, which
   committed all of a 512 MiB guest up front, took about 265 ms.
 - **Above 4 GiB.** Guest RAM runs up to the device windows at 3.25 GiB
   and goes on from 4 GiB, as on a PC.
@@ -1075,7 +1091,10 @@ for the container's `runwhp.exe` shows what it has taken.
   within about 15 s. The guest takes it again by touching it. A block is
   reported only once all of it is free, and pages the guest keeps, its own
   kernel's especially, end up scattered over the RAM it has used, so some
-  of what it frees stays with it.
+  of what it frees stays with it. runwhp's kernel compacts its memory once
+  each idle round, which gathers most of that into whole blocks: 180 s
+  after a `go build` of runwhp, its container holds 221 MiB rather than
+  1376.
 - **What a container uses.** `runwhp stats` shows, for each running
   container, its processors' time as a share of one (`200%` is two vCPUs
   kept busy), what its guest uses of its memory (all but what Linux counts
@@ -1088,10 +1107,10 @@ for the container's `runwhp.exe` shows what it has taken.
   has kept its processors idle, below 5% of one, for 30 s, runwhp's
   init reclaims a quarter of that cache every 5 s, and at least 64 MiB,
   down to 32 MiB, through the memory cgroup's `memory.reclaim`, and the
-  balloon gives what that frees back to Windows. Reading the files again costs little, since the layers, the
-  writable layer and volumes are files the host caches too. Becoming busy
-  again stops it. `RUNWHP_RECLAIM_IDLE` sets the idle time in seconds; `0`
-  turns it off.
+  balloon gives what that frees back to Windows. Reading the files again
+  costs little, since the layers, the writable layer and volumes are files
+  the host caches too. Becoming busy again stops it. `RUNWHP_RECLAIM_IDLE`
+  sets the idle time in seconds; `0` turns it off.
 
 ### Storage
 
