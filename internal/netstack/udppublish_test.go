@@ -100,7 +100,7 @@ func TestPublishUDP(t *testing.T) {
 	if len(pub) != 2 || pub[0].Protocol() != "udp" || pub[0].Random() || pub[1].Protocol() != "tcp" || pub[1].Random() {
 		t.Fatalf("published %v", pub)
 	}
-	if want := g.host.published[0].pc.LocalAddr().String(); pub[0].Host.String() != want {
+	if want := g.host.pub.socks[0].pc.LocalAddr().String(); pub[0].Host.String() != want {
 		t.Errorf("published %s, bound %s", pub[0].Host, want)
 	}
 

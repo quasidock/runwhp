@@ -32,63 +32,68 @@ func (f *udpFlowIn) Close() error {
 	return f.guest.Close()
 }
 
-// serveUDPPort carries datagrams from clients of a published UDP port to
-// the guest, each client in a flow of its own that ends when neither side
-// has sent anything for udpIdle, as Docker's proxy keeps them.
-func (s *Stack) serveUDPPort(pc *net.UDPConn, port uint16) {
-	defer s.loops.Done()
-	var mu sync.Mutex
-	flows := map[netip.AddrPort]*udpFlowIn{}
-	guest := tcpip.FullAddress{NIC: nicID, Addr: addr(s.cfg.Addresses.Guest), Port: port}
-	buf := make([]byte, 64<<10)
-	for {
-		n, client, err := pc.ReadFromUDPAddrPort(buf)
+// udpFlowKey names a client's flow to a published UDP port.
+type udpFlowKey struct {
+	port   uint16
+	client netip.AddrPort
+}
+
+// udpFlows are a stack's flows from clients of published UDP ports.
+type udpFlows struct {
+	mu    sync.Mutex
+	flows map[udpFlowKey]*udpFlowIn
+	count map[uint16]int // flows to each guest port
+}
+
+// datagramIn carries a datagram a client sent published UDP port pc to the
+// guest's port, in the client's flow, which ends when neither side has
+// sent anything for udpIdle, as Docker's proxy keeps them.
+func (s *Stack) datagramIn(pc *net.UDPConn, port uint16, client netip.AddrPort, data []byte) {
+	u := &s.udpIn
+	k := udpFlowKey{port, client}
+	u.mu.Lock()
+	f := u.flows[k]
+	if f == nil {
+		if u.count[port] >= udpFlowsPerPort {
+			u.mu.Unlock()
+			s.udpInDropped.Add(1)
+			return
+		}
+		guest := tcpip.FullAddress{NIC: nicID, Addr: addr(s.cfg.Addresses.Guest), Port: port}
+		c, err := gonet.DialUDP(s.stack, nil, &guest, ipv4.ProtocolNumber)
 		if err != nil {
-			if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return
-			}
-			s.cfg.Logf("reading on %s: %v", pc.LocalAddr(), err)
-			time.Sleep(10 * time.Millisecond)
-			continue
+			u.mu.Unlock()
+			s.cfg.Logf("published port %d/udp: %v", port, err)
+			return
 		}
-		mu.Lock()
-		f := flows[client]
-		if f == nil {
-			if len(flows) >= udpFlowsPerPort {
-				mu.Unlock()
-				s.udpInDropped.Add(1)
-				continue
-			}
-			c, err := gonet.DialUDP(s.stack, nil, &guest, ipv4.ProtocolNumber)
-			if err != nil {
-				mu.Unlock()
-				s.cfg.Logf("published port %d/udp: %v", port, err)
-				continue
-			}
-			f = &udpFlowIn{guest: c}
-			if !s.track(f) {
-				mu.Unlock()
-				c.Close()
-				return
-			}
-			f.last.Store(time.Now().UnixNano())
-			flows[client] = f
-			s.udpFlowsIn.Add(1)
-			go func() {
-				s.replyUDP(pc, f, client)
-				mu.Lock()
-				delete(flows, client)
-				mu.Unlock()
-				s.untrack(f)
-				f.Close()
-			}()
+		f = &udpFlowIn{guest: c}
+		if !s.track(f) {
+			u.mu.Unlock()
+			c.Close()
+			return
 		}
-		mu.Unlock()
 		f.last.Store(time.Now().UnixNano())
-		// A guest that is not listening yet answers port unreachable, which
-		// the flow's next read reports; it does not end the flow.
-		f.guest.Write(buf[:n])
+		if u.flows == nil {
+			u.flows, u.count = map[udpFlowKey]*udpFlowIn{}, map[uint16]int{}
+		}
+		u.flows[k] = f
+		u.count[port]++
+		s.udpFlowsIn.Add(1)
+		go func() {
+			s.replyUDP(pc, f, client)
+			u.mu.Lock()
+			delete(u.flows, k)
+			u.count[port]--
+			u.mu.Unlock()
+			s.untrack(f)
+			f.Close()
+		}()
 	}
+	u.mu.Unlock()
+	f.last.Store(time.Now().UnixNano())
+	// A guest that is not listening yet answers port unreachable, which
+	// the flow's next read reports; it does not end the flow.
+	f.guest.Write(data)
 }
 
 // replyUDP sends the guest's replies on a flow back to its client, until

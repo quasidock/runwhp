@@ -187,9 +187,14 @@ type Stack struct {
 	cancel context.CancelFunc
 	loops  sync.WaitGroup
 
-	dnsUDP    *gonet.UDPConn
-	dnsTCP    *gonet.TCPListener
-	published []publishedSocket // one for each of cfg.Publish, in its order
+	dnsUDP *gonet.UDPConn
+	dnsTCP *gonet.TCPListener
+	// pub serves cfg.Publish's ports, through this stack alone; nil for
+	// none.
+	pub *Publisher
+	// udpIn are the flows of published UDP ports' clients carried
+	// through this stack, whichever publisher's.
+	udpIn udpFlows
 
 	mu      sync.Mutex
 	closed  bool
@@ -260,9 +265,11 @@ func New(cfg Config) (*Stack, error) {
 		pings: make(chan struct{}, pingsInFlight)}
 
 	// Listeners first, so a busy port fails before anything else starts.
-	var err error
-	if s.published, err = listenPublished(cfg.Publish); err != nil {
-		return nil, err
+	if len(cfg.Publish) > 0 {
+		var err error
+		if s.pub, err = Publish(cfg.Publish, cfg.Logf); err != nil {
+			return nil, err
+		}
 	}
 
 	s.stack = stack.New(stack.Options{
@@ -275,23 +282,19 @@ func New(cfg Config) (*Stack, error) {
 	}
 	s.link = channel.New(inboundQueue, uint32(mtu+header.EthernetMinimumSize), tcpip.LinkAddress(cfg.Addresses.GatewayMAC[:]))
 	if err := s.setup(); err != nil {
-		s.closeListeners()
+		s.pub.Close()
 		s.stack.Destroy()
 		return nil, err
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 
-	s.loops.Add(4 + len(s.published))
+	s.loops.Add(4)
 	go s.inbound()
 	go s.outbound()
 	go s.serveDNSUDP()
 	go s.serveDNSTCP()
-	for i, ps := range s.published {
-		if ps.pc != nil {
-			go s.serveUDPPort(ps.pc, cfg.Publish[i].Guest)
-		} else {
-			go s.servePort(ps.ln, cfg.Publish[i].Guest)
-		}
+	if s.pub != nil {
+		s.pub.SetTarget(s)
 	}
 	return s, nil
 }
@@ -524,7 +527,7 @@ func (s *Stack) Close() {
 	s.mu.Unlock()
 
 	s.cancel()
-	s.closeListeners()
+	s.pub.Close()
 	for c := range closers {
 		c.Close()
 	}
@@ -549,21 +552,10 @@ func (s *Stack) Close() {
 // Published returns the ports the stack listens on, as they were bound:
 // one asked for as port 0 has the port the system chose.
 func (s *Stack) Published() []Port {
-	ps := make([]Port, 0, len(s.published))
-	for i, sock := range s.published {
-		p := s.cfg.Publish[i]
-		if port := sock.port(); port != 0 {
-			p.Host = netip.AddrPortFrom(p.Host.Addr(), port)
-		}
-		ps = append(ps, p)
+	if s.pub == nil {
+		return []Port{}
 	}
-	return ps
-}
-
-func (s *Stack) closeListeners() {
-	for _, ps := range s.published {
-		ps.close()
-	}
+	return s.pub.Ports()
 }
 
 // TraceStats summarises the stack's frames for RUNWHP_TRACE=net.
@@ -794,24 +786,7 @@ func (s *Stack) relayUDP(guest *gonet.UDPConn, dst netip.AddrPort) {
 	<-done
 }
 
-// servePort accepts host connections on a published port and carries each
-// to the guest.
-func (s *Stack) servePort(ln net.Listener, port uint16) {
-	defer s.loops.Done()
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return
-			}
-			s.cfg.Logf("accepting on %s: %v", ln.Addr(), err)
-			time.Sleep(10 * time.Millisecond)
-			continue
-		}
-		go s.publish(c, port)
-	}
-}
-
+// publish carries a connection to a published port to the guest's port.
 func (s *Stack) publish(c net.Conn, port uint16) {
 	ctx, cancel := context.WithTimeout(s.ctx, dialTimeout)
 	guest, err := gonet.DialContextTCP(ctx, s.stack, tcpip.FullAddress{NIC: nicID, Addr: addr(s.cfg.Addresses.Guest), Port: port}, ipv4.ProtocolNumber)
