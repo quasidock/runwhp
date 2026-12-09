@@ -18,7 +18,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"github.com/moby/go-archive"
+	"github.com/moby/go-archive/compression"
 	"github.com/moby/moby/api/types/build"
 	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/api/types/registry"
@@ -27,6 +27,7 @@ import (
 	"github.com/quasidock/runwhp/internal/dockerapi"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/untar"
 )
 
 // checkLogin logs in to the registry server with ac's credentials, as
@@ -212,9 +213,15 @@ func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Read
 	if err != nil {
 		return nil, badRequest("reading the build context: %v", err)
 	}
-	if err := archive.Untar(tr, dir, &archive.TarOptions{NoLchown: true}); err != nil {
+	// As go-archive's Untar, which decompresses once more if it can.
+	ctr, err := compression.DecompressStream(tr)
+	if err != nil {
 		return nil, badRequest("reading the build context: %v", err)
 	}
+	if err := untar.Unpack(ctr, dir, untar.Options{}); err != nil {
+		return nil, badRequest("reading the build context: %v", err)
+	}
+	ctr.Close()
 	tr.Close()
 
 	opts := rbuild.Options{Target: a.Target, NoCache: a.NoCache, NoNetwork: a.NoNetwork, Hosts: a.Hosts,
