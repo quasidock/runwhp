@@ -19,17 +19,13 @@ import (
 // and serves their files on guestspec.ArchivePort until the host stops
 // the machine.
 func serveLayers(spec *guestspec.Spec, ctl *controller) error {
-	serials := make([]string, spec.Layers)
-	for i := range serials {
-		serials[i] = guestspec.LayerSerial(i)
-	}
-	devices, err := waitDisks(serials)
+	layers, _, err := waitLayers(spec, nil)
 	if err != nil {
 		return err
 	}
 	roots := make([]string, spec.Layers)
 	for i := range roots {
-		if roots[i], err = mountLayer(i, devices[guestspec.LayerSerial(i)]); err != nil {
+		if roots[i], err = mountLayer(i, layers[i]); err != nil {
 			return err
 		}
 	}

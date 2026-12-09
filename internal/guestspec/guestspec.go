@@ -7,9 +7,12 @@
 // memory balloon, which only takes free page reporting; then one virtio
 // network device for each of Spec.Networks, with its MAC, in order; then,
 // when any Mount binds a share, a virtio-fs device tagged FSTag, and when any
-// binds a delegated share, one tagged FSTagDelegated; then one
-// read-only virtio block device per image layer, bottom layer first, each
-// with the serial LayerSerial(i); then, when Spec.Scratch is set, the
+// binds a delegated share, one tagged FSTagDelegated; then, with
+// Spec.LayerDisk, one read-only virtio block device holding every image
+// layer, with the serial LayersSerial, whose GUID partition table makes
+// partition i+1 layer i, or else one read-only virtio block device per
+// image layer, bottom layer first, each with the serial LayerSerial(i);
+// then, when Spec.Scratch is set, the
 // writable scratch disk, with the serial ScratchSerial; then one writable
 // disk per named volume, with the serial VolumeSerial(i). Init finds disks
 // by serial, not by the order they appear in.
@@ -66,6 +69,10 @@ const (
 // LayerSerial is the virtio-blk serial of layer i (0 is the bottom layer).
 func LayerSerial(i int) string { return fmt.Sprintf("layer%d", i) }
 
+// LayersSerial is the virtio-blk serial of the disk that holds every
+// layer, with Spec.LayerDisk: partition i+1 is layer i.
+const LayersSerial = "layers"
+
 // ScratchSerial is the virtio-blk serial of the scratch disk.
 const ScratchSerial = "scratch"
 
@@ -106,6 +113,9 @@ type Spec struct {
 	// Hosts are extra /etc/hosts lines, "ADDRESS NAME".
 	Hosts  []string `json:"hosts,omitempty"`
 	Layers int      `json:"layers"`
+	// LayerDisk says the layers are partitions of one disk, LayersSerial,
+	// rather than a disk each.
+	LayerDisk bool `json:"layerDisk,omitempty"`
 	// Scratch says the writable layer goes on the scratch disk.
 	Scratch bool `json:"scratch,omitempty"`
 	// KeepLayer says the scratch disk outlives the run: what is written to

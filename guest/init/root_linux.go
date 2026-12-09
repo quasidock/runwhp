@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -79,26 +80,19 @@ func waitDisks(serials []string) (map[string]string, error) {
 // mountRoot mounts each layer read-only and stacks them under an overlay
 // whose writable upper layer is the scratch disk, or a tmpfs without one.
 func mountRoot(spec *guestspec.Spec) error {
-	serials := make([]string, spec.Layers)
-	for i := range serials {
-		serials[i] = guestspec.LayerSerial(i)
-	}
+	var serials []string
 	if spec.Scratch {
 		serials = append(serials, guestspec.ScratchSerial)
 	}
-	devices, err := waitDisks(serials)
+	layers, devices, err := waitLayers(spec, serials)
 	if err != nil {
 		return err
 	}
 	stamp("disks found")
 
-	lower := make([]string, 0, spec.Layers)
-	for i := spec.Layers - 1; i >= 0; i-- {
-		dir, err := mountLayer(i, devices[guestspec.LayerSerial(i)])
-		if err != nil {
-			return err
-		}
-		lower = append(lower, dir)
+	lower, err := mountLayers(layers)
+	if err != nil {
+		return err
 	}
 	if len(lower) == 0 {
 		os.MkdirAll("/layers/empty", 0o755)
@@ -179,6 +173,117 @@ func mountRoot(spec *guestspec.Spec) error {
 	}
 	openLayerRoots(lower)
 	return nil
+}
+
+// waitLayers waits for the layers' devices, and the disks with the other
+// serials, and returns each layer's device, bottom first, and the disks
+// by serial. With spec.LayerDisk, layer i is partition i+1 of the disk
+// LayersSerial, which Linux lists once it has read the disk's table.
+func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]string, error) {
+	serials := others
+	if spec.LayerDisk {
+		if spec.Layers > 0 {
+			serials = append(serials, guestspec.LayersSerial)
+		}
+	} else {
+		for i := range spec.Layers {
+			serials = append(serials, guestspec.LayerSerial(i))
+		}
+	}
+	devices, err := waitDisks(serials)
+	if err != nil {
+		return nil, nil, err
+	}
+	layers := make([]string, spec.Layers)
+	if !spec.LayerDisk {
+		for i := range layers {
+			layers[i] = devices[guestspec.LayerSerial(i)]
+		}
+		return layers, devices, nil
+	}
+	if spec.Layers == 0 {
+		return layers, devices, nil
+	}
+	disk := filepath.Base(devices[guestspec.LayersSerial])
+	for i := range layers {
+		layers[i] = fmt.Sprintf("/dev/%s%d", disk, i+1)
+	}
+	// Partitions come in order, so the last one there means all are.
+	last := fmt.Sprintf("/sys/block/%s/%s%d", disk, disk, spec.Layers)
+	ready := func() bool {
+		if _, err := os.Stat(last); err != nil {
+			return false
+		}
+		_, err := os.Stat(layers[spec.Layers-1])
+		return err == nil
+	}
+	if !poll(5*time.Second, ready) {
+		parts, _ := filepath.Glob(fmt.Sprintf("/sys/block/%s/%s*", disk, disk))
+		return nil, nil, fmt.Errorf("the layers' disk %s has %d partitions, not %d", disk, len(parts), spec.Layers)
+	}
+	return layers, devices, nil
+}
+
+// layerJobs is how many layers are mounted, or looked in, at once.
+const layerJobs = 16
+
+// mountLayers mounts each layer's device, bottom first in devs, read-only,
+// and returns their directories top first, as overlayfs takes them. They
+// are mounted several at once, as each mount waits on reads of its disk,
+// and then each looks up the files bindEtc will, so that the overlay finds
+// them in the cache rather than reading each layer's disk in turn.
+func mountLayers(devs []string) ([]string, error) {
+	// Mounting many layers leaves the kernel needing an RCU grace period,
+	// which whatever next waits for one, a lookup in /proc or the network's
+	// configuration, waited for: 8-16 ms with 50 layers, and more with
+	// more. Expedited, it takes well under one. openMemFiles ends it, once
+	// it has mounted the cgroup hierarchy; a server's guest keeps it, as it
+	// lives a moment.
+	if len(devs) > 1 {
+		openRCUExpedited()
+		if storage.rcuExpedited >= 0 {
+			syscall.Write(storage.rcuExpedited, []byte("1"))
+		}
+	}
+	dirs := make([]string, len(devs))
+	errs := make([]error, len(devs))
+	parallel(len(devs), func(i int) {
+		if dirs[i], errs[i] = mountLayer(i, devs[i]); errs[i] != nil {
+			return
+		}
+		for _, name := range etcFiles {
+			os.Lstat(filepath.Join(dirs[i], "etc", name))
+		}
+	})
+	lower := make([]string, 0, len(devs))
+	for i := len(devs) - 1; i >= 0; i-- {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+		lower = append(lower, dirs[i])
+	}
+	return lower, nil
+}
+
+// parallel calls f(i) for each i below n, layerJobs at a time, and returns
+// once all have returned.
+func parallel(n int, f func(int)) {
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range min(n, layerJobs) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				f(i)
+			}
+		}()
+	}
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
 }
 
 // mountLayer mounts layer i's disk, dev, read-only at /layers/<i>.

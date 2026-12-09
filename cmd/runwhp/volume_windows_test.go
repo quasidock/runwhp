@@ -351,7 +351,9 @@ func TestParseMountsDelegated(t *testing.T) {
 		t.Errorf("delegated shares %q, want /b and /d", delegated)
 	}
 
-	// The two file systems are a device each.
+	// The two file systems are a device each, as is each layer on a disk of
+	// its own.
+	t.Setenv("RUNWHP_LAYER_DISK", "0")
 	cfg := &container.Config{Shares: plan.shares, CPUs: 4, LayerFiles: make([]string, vm.MaxDevices(4)-6)}
 	if err := vmm.CheckDevices(cfg, 0); err != nil {
 		t.Errorf("layers that fit refused: %v", err)

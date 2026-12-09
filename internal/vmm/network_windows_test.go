@@ -111,8 +111,9 @@ func TestOpenUserNetworks(t *testing.T) {
 	}
 }
 
-// Each network takes a device.
+// Each network takes a device; so does each layer, on a disk of its own.
 func TestCheckDevicesNetworks(t *testing.T) {
+	t.Setenv("RUNWHP_LAYER_DISK", "0")
 	nets := make([]container.Attachment, 3)
 	cfg := &container.Config{Network: true, Networks: nets, CPUs: 2, LayerFiles: make([]string, vm.MaxDevices(2)-7)}
 	if err := CheckDevices(cfg, 0); err != nil {
@@ -128,8 +129,10 @@ func TestCheckDevicesNetworks(t *testing.T) {
 	}
 }
 
-// An image of 127 layers, Docker's most, fits a guest with two vCPUs or more.
+// With a disk for each layer, an image of 127 layers, Docker's most, fits a
+// guest with two vCPUs or more.
 func TestCheckDevicesCPUs(t *testing.T) {
+	t.Setenv("RUNWHP_LAYER_DISK", "0")
 	for _, c := range []struct {
 		cpus, layers int
 		want         string // in the error
@@ -151,6 +154,28 @@ func TestCheckDevicesCPUs(t *testing.T) {
 		if err == nil || !strings.HasSuffix(err.Error(), "; --cpus 2 would make room") {
 			t.Errorf("127 layers with one vCPU: %v", err)
 		}
+	}
+}
+
+// On one disk, the layers are one device however many there are, and the
+// rest still count.
+func TestCheckDevicesLayerDisk(t *testing.T) {
+	t.Setenv("RUNWHP_LAYER_DISK", "")
+	for _, layers := range []int{1, 127, 500} {
+		cfg := &container.Config{Network: true, CPUs: 1, LayerFiles: make([]string, layers)}
+		if err := CheckDevices(cfg, 0); err != nil {
+			t.Errorf("%d layers with one vCPU: %v", layers, err)
+		}
+	}
+	// The console, the vsock device, the balloon, the writable layer, the
+	// network and the layers' disk: 6 of 100.
+	cfg := &container.Config{Network: true, CPUs: 1, LayerFiles: make([]string, 127)}
+	if err := CheckDevices(cfg, vm.MaxDevices(1)-6); err != nil {
+		t.Errorf("volumes that fit refused: %v", err)
+	}
+	err := CheckDevices(cfg, vm.MaxDevices(1)-5)
+	if err == nil || !strings.HasPrefix(err.Error(), "too many devices: the image's layers, the network, 95 volumes,") {
+		t.Errorf("one volume too many: %v", err)
 	}
 }
 

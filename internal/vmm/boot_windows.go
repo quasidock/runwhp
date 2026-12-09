@@ -238,7 +238,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 
 	spec := guestspec.Spec{
 		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
-		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: len(storage.layers), Scratch: lr.file != nil, KeepLayer: keep,
+		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: storage.layerCount, LayerDisk: storage.layerDisk, Scratch: lr.file != nil, KeepLayer: keep,
 		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs,
 		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
@@ -548,13 +548,17 @@ func spreadQueues(devices []virtio.Device, cpus int) {
 
 // containerStorage is what a container's guest stores its files on, as
 // devices, in the order it numbers them: the shares' file systems, the
-// delegated shares' second, one disk per layer, bottom first, the writable
-// layer, and the volumes.
+// delegated shares' second, the layers' disk, or with LayerDisk off one disk
+// per layer, bottom first, the writable layer, and the volumes.
 type containerStorage struct {
-	fs      []virtio.Device
-	layers  []virtio.Device
-	scratch virtio.Device
-	volumes []virtio.Device
+	fs     []virtio.Device
+	layers []virtio.Device
+	// layerCount is how many layers there are; with layerDisk, they are
+	// partitions of the one disk in layers.
+	layerCount int
+	layerDisk  bool
+	scratch    virtio.Device
+	volumes    []virtio.Device
 	// shared lists the volumes served by their servers, whose devices are
 	// virtio-fs rather than disks; direct names those whose disks the
 	// container has.
@@ -677,20 +681,55 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		}
 		s.fs = append(s.fs, &virtio.Fs{Tag: tag, Handler: server})
 	}
-	for i, path := range layerFiles {
+	layers, one, err := openLayers(layerFiles, &s.closers)
+	if err != nil {
+		return nil, err
+	}
+	s.layers, s.layerCount, s.layerDisk = layers, len(layerFiles), one
+	return s, nil
+}
+
+// LayerDisk says whether a guest's layers go on one disk, each a partition
+// of it, rather than on a disk each: unless RUNWHP_LAYER_DISK is 0.
+func LayerDisk() bool { return os.Getenv("RUNWHP_LAYER_DISK") != "0" }
+
+// openLayers opens the layers' files, bottom first, read-only, and returns
+// their devices: one disk, with one partition for each layer, or with
+// LayerDisk off, a disk each; and whether they are on one. What it opened
+// goes on closers.
+func openLayers(paths []string, closers *[]func()) ([]virtio.Device, bool, error) {
+	if len(paths) == 0 {
+		return nil, false, nil
+	}
+	one := LayerDisk()
+	var devices []virtio.Device
+	var parts []disk.GPTPart
+	for i, path := range paths {
 		f, err := disk.Open(path, disk.ReadOnly)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		s.closers = append(s.closers, func() { f.Close() })
+		*closers = append(*closers, func() { f.Close() })
 		size, err := f.Size()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		s.layers = append(s.layers, &virtio.Blk{File: f, Sectors: uint64(size) / 512, ReadOnly: true,
+		if one {
+			parts = append(parts, disk.GPTPart{Name: guestspec.LayerSerial(i), File: f, Size: size})
+			continue
+		}
+		devices = append(devices, &virtio.Blk{File: f, Sectors: uint64(size) / 512, ReadOnly: true,
 			Serial: guestspec.LayerSerial(i)})
 	}
-	return s, nil
+	if !one {
+		return devices, false, nil
+	}
+	g, err := disk.NewGPT(parts)
+	if err != nil {
+		return nil, false, fmt.Errorf("the layers' disk: %w", err)
+	}
+	return []virtio.Device{&virtio.Blk{File: g, Sectors: uint64(g.Size()) / 512, ReadOnly: true,
+		Serial: guestspec.LayersSerial}}, true, nil
 }
 
 // setScratch adds the writable layer, f, of size bytes; flush offers the

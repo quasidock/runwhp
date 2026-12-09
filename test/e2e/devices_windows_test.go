@@ -19,7 +19,8 @@ import (
 )
 
 // TestManyLayers takes an image of 126 layers through load, run, build and
-// commit, each of which makes 127, Docker's most, and save.
+// commit, each of which makes 127, Docker's most, and save. On one disk, the
+// layers fit a guest of one vCPU.
 func TestManyLayers(t *testing.T) {
 	parallel(t)
 	s := newOwnStore(t)
@@ -45,11 +46,11 @@ func TestManyLayers(t *testing.T) {
 
 	count := []string{"sh", "-c", "ls /many | wc -l; cat /many/l124 /new"}
 	s.ok("build", "-t", "many:built", buildDir(t, map[string]string{"Dockerfile": "FROM many:126\nRUN echo built > /new\n"}))
-	if got := s.ok(append(runArgs("--cpus", cpus(t, 2), "many:built"), count...)...).stdout; got != "125\n124built\n" {
+	if got := s.ok(append(runArgs("--cpus", "1", "many:built"), count...)...).stdout; got != "125\n124built\n" {
 		t.Errorf("the image built: %q", got)
 	}
 
-	s.ok(append(keepArgs("--cpus", cpus(t, 2), "--name", "many", "many:126"), "sh", "-c", "echo committed > /new")...)
+	s.ok(append(keepArgs("--cpus", "1", "--name", "many", "many:126"), "sh", "-c", "echo committed > /new")...)
 	s.ok("commit", "many", "many:committed")
 	saved := filepath.Join(dir, "saved.tar")
 	s.ok("save", "-o", saved, "many:committed")
@@ -59,15 +60,19 @@ func TestManyLayers(t *testing.T) {
 	if ls, _ := img.Layers(); len(ls) != 127 {
 		t.Errorf("the saved image has %d layers, want 127", len(ls))
 	}
-	if got := s.ok(append(runArgs("--cpus", cpus(t, 2), "many:committed"), count...)...).stdout; got != "125\n124committed\n" {
+	if got := s.ok(append(runArgs("--cpus", "1", "many:committed"), count...)...).stdout; got != "125\n124committed\n" {
 		t.Errorf("the image committed: %q", got)
 	}
 
-	// One vCPU has too few interrupt vectors, and says so before anything
-	// starts.
-	r := s.cli("", runArgs("--cpus", "1", "many:126", "true")...)
+	// With a disk for each layer, one vCPU has too few interrupt vectors,
+	// and says so before anything starts; two have enough.
+	off := []string{"RUNWHP_LAYER_DISK=0"}
+	r := s.cliEnv(off, runArgs("--cpus", "1", "many:126", "true")...)
 	if r.code != 125 || !strings.Contains(r.stderr, "room for 100 with 1 vCPU") {
-		t.Errorf("with one vCPU: exit %d, stderr %q", r.code, r.stderr)
+		t.Errorf("a disk for each layer, with one vCPU: exit %d, stderr %q", r.code, r.stderr)
+	}
+	if r := s.cliEnv(off, append(runArgs("--cpus", cpus(t, 2), "many:committed"), count...)...); r.code != 0 || r.stdout != "125\n124committed\n" {
+		t.Errorf("a disk for each layer, with two vCPUs: exit %d, %q, stderr %q", r.code, r.stdout, r.stderr)
 	}
 }
 
