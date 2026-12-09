@@ -301,9 +301,14 @@ func (s *Store) Pull(ctx context.Context, ref string) (*Image, error) {
 			s.event(PullEvent{Layer: diffID, Phase: PullWaiting})
 		}
 	}
+	repo := r.Context()
 	for i, l := range layers {
 		diffID := cf.RootFS.DiffIDs[i].String()
-		if diffID == layer.EmptyDiffID || s.Layers.Has(diffID) {
+		if diffID == layer.EmptyDiffID {
+			continue
+		}
+		if s.Layers.Has(diffID) {
+			s.knownSource(repo, l, diffID)
 			continue
 		}
 		wg.Add(1)
@@ -311,7 +316,7 @@ func (s *Store) Pull(ctx context.Context, ref string) (*Image, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if err := s.fetchLayer(ctx, l, diffID); err != nil {
+			if err := s.fetchLayer(ctx, repo, l, diffID); err != nil {
 				mu.Lock()
 				if firstErr == nil {
 					firstErr = err
@@ -336,32 +341,30 @@ func (s *Store) Pull(ctx context.Context, ref string) (*Image, error) {
 	return img, nil
 }
 
-func (s *Store) fetchLayer(ctx context.Context, l v1.Layer, diffID string) error {
+// fetchLayer fetches the layer l of repo, whose diffID is diffID, and
+// stores it, and its blob as a source of it once both digests have been
+// checked.
+func (s *Store) fetchLayer(ctx context.Context, repo name.Repository, l v1.Layer, diffID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	size, _ := l.Size()
 	s.progressf("  %.19s  fetching %.1f MB and converting to ext4", diffID, float64(size)/1e6)
-	if s.Events == nil {
-		rc, err := l.Uncompressed()
-		if err != nil {
-			return fmt.Errorf("layer %s: %w", diffID, err)
-		}
-		defer rc.Close()
-		_, err = s.Layers.Put(diffID, rc)
-		return err
-	}
-	// The compressed bytes are counted as they come, for the client's
-	// progress, and decompressed here.
+	// The compressed bytes are hashed as they come, and counted, for a
+	// client's progress, and decompressed here.
 	compressed, err := l.Compressed()
 	if err != nil {
 		return fmt.Errorf("layer %s: %w", diffID, err)
 	}
 	defer compressed.Close()
-	counted := &progressReader{r: compressed, report: func(n int64) {
-		s.event(PullEvent{Layer: diffID, Phase: PullDownloading, Current: n, Total: size})
-	}}
-	rc, err := Decompress(counted)
+	h := sha256.New()
+	var r io.Reader = io.TeeReader(compressed, h)
+	if s.Events != nil {
+		r = &progressReader{r: r, report: func(n int64) {
+			s.event(PullEvent{Layer: diffID, Phase: PullDownloading, Current: n, Total: size})
+		}}
+	}
+	rc, err := Decompress(r)
 	if err != nil {
 		return fmt.Errorf("layer %s: %w", diffID, err)
 	}
@@ -369,8 +372,43 @@ func (s *Store) fetchLayer(ctx context.Context, l v1.Layer, diffID string) error
 	if _, err := s.Layers.Put(diffID, rc); err != nil {
 		return err
 	}
+	// What follows the compressed stream's end, if anything, is part of
+	// the blob, and of its digest.
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		return fmt.Errorf("layer %s: %w", diffID, err)
+	}
+	digest, _ := l.Digest()
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got == digest.String() {
+		mt, _ := l.MediaType()
+		n, _ := l.Size()
+		if err := s.Layers.AddSource(diffID, layer.Source{Digest: got, Size: n, MediaType: string(mt),
+			Registry: repo.RegistryStr(), Repository: repo.RepositoryStr()}); err != nil {
+			s.progressf("  %.19s  not recording its source: %v", diffID, err)
+		}
+	}
 	s.event(PullEvent{Layer: diffID, Phase: PullDone})
 	return nil
+}
+
+// knownSource records repo as a source of the layer l, which the store has
+// already, when the blob l names is one recorded for it: then both its
+// digests were checked as it was fetched before. A blob of the layer that
+// was never fetched, compressed otherwise, is not recorded.
+func (s *Store) knownSource(repo name.Repository, l v1.Layer, diffID string) {
+	digest, err := l.Digest()
+	if err != nil {
+		return
+	}
+	srcs, _ := s.Layers.Sources(diffID)
+	for _, src := range srcs {
+		if src.Digest == digest.String() {
+			if src.Registry != repo.RegistryStr() || src.Repository != repo.RepositoryStr() {
+				src.Registry, src.Repository = repo.RegistryStr(), repo.RepositoryStr()
+				s.Layers.AddSource(diffID, src)
+			}
+			return
+		}
+	}
 }
 
 func (s *Store) writeRecord(r name.Reference, img *Image) error {
