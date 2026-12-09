@@ -59,6 +59,10 @@ func openRoot(ctx context.Context, store *container.Store, root, ref string) (*r
 		default:
 			lock, err := store.Lock(c)
 			if err == nil {
+				if err := lock.ServeFiles(); err != nil {
+					lock.Close()
+					return nil, err
+				}
 				// Nothing can start it now. Its state, as it is now.
 				if cur, err := store.Get(c.ID); err == nil {
 					c = cur
@@ -120,16 +124,23 @@ func pipeRoot(root string, c *container.Container, ref string) *rootClient {
 func (rc *rootClient) close() { rc.release() }
 
 // busyOrStarted tells, once a start found c's lock held, whether another
-// runwhp started it, which then records it as being created at once, or a
-// cp, export, diff or commit holds it, which leaves it stopped.
+// runwhp started it or a cp, export, diff or commit holds it, which says
+// so. Another start records the container as being created, then
+// running, and a run of `true` may be over before a look: a run since c
+// was read counts too. Under load, either may say so late, so it looks
+// while the lock is held, for up to 10 s; a lock let go with nothing
+// started was a cp's.
 func busyOrStarted(store *container.Store, c *container.Container) error {
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	busy := container.Refuse(container.ErrBusy, "container %s is busy: a cp, export, diff or commit is using it", c.Short())
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		cur, err := store.Get(c.ID)
-		if err != nil || cur.State.Active() {
+		if err != nil || cur.State.Active() || !cur.State.StartedAt.Equal(c.State.StartedAt) || !cur.State.FinishedAt.Equal(c.State.FinishedAt) {
 			return nil
 		}
+		if cur.ServingFiles() || !cur.Locked() || time.Now().After(deadline) {
+			return busy
+		}
 	}
-	return container.Refuse(container.ErrBusy, "container %s is busy: a cp, export, diff or commit is using it", c.Short())
 }
 
 // settled waits while c is being created, by a create or by another start

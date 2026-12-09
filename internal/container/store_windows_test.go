@@ -425,6 +425,47 @@ func TestEndedWhileLocked(t *testing.T) {
 	}
 }
 
+// TestServingFiles marks a lock held for a container's files: the mark
+// lasts while the lock does, and a mark left by a holder that ended without
+// closing its lock is cleared by the next lock.
+func TestServingFiles(t *testing.T) {
+	s := Open(testRoot(t))
+	c := mustCreate(t, s, "", "")
+	l, err := s.Lock(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ServingFiles() {
+		t.Error("serving files before ServeFiles")
+	}
+	if err := l.ServeFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.ServingFiles() {
+		t.Error("not serving files after ServeFiles")
+	}
+	l.Close()
+	if c.ServingFiles() {
+		t.Error("serving files after Close")
+	}
+	// A mark left behind says nothing without the lock, and goes with
+	// the next one.
+	if err := os.WriteFile(c.filesPath(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c.ServingFiles() {
+		t.Error("a stale mark counts without the lock")
+	}
+	l, err = s.Lock(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if c.ServingFiles() {
+		t.Error("a stale mark counts under a new lock")
+	}
+}
+
 // TestRemoveWhileHeld removes a container whose directory something opens
 // once it is moved aside, as a scanner may, not sharing its deletion: the
 // container is gone, and what is left of it waits in the trash.

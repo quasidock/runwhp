@@ -101,6 +101,17 @@ func (c *Container) LogPaths() []string {
 
 func (c *Container) lockPath() string { return filepath.Join(c.dir, "lock") }
 
+// filesPath is the file that says the container's lock is held to serve
+// its files, by a cp, export, diff or commit, not to run it.
+func (c *Container) filesPath() string { return filepath.Join(c.dir, "files-held") }
+
+// ServingFiles reports whether a cp, export, diff or commit holds the
+// container's lock, as Lock.ServeFiles says.
+func (c *Container) ServingFiles() bool {
+	_, err := os.Stat(c.filesPath())
+	return err == nil && c.Locked()
+}
+
 // Locked reports whether a runwhp holds the container's lock, which is to
 // say it has a VM.
 func (c *Container) Locked() bool {
@@ -619,8 +630,9 @@ func (s *Store) Referencing(volumeName string) ([]*Container, error) {
 
 // Lock is a container's lock, held by the runwhp that runs it.
 type Lock struct {
-	c *Container
-	h windows.Handle
+	c     *Container
+	h     windows.Handle
+	files bool // ServeFiles said so
 }
 
 // Lock takes c's lock, or returns ErrRunning if another runwhp holds it.
@@ -648,7 +660,21 @@ func (s *Store) lock(c *Container, retry bool) (*Lock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("locking container %s: %w", c.Short(), err)
 	}
+	// A holder that ended without closing the lock left it.
+	os.Remove(c.filesPath())
 	return &Lock{c: c, h: h}, nil
+}
+
+// ServeFiles says, until the lock is closed, that it is held to serve the
+// container's files rather than to run it: a start that finds the lock
+// held then knows at once that it is refused, rather than that another
+// start won.
+func (l *Lock) ServeFiles() error {
+	if err := os.WriteFile(l.c.filesPath(), nil, 0o644); err != nil {
+		return err
+	}
+	l.files = true
+	return nil
 }
 
 // WriteState records st as the container's state.
@@ -715,6 +741,10 @@ func (s *Store) AdoptLock(c *Container, h windows.Handle) (*Lock, error) {
 func (l *Lock) Close() error {
 	if l == nil || l.h == 0 {
 		return nil
+	}
+	if l.files {
+		os.Remove(l.c.filesPath())
+		l.files = false
 	}
 	err := windows.CloseHandle(l.h)
 	l.h = 0
