@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -89,12 +90,32 @@ func (s *Store) Ensure(ctx context.Context, p Pin, allowFetch bool) (string, err
 	if err != nil {
 		return "", fmt.Errorf("pulling kernel %s: %w", p, err)
 	}
-	if err := s.store(blob, layer, dst); err != nil {
+	// A download cut short, as a CDN resetting the connection cuts one, is
+	// tried again, as Docker's daemon tries a layer's again.
+	for try := 1; ; try++ {
+		err = s.store(blob, layer, dst)
+		var cut errDownload
+		if err == nil || !errors.As(err, &cut) || try == fetchTries || ctx.Err() != nil {
+			break
+		}
+		s.progressf("  %.19s  %v; trying again", layer.Digest, cut.error)
+		time.Sleep(time.Duration(try) * time.Second)
+	}
+	if err != nil {
 		return "", fmt.Errorf("pulling kernel %s: %w", p, err)
 	}
 	s.progressf("pulled kernel %s (%s)", p, p.Digest)
 	return dst, nil
 }
+
+// fetchTries is how many times a kernel's download is tried.
+const fetchTries = 3
+
+// errDownload is a download that failed as it was read, which another try
+// may get whole.
+type errDownload struct{ error }
+
+func (e errDownload) Unwrap() error { return e.error }
 
 // bzImageLayer checks that a manifest is runwhp's kernel artifact and
 // returns the descriptor of its bzImage.
@@ -126,12 +147,12 @@ func bzImageLayer(manifest []byte) (v1.Descriptor, error) {
 func (s *Store) store(blob v1.Layer, want v1.Descriptor, dst string) error {
 	rc, err := blob.Compressed()
 	if err != nil {
-		return err
+		return errDownload{err}
 	}
 	defer rc.Close()
 	data, err := io.ReadAll(io.LimitReader(rc, want.Size+1))
 	if err != nil {
-		return err
+		return errDownload{err}
 	}
 	sum := sha256.Sum256(data)
 	if int64(len(data)) != want.Size || hex.EncodeToString(sum[:]) != want.Digest.Hex {

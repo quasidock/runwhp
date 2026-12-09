@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -166,6 +167,49 @@ func TestEnsure(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Join(s.Root, "tmp")); len(entries) != 0 {
 		t.Errorf("left %d files in tmp", len(entries))
+	}
+}
+
+// A download cut short is tried again, up to fetchTries times.
+func TestEnsureRetries(t *testing.T) {
+	for _, c := range []struct {
+		cuts int
+		ok   bool
+	}{{2, true}, {fetchTries, false}} {
+		var cuts atomic.Int64
+		cuts.Store(int64(c.cuts))
+		host, _ := testRegistry(t, func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") && cuts.Add(-1) >= 0 {
+					// Half the bzImage, then the connection closed.
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, r)
+					body := rec.Body.Bytes()
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+					w.WriteHeader(http.StatusOK)
+					w.Write(body[:len(body)/2])
+					if hj, ok := w.(http.Hijacker); ok {
+						if conn, _, err := hj.Hijack(); err == nil {
+							conn.Close()
+						}
+					}
+					return
+				}
+				h.ServeHTTP(w, r)
+			})
+		})
+		a := testArtifact()
+		pin := publish(t, host, a)
+		s := Open(t.TempDir())
+		var progress bytes.Buffer
+		s.Progress = &progress
+		_, err := s.Ensure(context.Background(), pin, true)
+		if c.ok && err != nil || !c.ok && err == nil {
+			t.Errorf("%d cut: %v\n%s", c.cuts, err, progress.String())
+		}
+		if got := strings.Count(progress.String(), "trying again"); got != min(c.cuts, fetchTries-1) {
+			t.Errorf("%d cut: tried again %d times\n%s", c.cuts, got, progress.String())
+		}
 	}
 }
 
