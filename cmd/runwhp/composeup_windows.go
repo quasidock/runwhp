@@ -1221,6 +1221,9 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 			if err := ask(context.Background(), c.store, ct, container.Request{Op: container.OpKill, Signal: sig}, 10*time.Second); err != nil {
 				return err
 			}
+			if sig == guestspec.SIGKILL {
+				waitKilled(c.store, ct.ID, 10*time.Second)
+			}
 			c.event("Container", ct.Name, "Killed")
 			return nil
 		})
@@ -1238,6 +1241,18 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 		})
 	}
 	return 0
+}
+
+// waitKilled waits up to d for a container sent SIGKILL to stop running, as
+// Docker's daemon does before its kill returns, so that what comes next
+// finds it ended; a restart policy may start it again.
+func waitKilled(store *container.Store, id string, d time.Duration) {
+	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		ct, err := store.Get(id)
+		if err != nil || ct.State.Status != container.Running {
+			return
+		}
+	}
 }
 
 func (c *composeCtx) cmdRm(args []string) int {
