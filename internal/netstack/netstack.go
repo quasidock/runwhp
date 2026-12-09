@@ -148,8 +148,8 @@ type Config struct {
 	// host.
 	Refuse []netip.Prefix
 	// HostGateway makes connections to the gateway address, or the default
-	// network's, reach the host's 127.0.0.1. Without it the gateway refuses
-	// them.
+	// network's, reach the host's loopback: 127.0.0.1, or ::1 for a port
+	// only ::1 or :: listens on. Without it the gateway refuses them.
 	HostGateway bool
 	// Publish lists guest ports to listen for on the host.
 	Publish []Port
@@ -629,8 +629,9 @@ func (s *Stack) outbound() {
 // those Refuse lists, and addresses that would otherwise end up on the
 // host's loopback or broadcast. Root in the guest can address packets to
 // 127.0.0.1, so loopback is refused here rather than trusted to the guest's
-// routing.
-func (s *Stack) target(a tcpip.Address, port uint16) (netip.AddrPort, bool) {
+// routing. A flow to the gateway goes to whichever of the host's loopback
+// addresses listens on its port, for udp or TCP.
+func (s *Stack) target(a tcpip.Address, port uint16, udp bool) (netip.AddrPort, bool) {
 	if port == 0 {
 		return netip.AddrPort{}, false
 	}
@@ -638,8 +639,16 @@ func (s *Stack) target(a tcpip.Address, port uint16) (netip.AddrPort, bool) {
 	if !ok {
 		return netip.AddrPort{}, false
 	}
+	if ip.IsLoopback() {
+		// Only the gateway maps to the loopback: targetAddr refuses it
+		// otherwise.
+		ip = loopbackFor(udp, port)
+	}
 	return netip.AddrPortFrom(ip, port), true
 }
+
+// loopbackFor is hostLoopback; tests replace it.
+var loopbackFor = hostLoopback
 
 // targetAddr is target for the address alone, as for a ping.
 func (s *Stack) targetAddr(a tcpip.Address) (netip.Addr, bool) {
@@ -671,7 +680,7 @@ func (s *Stack) targetAddr(a tcpip.Address) (netip.Addr, bool) {
 // own.
 func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 	id := r.ID()
-	dst, ok := s.target(id.LocalAddress, id.LocalPort)
+	dst, ok := s.target(id.LocalAddress, id.LocalPort, false)
 	if !ok {
 		s.refused.Add(1)
 		r.Complete(true)
@@ -703,7 +712,7 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 // Returning false makes the stack answer with port unreachable.
 func (s *Stack) forwardUDP(r *udp.ForwarderRequest) bool {
 	id := r.ID()
-	dst, ok := s.target(id.LocalAddress, id.LocalPort)
+	dst, ok := s.target(id.LocalAddress, id.LocalPort, true)
 	if !ok {
 		s.refused.Add(1)
 		return false

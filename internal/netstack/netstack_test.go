@@ -222,9 +222,22 @@ func TestTarget(t *testing.T) {
 		{on, "255.255.255.255:67", ""},
 		{on, "1.1.1.1:0", ""},
 	}
+	real := loopbackFor
+	defer func() { loopbackFor = real }()
+	loopbackFor = func(udp bool, port uint16) netip.Addr {
+		if port == 8086 {
+			return netip.IPv6Loopback()
+		}
+		return netip.MustParseAddr("127.0.0.1")
+	}
+	cases = append(cases, struct {
+		s    *Stack
+		dst  string
+		want string
+	}{on, "10.0.2.2:8086", "[::1]:8086"})
 	for _, c := range cases {
 		ap := netip.MustParseAddrPort(c.dst)
-		got, ok := c.s.target(addr(ap.Addr()), ap.Port())
+		got, ok := c.s.target(addr(ap.Addr()), ap.Port(), false)
 		if (c.want == "") == ok || (ok && got.String() != c.want) {
 			t.Errorf("target(%s, gateway %v) = %v %v, want %q", c.dst, c.s.cfg.HostGateway, got, ok, c.want)
 		}
