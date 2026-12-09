@@ -6,6 +6,7 @@ no DOCKER_HOST and a DOCKER_CONFIG whose current context names it. It
 prints each failure and exits 1 if there was any.
 """
 
+import logging
 import os
 import socket
 import sys
@@ -13,6 +14,10 @@ import tempfile
 import time
 
 import docker
+
+# Each request, timed, to stderr, which the test shows if it fails: one
+# that does not answer is the one after the last.
+logging.basicConfig(stream=sys.stderr, level=logging.DEBUG, format="%(asctime)s %(name)s %(message)s")
 
 ALPINE = "alpine:3.20"
 failures = []
