@@ -141,6 +141,9 @@ type Stats struct {
 	// has committed to it now.
 	MemLimit  uint64 `json:"memLimit"`
 	Committed uint64 `json:"committed"`
+	// VMMemory, in a guest that grows, is the RAM it has now: what it
+	// booted with and what is plugged.
+	VMMemory uint64 `json:"vmMemory,omitempty"`
 	// HostCommit and HostWorkingSet are what Windows holds for the
 	// container's runwhp process, guest RAM included: its commit and its
 	// private working set.

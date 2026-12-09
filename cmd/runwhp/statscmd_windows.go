@@ -153,7 +153,9 @@ type statsRow struct {
 	// Committed is the guest RAM Windows holds for the guest, and MemFree
 	// and Cached what the guest has free and caches of it: together with
 	// HostCommit, they tell where a container's memory goes.
-	Committed  uint64 `json:"committed"`
+	Committed uint64 `json:"committed"`
+	// VMMemory is the RAM a guest that grows has now.
+	VMMemory   uint64 `json:"vmMemory,omitempty"`
 	MemFree    uint64 `json:"memFree,omitempty"`
 	Cached     uint64 `json:"cached,omitempty"`
 	NetRx      uint64 `json:"netRx"`
@@ -179,7 +181,7 @@ func statsRows(prev, cur []statsSample) []statsRow {
 		}
 		st := s.stats
 		r.CPUs, r.MemLimit = st.CPUs, st.MemLimit
-		r.HostCommit, r.HostWorkingSet, r.Committed = st.HostCommit, st.HostWorkingSet, st.Committed
+		r.HostCommit, r.HostWorkingSet, r.Committed, r.VMMemory = st.HostCommit, st.HostWorkingSet, st.Committed, st.VMMemory
 		r.NetRx, r.NetTx, r.BlockRead, r.BlockWrite = st.NetRx, st.NetTx, st.BlockRead, st.BlockWrite
 		if p := prev[i].stats; p != nil && st.Time.After(p.Time) && st.CPUTime >= p.CPUTime {
 			r.CPUPercent = 100 * float64(st.CPUTime-p.CPUTime) / float64(st.Time.Sub(p.Time))

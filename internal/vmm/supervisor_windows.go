@@ -1013,6 +1013,9 @@ func (s *Supervisor) stats() container.Reply {
 	if u, ok := h.probe.Usage(); ok {
 		st.CPUTime, st.Committed = u.CPUTime, u.Committed
 	}
+	if h.plug != nil {
+		st.VMMemory = h.plug.memory()
+	}
 	if pm, err := whp.ProcessMemory(whp.CurrentProcess); err == nil {
 		st.HostCommit, st.HostWorkingSet = pm.Commit, pm.PrivateWorkingSet
 		if st.HostWorkingSet == 0 {
