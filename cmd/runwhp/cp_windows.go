@@ -18,9 +18,11 @@ import (
 	"sync/atomic"
 
 	"github.com/moby/go-archive"
+	"github.com/moby/go-archive/compression"
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/rootfs"
+	"github.com/quasidock/runwhp/internal/untar"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -186,7 +188,7 @@ func copyFromContainer(ctx context.Context, rc *rootClient, o cpOptions, srcPath
 		_, srcBase := archive.SplitPathDirEntry(srcInfo.Path)
 		pre = archive.RebaseArchiveEntries(counted, srcBase, srcInfo.RebaseName)
 	}
-	if err := archive.CopyTo(pre, srcInfo, dstPath); err != nil {
+	if err := copyTo(pre, srcInfo, dstPath); err != nil {
 		return err
 	}
 	if !o.quiet {
@@ -197,6 +199,26 @@ func copyFromContainer(ctx context.Context, rc *rootClient, o cpOptions, srcPath
 		fmt.Fprint(stderr, copySummary(reported, copied, dstPath))
 	}
 	return nil
+}
+
+// copyTo is go-archive's CopyTo, extracting with runwhp's untar, which
+// makes each file in a few calls rather than walking its path in many.
+func copyTo(content io.Reader, srcInfo archive.CopyInfo, dstPath string) error {
+	dstInfo, err := archive.CopyInfoDestinationPath(filepath.FromSlash(dstPath))
+	if err != nil {
+		return err
+	}
+	dstDir, copyArchive, err := archive.PrepareArchiveCopy(content, srcInfo, dstInfo)
+	if err != nil {
+		return err
+	}
+	defer copyArchive.Close()
+	r, err := compression.DecompressStream(copyArchive)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return untar.Unpack(r, filepath.Clean(dstDir), untar.Options{NoOverwriteDirNonDir: true})
 }
 
 // copyToContainer stats the destination in the container to know what the
