@@ -129,9 +129,15 @@ type machine struct {
 	mem    *guestMemory
 	ioapic *ioapic
 	pci    *pciBus
-	virtio []*virtio.Transport // the bus's functions' transports
 	cpus   []*vcpu
 	stop   *stopper
+
+	// devMu guards virtio, the transports of every function the bus has
+	// had, those it took off it included, and draining, set as the guest
+	// stops: from then on it takes no more.
+	devMu    sync.Mutex
+	virtio   []*virtio.Transport
+	draining bool
 
 	// portMu serializes port I/O from all vCPUs: the serial port, the CMOS
 	// clock's index register and the reset register.
@@ -444,8 +450,10 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	m.uart = newUART(func() { m.ioapic.pulse(uartIRQ) }, cfg.ConsoleLine)
 	devices := []boot.Device{{Name: "COM1", HID: "PNP0501", IOBase: uartBase, IOLen: 8, GSI: uartIRQ}}
 	// The guest reads configuration space by itself: only its writes exit.
-	// They set up the bus, and are few.
-	size := uint64(pciConfigBytes(len(cfg.Devices)))
+	// They set up the bus, and are few. All of it is mapped, so that a
+	// function added while the guest runs is there as soon as its page is
+	// written.
+	size := uint64(boot.ECAMSize)
 	configAt, config, err := whp.ReserveMemory(size)
 	if err != nil {
 		return result, err
@@ -462,7 +470,7 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	if err := part.MapGpa(configAt, pciECAM, size, whp.MapRead); err != nil {
 		return result, err
 	}
-	for _, f := range m.pci.functions {
+	for _, f := range m.pci.functions() {
 		m.virtio = append(m.virtio, f.Transport())
 	}
 	devices = append(devices, boot.Device{Name: "PCI0", HID: boot.PCIRoot, MMIOBase: pciBARs, MMIOLen: pciECAM - pciBARs})
@@ -540,7 +548,7 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	result.Stats = m.stats()
 	result.BootFaults = m.mem.record(false)
 	result.BootUnwritten = m.mem.unwrittenChunks()
-	if err == nil && ctx.Err() == nil && len(m.virtio) > 0 && !slices.ContainsFunc(m.virtio, (*virtio.Transport).Driven) {
+	if ts := m.transports(); err == nil && ctx.Err() == nil && len(ts) > 0 && !slices.ContainsFunc(ts, (*virtio.Transport).Driven) {
 		err = fmt.Errorf("the guest stopped (%s) with no driver for its devices: its kernel needs CONFIG_VIRTIO_PCI, CONFIG_PCI_MSI and CONFIG_PCI_MMCONFIG built in", result.Reason)
 	}
 	return result, err
@@ -575,6 +583,80 @@ func (p *Probe) Stop(reason string) {
 	if p.m != nil {
 		p.m.stop.stop(reason, true, nil)
 	}
+}
+
+// AddDevice puts d on the running guest's PCI bus, as function 0 of a slot
+// of its own, where the guest finds it as it rescans the bus.
+func (p *Probe) AddDevice(d virtio.Device) (PCIAddress, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := p.m
+	if m == nil {
+		return PCIAddress{}, errors.New("the guest is not running")
+	}
+	m.devMu.Lock()
+	defer m.devMu.Unlock()
+	if m.draining {
+		return PCIAddress{}, errors.New("the guest has stopped")
+	}
+	if n, most := len(m.pci.functions()), MaxDevices(m.cfg.CPUs); n >= most {
+		return PCIAddress{}, fmt.Errorf("the guest has %d virtio devices, as many as %d vCPUs can take", n, m.cfg.CPUs)
+	}
+	f, a, err := m.pci.add(d)
+	if err != nil {
+		return PCIAddress{}, err
+	}
+	m.virtio = append(m.virtio, f.Transport())
+	return a, nil
+}
+
+// RemoveDevice takes the device at a off the running guest's bus, once the
+// guest has let go of it: it waits for the device's work outside the vCPUs
+// to finish, then closes its transport, so nothing more reaches guest
+// memory through it.
+func (p *Probe) RemoveDevice(a PCIAddress) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := p.m
+	if m == nil {
+		return errors.New("the guest is not running")
+	}
+	m.devMu.Lock()
+	if m.draining {
+		m.devMu.Unlock()
+		return nil // its drain closes it
+	}
+	f, err := m.pci.retire(a)
+	m.devMu.Unlock()
+	if err != nil {
+		return err
+	}
+	t := f.Transport()
+	if d, ok := t.Device().(drainer); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if !d.Drain(ctx) {
+			m.logf("the device at %s took over 5 s to drain", a)
+		}
+	}
+	t.Close()
+	return nil
+}
+
+// Address is where d lies on the running guest's bus.
+func (p *Probe) Address(d virtio.Device) (PCIAddress, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m == nil {
+		return PCIAddress{}, false
+	}
+	v := p.m.pci.view.Load()
+	for i, f := range v.functions {
+		if f != nil && f.Transport().Device() == d {
+			return addressOf(i), true
+		}
+	}
+	return PCIAddress{}, false
 }
 
 // BootDone says the guest has booted: the chunks it touches from now on are
@@ -635,16 +717,27 @@ func (m *machine) cancelOnStop(ctx context.Context, stopped <-chan struct{}) {
 // closes every transport so nothing more reaches guest memory. It reports
 // whether the devices finished.
 func (m *machine) drain(ctx context.Context) bool {
+	m.devMu.Lock()
+	m.draining = true
+	m.devMu.Unlock()
+	ts := m.transports()
 	idle := true
-	for _, t := range m.virtio {
+	for _, t := range ts {
 		if d, ok := t.Device().(drainer); ok && !d.Drain(ctx) {
 			idle = false
 		}
 	}
-	for _, t := range m.virtio {
+	for _, t := range ts {
 		t.Close()
 	}
 	return idle
+}
+
+// transports are the transports of every function the bus has had.
+func (m *machine) transports() []*virtio.Transport {
+	m.devMu.Lock()
+	defer m.devMu.Unlock()
+	return slices.Clone(m.virtio)
 }
 
 func (m *machine) configure() error {
@@ -1165,7 +1258,7 @@ func (m *machine) stats() []string {
 	if m.mem != nil {
 		out = append(out, m.mem.stats())
 	}
-	for i, t := range m.virtio {
+	for i, t := range m.transports() {
 		switch d := t.Device().(type) {
 		case *virtio.Blk:
 			out = append(out, fmt.Sprintf("virtio %d: blk %q, %d requests, %d MiB read, %d MiB written, %d flushes, %d discards, at most %d at once",

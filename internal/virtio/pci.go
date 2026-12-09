@@ -89,9 +89,11 @@ type PCI struct {
 	vectors      []uint16
 	configVector uint16
 
-	mu  sync.Mutex // guards cfg
-	cfg []byte     // its configuration space, a page that the guest reads itself
-	bar uint32
+	mu      sync.Mutex // guards cfg, bar and retired
+	cfg     []byte     // its configuration space, a page that the guest reads itself
+	bar     uint32
+	move    func(from, to uint32) bool
+	retired bool
 }
 
 // PCIConfigSize is the size of a function's page of configuration space.
@@ -99,8 +101,8 @@ const PCIConfigSize = 0x1000
 
 // PCIOptions is where a PCI function lies and what it works with.
 type PCIOptions struct {
-	// BAR is the guest address of BAR 0, a multiple of PCIWindowSize. It
-	// stays there.
+	// BAR is the guest address of BAR 0, a multiple of PCIWindowSize, until
+	// the guest moves it.
 	BAR uint32
 	// Multi says that the slot has more functions than this one.
 	Multi bool
@@ -108,6 +110,11 @@ type PCIOptions struct {
 	Config []byte
 	// Deliver sends an MSI message.
 	Deliver func(addr uint64, data uint32)
+	// Move, if set, is asked whether BAR 0 may move from one address to
+	// another, as the guest assigns it one: Linux does, for a function it
+	// finds as it rescans the bus. It is called with the function's lock
+	// held. Without it, or if it says no, BAR 0 stays where it is.
+	Move func(from, to uint32) bool
 	// Logf receives diagnostics.
 	Logf func(format string, a ...any)
 }
@@ -119,7 +126,7 @@ func NewPCI(dev Device, mem Memory, o PCIOptions) *PCI {
 	if v, ok := dev.(VectorDevice); ok && v.QueueVectors() {
 		vectors = 1 + n
 	}
-	p := &PCI{bar: o.BAR, cfg: o.Config, logf: o.Logf, configVector: noVector, vectors: make([]uint16, n), msix: newMSIX(vectors, o.Deliver)}
+	p := &PCI{bar: o.BAR, cfg: o.Config, logf: o.Logf, move: o.Move, configVector: noVector, vectors: make([]uint16, n), msix: newMSIX(vectors, o.Deliver)}
 	for i := range p.vectors {
 		p.vectors[i] = noVector
 	}
@@ -181,10 +188,33 @@ func (p *PCI) raise(q int) {
 // Interrupts is how many interrupts the function has sent.
 func (p *PCI) Interrupts() uint64 { return p.msix.sent.Load() }
 
+// BAR is where BAR 0 is now.
+func (p *PCI) BAR() uint32 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.bar
+}
+
+// Retire takes the function off its bus: its configuration space reads as
+// a function that is not there, it takes no writes, and its MSI-X
+// vectors send nothing more. The driver must have let go of the device.
+func (p *PCI) Retire() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.retired = true
+	for i := range p.cfg {
+		p.cfg[i] = 0xff
+	}
+	p.msix.control(false, true)
+}
+
 // ConfigRead serves a read of size bytes at off in configuration space.
 func (p *PCI) ConfigRead(off, size int) uint32 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.retired {
+		return ^uint32(0) >> (32 - 8*min(size, 4))
+	}
 	var val uint32
 	for i := 0; i < size && i < 4; i++ {
 		b := byte(0)
@@ -196,12 +226,15 @@ func (p *PCI) ConfigRead(off, size int) uint32 {
 	return val
 }
 
-// ConfigWrite serves a write. What the guest may not change is dropped, and
-// so is an address of its own for BAR 0: it is told the BAR's size, and to
-// find it where it was.
+// ConfigWrite serves a write. What the guest may not change is dropped. An
+// address of its own for BAR 0 is taken if Move allows it; otherwise it is
+// told the BAR's size, and to find it where it was.
 func (p *PCI) ConfigWrite(off, size int, val uint32) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.retired {
+		return
+	}
 	c := p.cfg
 	for i := 0; i < size && i < 4; i++ {
 		b := byte(val >> (8 * i))
@@ -221,6 +254,10 @@ func (p *PCI) ConfigWrite(off, size int, val uint32) {
 			val = ^uint32(PCIWindowSize - 1) // how large it is
 		case p.bar:
 		default:
+			if p.move != nil && p.move(p.bar, val) {
+				p.bar = val
+				break
+			}
 			p.logf("the guest moves virtio device %d's registers to %#x: refused", p.t.dev.DeviceID(), val)
 			val = p.bar
 		}
