@@ -289,13 +289,14 @@ func TestRestartLeak(t *testing.T) {
 	at := func(n int) (stateJSON, uint32, uint64) {
 		s := waitState(t, name, 2*time.Minute, fmt.Sprintf("restarted %d times", n), func(s stateJSON) bool { return s.RestartCount >= n })
 		// A guest's memory is committed as it boots and freed as it stops,
-		// a swing of a guest's worth; the least over a few restarts is what
-		// the runwhp keeps between them.
-		least := commitOf(t, s.Pid)
+		// a swing of a guest's worth, and its devices' handles come and go
+		// with it, a few dozen with 16 vCPUs; the least over a few restarts
+		// is what the runwhp keeps between them.
+		least, handles := commitOf(t, s.Pid), handleCount(t, s.Pid)
 		for deadline := time.Now().Add(1500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			least = min(least, commitOf(t, s.Pid))
+			least, handles = min(least, commitOf(t, s.Pid)), min(handles, handleCount(t, s.Pid))
 		}
-		return s, handleCount(t, s.Pid), least
+		return s, handles, least
 	}
 	s10, h10, c10 := at(10)
 	s50, h50, c50 := at(50)
