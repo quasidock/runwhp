@@ -30,6 +30,9 @@ type memFiles struct {
 	procMu        sync.Mutex
 	reclaim       *os.File // the root cgroup's memory.reclaim, or nil
 	dropCaches    *os.File // /proc/sys/vm/drop_caches, or nil
+	// compact is /proc/sys/vm/compact_memory, or nil on a kernel without
+	// compaction.
+	compact *os.File
 }
 
 // openMemFiles opens the files, logging what it cannot open: without
@@ -48,6 +51,9 @@ func openMemFiles() *memFiles {
 	}
 	if m.dropCaches, err = os.OpenFile("/proc/sys/vm/drop_caches", os.O_WRONLY, 0); err != nil {
 		logf("opening drop_caches: %v", err)
+	}
+	if m.compact, err = os.OpenFile("/proc/sys/vm/compact_memory", os.O_WRONLY, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logf("opening compact_memory: %v", err)
 	}
 	if err := os.MkdirAll(cgroupDir, 0o755); err != nil {
 		logf("making %s: %v", cgroupDir, err)
@@ -257,6 +263,17 @@ func (m *memFiles) reclaimLoop(cfg guestspec.Reclaim, stop <-chan struct{}) {
 					debugf("shrinking the kernel's caches: %v", err)
 				} else {
 					debugf("shrank the kernel's caches in %d ms", time.Since(start).Milliseconds())
+				}
+				// Free memory left in pieces smaller than the 2 MiB
+				// blocks free page reporting gives back stays the host's
+				// until compaction moves what is between them.
+				if m.compact != nil {
+					start = time.Now()
+					if _, err := m.compact.WriteAt([]byte("1"), 0); err != nil {
+						debugf("compacting memory: %v", err)
+					} else {
+						debugf("compacted memory in %d ms", time.Since(start).Milliseconds())
+					}
 				}
 			}
 			continue
