@@ -43,7 +43,7 @@ const (
 
 // Store is a directory of ext4 layer images.
 type Store struct {
-	Dir string // holds sha256/<hex>.ext4 and sha256/<hex>.tar-split.gz
+	Dir string // holds sha256/<hex>.ext4, <hex>.tar-split.gz and <hex>.sources.json
 	Tmp string // scratch space on the same volume, for atomic renames
 }
 
@@ -83,7 +83,8 @@ func (s *Store) Files(diffID string) []string {
 		return nil
 	}
 	sp, _ := s.SplitPath(diffID)
-	return []string{p, sp}
+	src, _ := s.SourcesPath(diffID)
+	return []string{p, sp, src}
 }
 
 func exists(p string, err error) bool {
@@ -332,9 +333,10 @@ func (s *Store) Remove(diffID string) error {
 	default:
 		return err
 	}
-	sp, _ := s.SplitPath(diffID)
-	if err := os.Remove(sp); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	for _, p := range s.Files(diffID)[1:] {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }
