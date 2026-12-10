@@ -77,6 +77,10 @@ type Member struct {
 	// End asks init to end the member: its processes are killed, as the
 	// host's container's are as it ends.
 	End bool `json:"end,omitempty"`
+	// Memory is the member's memory in a guest that grows, as its spec's
+	// Limits have it: init holds the guest's containers, the member among
+	// them, under the sum. A message with only Index and Memory changes it.
+	Memory uint64 `json:"memory,omitempty"`
 	// Pid, in init's answer to a start, is the member init's.
 	Pid int `json:"pid,omitempty"`
 	// Ended, sent by init without being asked, says the member init has

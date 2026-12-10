@@ -283,8 +283,10 @@ func execFailure(name string, err error) error {
 }
 
 // cleanUp kills every remaining process and reaps them, so nothing is still
-// writing to the console ports when the status goes out.
+// writing to the console ports when the status goes out. The members end
+// first, as their own inits end them, so that their storage is synced.
 func cleanUp() {
+	endMembers()
 	syscall.Kill(-1, syscall.SIGKILL)
 	if !children.waitIdle(time.Now().Add(time.Second)) {
 		logf("some processes did not exit after SIGKILL")

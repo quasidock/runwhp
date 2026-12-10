@@ -145,7 +145,7 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 				reserve, reserveAt = memplug.Reserve(zones), total
 			}
 		}
-		if l := growLimit.Load(); l != limit || !heldSet || memplug.High(total, reserve, l) != held {
+		if l := growTotal(); l != limit || !heldSet || memplug.High(total, reserve, l) != held {
 			limit, held, heldSet = l, memplug.High(total, reserve, l), true
 			v := "max"
 			if held > 0 {

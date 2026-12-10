@@ -31,6 +31,10 @@ type confinement struct {
 	rlimits         []guestspec.Rlimit
 	// filter is its seccomp filter, or nil for none.
 	filter *seccompFilter
+	// root, if not 0, is an O_PATH descriptor of the directory it starts
+	// in as its root, before it unshares its namespaces: a member init's,
+	// the initramfs's. Init's fds 0 to 2 are never one.
+	root int
 }
 
 func confinementOf(spec *guestspec.Spec) confinement {

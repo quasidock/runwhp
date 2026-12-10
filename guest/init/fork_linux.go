@@ -51,6 +51,7 @@ type cloneArgs struct {
 // The steps of the child, which it reports a failure of.
 const (
 	stepSetsid = iota + 1
+	stepRoot
 	stepUnshare
 	stepLimits
 	stepBounding
@@ -67,6 +68,7 @@ const (
 
 var stepNames = [...]string{
 	stepSetsid:     "starting a session",
+	stepRoot:       "entering its root",
 	stepUnshare:    "unsharing its namespaces",
 	stepLimits:     "setting its resource limits",
 	stepBounding:   "dropping capabilities from its bounding set",
@@ -98,6 +100,8 @@ type child struct {
 	setsid      bool
 	setctty     bool
 	ctty        uintptr
+	root        uintptr // a directory the child chroots to, or 0
+	dot         *byte
 	unshare     uintptr
 	limits      []childLimit
 	drop        []uintptr // capabilities to drop from the bounding set
@@ -120,8 +124,8 @@ type seccompFilter struct {
 
 // forkExec starts exe held to c, as syscall.ForkExec would start it with
 // attr. It understands what of attr init uses: Dir, Env, Files and, of Sys,
-// Credential, Setsid, Setctty, Ctty, UseCgroupFD, CgroupFD and
-// Unshareflags.
+// Credential, Setsid, Setctty, Ctty, UseCgroupFD, CgroupFD, Cloneflags and
+// Unshareflags. With c.root, exe and Dir are found below it.
 func (c confinement) forkExec(exe string, args []string, attr *syscall.ProcAttr) (int, error) {
 	ch, err := c.child(exe, args, attr)
 	if err != nil {
@@ -212,9 +216,16 @@ func (c confinement) child(exe string, args []string, attr *syscall.ProcAttr) (*
 			ch.clone.flags |= unix.CLONE_INTO_CGROUP
 			ch.clone.cgroup = uint64(sys.CgroupFD)
 		}
+		ch.clone.flags |= uint64(sys.Cloneflags)
 		ch.setsid, ch.setctty, ch.ctty = sys.Setsid, sys.Setctty, uintptr(sys.Ctty)
 		ch.unshare = sys.Unshareflags
 		ch.cred = sys.Credential
+	}
+	if c.root > 0 {
+		ch.root = uintptr(c.root)
+		if ch.dot, err = syscall.BytePtrFromString("."); err != nil {
+			return nil, err
+		}
 	}
 	// What init's children have, unless the container says otherwise.
 	ch.limits = append(ch.limits, childLimit{unix.RLIMIT_NOFILE, openFiles})
@@ -283,6 +294,17 @@ func forkAndExecInChild(ch *child, pipe int) (pid uintptr, err1 syscall.Errno) {
 		}
 	}
 	runtimeAfterForkInChild()
+	if ch.root != 0 {
+		// Before it unshares the mount namespace: the new one's root is
+		// then the one it chose.
+		step = stepRoot
+		if _, _, err1 = syscall.RawSyscall(syscall.SYS_FCHDIR, ch.root, 0, 0); err1 != 0 {
+			goto childerror
+		}
+		if _, _, err1 = syscall.RawSyscall(syscall.SYS_CHROOT, uintptr(unsafe.Pointer(ch.dot)), 0, 0); err1 != 0 {
+			goto childerror
+		}
+	}
 	if ch.unshare != 0 {
 		step = stepUnshare
 		if _, _, err1 = syscall.RawSyscall(syscall.SYS_UNSHARE, ch.unshare, 0, 0); err1 != 0 {

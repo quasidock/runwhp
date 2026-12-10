@@ -469,6 +469,10 @@ func (c *controller) listen(port *os.File) {
 				c.send(guestspec.Event{Network: &reply})
 			}()
 		}
+		if mm := m.Member; mm != nil {
+			// Its devices take a while to appear, and it to start.
+			go c.member(mm)
+		}
 		if f := m.Freeze; f != nil {
 			// The kernel takes a while to freeze the processes. Signals sent
 			// after a thaw, as kill sends them, wait for nothing either way:

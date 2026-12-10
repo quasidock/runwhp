@@ -4,7 +4,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -19,16 +22,119 @@ import (
 // member is a member init this init started.
 type member struct {
 	index int
-	pid   int
+	pci   []string // its devices
+	// Under the set's lock: the member init's pid and init's end of its
+	// link, once forked; whether it was asked to end before; its memory in
+	// a guest that grows.
+	pid      int
+	link     *os.File
+	endAsked bool
+	memory   uint64
+	endOnce  sync.Once
+	// ended is closed once the member init is reaped, its devices let go
+	// of, and the host told.
+	ended chan struct{}
 }
 
 // memberSet are the members this init runs, by index.
 type memberSet struct {
 	mu      sync.Mutex
 	byIndex map[int]*member
+	// closed is set as the container ends: no member starts after.
+	closed bool
 	// n is how many there are, read without the lock by those that need
 	// do nothing without members.
 	n atomic.Int32
+}
+
+// add records m, unless one with its index runs or the set is closed.
+func (s *memberSet) add(m *member) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.closed:
+		return errors.New("the container is ending")
+	case s.byIndex[m.index] != nil:
+		return fmt.Errorf("member %d runs already", m.index)
+	}
+	s.byIndex[m.index] = m
+	s.n.Add(1)
+	return nil
+}
+
+// remove forgets m.
+func (s *memberSet) remove(m *member) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.byIndex[m.index] == m {
+		delete(s.byIndex, m.index)
+		s.n.Add(-1)
+	}
+}
+
+// started records m's member init, and reports whether m was asked to end
+// before it was forked.
+func (s *memberSet) started(m *member, pid int, link *os.File) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m.pid, m.link = pid, link
+	return m.endAsked
+}
+
+// endAsked records that m is asked to end, and returns its member init's
+// pid and link: 0 and nil if it is not forked yet.
+func (s *memberSet) endAsked(m *member) (int, *os.File) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m.endAsked = true
+	return m.pid, m.link
+}
+
+// get returns member k, or nil.
+func (s *memberSet) get(k int) *member {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.byIndex[k]
+}
+
+// memory is the sum of the members' memory.
+func (s *memberSet) memory() uint64 {
+	if s.n.Load() == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var sum uint64
+	for _, m := range s.byIndex {
+		sum += m.memory
+	}
+	return sum
+}
+
+// setMemory sets member k's memory, and reports whether it runs.
+func (s *memberSet) setMemory(k int, memory uint64) bool {
+	s.mu.Lock()
+	m := s.byIndex[k]
+	if m != nil {
+		m.memory = memory
+	}
+	s.mu.Unlock()
+	if m != nil {
+		wakeGrowth()
+	}
+	return m != nil
+}
+
+// close keeps any member from starting, and returns those running.
+func (s *memberSet) close() []*member {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	all := make([]*member, 0, len(s.byIndex))
+	for _, m := range s.byIndex {
+		all = append(all, m)
+	}
+	return all
 }
 
 var members = &memberSet{byIndex: map[int]*member{}}
