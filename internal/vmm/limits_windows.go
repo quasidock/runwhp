@@ -92,8 +92,15 @@ func (s *Supervisor) UpdateResources(r container.Resources) container.Reply {
 		h, old := b.vm, s.rec.Config
 		s.mu.Unlock()
 		var maxMemory uint64
-		if h.plug != nil {
+		switch {
+		case h.plug != nil:
 			maxMemory = h.plug.maxLimit()
+		case h.joined != nil && h.joined.grows:
+			m, err := h.joined.member(container.MemberRequest{})
+			if err != nil {
+				return container.Reply{Error: err.Error()}
+			}
+			maxMemory = m.MaxMemory
 		}
 		if err := r.CheckRunning(old, h.cpus, maxMemory); err != nil {
 			return container.Reply{Error: err.Error()}
@@ -104,6 +111,14 @@ func (s *Supervisor) UpdateResources(r container.Resources) container.Reply {
 		}
 		if h.plug != nil {
 			h.plug.setLimit(cfg.Memory)
+		}
+		if h.joined != nil && h.joined.grows && cfg.Memory != old.Memory {
+			// The host's guest is plugged for it, and holds it under its
+			// share.
+			if _, err := h.joined.member(container.MemberRequest{Memory: &cfg.Memory}); err != nil {
+				h.limiter.set(h.limits(old))
+				return container.Reply{Error: err.Error()}
+			}
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -142,7 +157,7 @@ func (s *Supervisor) UpdateResources(r container.Resources) container.Reply {
 // configuration c to, in this VM.
 func (h *vmHandles) limits(c *container.Config) guestspec.Limits {
 	l := c.Limits(h.cpus)
-	if h.plug != nil {
+	if h.plug != nil || h.joined != nil && h.joined.grows {
 		l.Memory = c.Memory
 	}
 	return l

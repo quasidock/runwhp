@@ -108,6 +108,18 @@ type vmHandles struct {
 	// members are the containers that run in the guest, sharing its
 	// network.
 	members *memberHost
+	// joined, set for a member, which has no VM of its own, reaches its
+	// member init in its host's guest.
+	joined *joinedGuest
+}
+
+// dial connects to init's server on vsock port p, the member init's for a
+// member.
+func (h *vmHandles) dial(ctx context.Context, p uint32) (GuestConn, error) {
+	if h.joined != nil {
+		return h.joined.dial(ctx, p)
+	}
+	return h.vsock.Dial(ctx, p)
 }
 
 // Page cache reclaim: once the guest has been idle for reclaimIdle, init

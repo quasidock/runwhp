@@ -4,9 +4,12 @@ package vmm
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/memplug"
 )
@@ -113,5 +116,23 @@ func TestMemPlugExtra(t *testing.T) {
 	m.setLimit(256 << 20)
 	if m.policy.Cap != memplug.CapFor(256<<20+1<<30) {
 		t.Errorf("cap after setLimit %d", m.policy.Cap)
+	}
+}
+
+func TestHostDown(t *testing.T) {
+	down := hostDown{container.HostNotRunning("r44a", container.DockerStatus(container.Stopped))}
+	if down.Error() != "cannot join network namespace of a non running container: container r44a is exited" {
+		t.Errorf("%q", down.Error())
+	}
+	wrapped := fmt.Errorf("starting: %w", down)
+	if !isHostDown(wrapped) || !heldElsewhere(wrapped) || !errors.Is(wrapped, container.ErrNotRunning) {
+		t.Error("a host that does not run: not held elsewhere")
+	}
+	if isHostDown(container.ErrNotRunning) || heldElsewhere(errors.New("other")) {
+		t.Error("another error: held elsewhere")
+	}
+	// Without a store, or a record, the host is gone, as Docker words it.
+	if err := hostState(nil, "abc"); err.Error() != "joining network namespace of container: No such container: abc" {
+		t.Errorf("%v", err)
 	}
 }

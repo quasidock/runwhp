@@ -615,6 +615,10 @@ type GuestStats struct {
 	// Tasks counts the threads of every process in the guest but init and
 	// the kernel's own, as a container's pids.current would.
 	Tasks int `json:"tasks"`
+	// A member init reports its container's own, of its cgroup: MemTotal
+	// less MemAvailable is the cgroup's memory.current, and CPUTime its
+	// processor time, in microseconds.
+	CPUTime uint64 `json:"cpuTime,omitempty"`
 }
 
 // Status is how the container ended.

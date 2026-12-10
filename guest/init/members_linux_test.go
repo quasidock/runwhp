@@ -49,3 +49,12 @@ func TestProcFilter(t *testing.T) {
 		t.Errorf("member: %+v", f)
 	}
 }
+
+func TestCPUUsage(t *testing.T) {
+	if n := cpuUsage([]byte("usage_usec 1234\nuser_usec 1000\nsystem_usec 234\n")); n != 1234 {
+		t.Errorf("%d", n)
+	}
+	if cpuUsage(nil) != 0 {
+		t.Error("empty")
+	}
+}

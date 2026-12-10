@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"slices"
 	"sync"
@@ -368,6 +367,7 @@ func (h *memberHost) watch(hm *hostedMember, vh *vmHandles) {
 		}
 	}
 	h.mu.Unlock()
+	start := time.Now()
 	if ended != nil {
 		// The guest runs on: each device it let go of comes off its bus.
 		for _, a := range hm.addrs {
@@ -389,6 +389,7 @@ func (h *memberHost) watch(hm *hostedMember, vh *vmHandles) {
 	if vh.plug != nil {
 		vh.plug.setExtra(h.memory())
 	}
+	vh.logf("member %d: left in %d ms after its init ended", hm.index, time.Since(start).Milliseconds())
 	hm.reason = reason
 	close(hm.left)
 }
@@ -434,11 +435,15 @@ func (s *Supervisor) join(c net.Conn, r *bufio.Reader, req container.Request) {
 	}
 	h := s.running()
 	if h == nil || h.members == nil {
-		status := s.status()
-		if status == container.Running {
+		status := container.DockerStatus(s.status())
+		if status == string(container.Running) {
 			status = "stopping"
 		}
-		refuse(container.HostNotRunning(s.rec.Name, string(status)))
+		name := s.rec.Name
+		if name == "" {
+			name = s.rec.Short()
+		}
+		refuse(container.HostNotRunning(name, status))
 		return
 	}
 	rec, err := s.store.Get(req.Join.Member)
@@ -457,12 +462,12 @@ func (s *Supervisor) join(c net.Conn, r *bufio.Reader, req container.Request) {
 		refuse(err)
 		return
 	}
-	reply(container.Reply{OK: true, Join: &container.JoinReply{Index: hm.index, DirectVolumes: hm.storage.direct}})
-	// The member runs until its runwhp closes the connection, or it
-	// leaves of itself.
+	reply(container.Reply{OK: true, Join: &container.JoinReply{Index: hm.index, DirectVolumes: hm.storage.direct, Grows: h.plug != nil}})
+	// The member runs until its runwhp sends a line or closes the
+	// connection, or it leaves of itself.
 	closed := make(chan struct{})
 	go func() {
-		io.Copy(io.Discard, r)
+		r.ReadBytes('\n')
 		close(closed)
 	}()
 	select {
@@ -501,6 +506,12 @@ func (s *Supervisor) member(req container.Request) container.Reply {
 		}
 	}
 	rep := &container.MemberReply{CPUs: h.cpus}
+	if h.plug != nil {
+		h.members.mu.Lock()
+		own := hm.memory
+		h.members.mu.Unlock()
+		rep.MaxMemory = own + h.plug.room()
+	}
 	rep.NetRx, rep.NetTx = h.network.traffic()
 	for _, b := range hm.blks {
 		rep.BlockRead += b.BytesRead.Load()

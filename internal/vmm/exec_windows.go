@@ -249,7 +249,7 @@ func (s *Supervisor) DialGuest(ctx context.Context, port uint32) (GuestConn, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	vc, err := h.vsock.Dial(ctx, port)
+	vc, err := h.dial(ctx, port)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the container's init: %w", err)
 	}

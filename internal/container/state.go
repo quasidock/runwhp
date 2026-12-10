@@ -31,6 +31,17 @@ const (
 	Paused Status = "paused"
 )
 
+// DockerStatus is how Docker words status: a stopped container has exited.
+func DockerStatus(s Status) string {
+	switch s {
+	case Stopped:
+		return "exited"
+	case Creating:
+		return string(Created)
+	}
+	return string(s)
+}
+
 // Output is where a container's output goes when no terminal is attached.
 const (
 	OutputTerminal = "terminal" // the console or pipes of a foreground run

@@ -70,7 +70,7 @@ const (
 	// names in its guest, as a member: once it has started the member's
 	// init, it replies with JoinReply, and the connection then stays open
 	// while the member runs, carrying JoinEvent lines. The joining runwhp
-	// closes it to end the member.
+	// sends a line on it, or closes it, to end the member.
 	OpJoin = "join"
 	// OpMember, to the runwhp of a container a member runs in, is the
 	// member's runwhp's: it changes the member's memory, if Member says,
@@ -94,6 +94,9 @@ type MemberReply struct {
 	NetTx      uint64 `json:"netTx"`
 	BlockRead  uint64 `json:"blockRead"`
 	BlockWrite uint64 `json:"blockWrite"`
+	// MaxMemory, in a guest that grows, is the most memory the member can
+	// have: its own and what the guest has room for.
+	MaxMemory uint64 `json:"maxMemory,omitempty"`
 }
 
 // JoinRequest is OpJoin's.
@@ -117,6 +120,9 @@ type JoinReply struct {
 	Index int `json:"index"`
 	// DirectVolumes are the volumes whose disks the member has.
 	DirectVolumes []string `json:"directVolumes,omitempty"`
+	// Grows says the guest grows, so the member's memory can change while
+	// it runs.
+	Grows bool `json:"grows,omitempty"`
 }
 
 // JoinEvent is a line the host's runwhp sends on an OpJoin connection.

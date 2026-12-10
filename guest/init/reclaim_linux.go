@@ -34,6 +34,8 @@ type memFiles struct {
 	// compact is /proc/sys/vm/compact_memory, or nil on a kernel without
 	// compaction.
 	compact *os.File
+	// In a member init, its cgroup's memory.current and cpu.stat, or nil.
+	ownMemory, ownCPU *os.File
 }
 
 // openMemFiles opens the files, logging what it cannot open: without
@@ -67,6 +69,8 @@ func openMemFiles() *memFiles {
 			syscall.Write(storage.rcuExpedited, []byte("0"))
 		}
 		makeContainerCgroup()
+		m.ownMemory, _ = os.Open(containerCgroupDir + "/memory.current")
+		m.ownCPU, _ = os.Open(containerCgroupDir + "/cpu.stat")
 		return m
 	}
 	if err := os.MkdirAll(cgroupDir, 0o755); err != nil {

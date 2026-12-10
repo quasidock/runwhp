@@ -57,3 +57,11 @@ func TestRefuseWording(t *testing.T) {
 		t.Errorf("got %q", err)
 	}
 }
+
+func TestDockerStatus(t *testing.T) {
+	for s, want := range map[Status]string{Stopped: "exited", Creating: "created", Created: "created", Running: "running", Restarting: "restarting"} {
+		if got := DockerStatus(s); got != want {
+			t.Errorf("%s: %s", s, got)
+		}
+	}
+}

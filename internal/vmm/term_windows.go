@@ -259,6 +259,10 @@ type SignalProxy struct {
 	console atomic.Pointer[virtio.Console]
 	logf    func(format string, a ...any)
 
+	// remote is set while the control port is a member's stream through
+	// its host's runwhp, which is open.
+	remote atomic.Bool
+
 	interrupts int
 	// signaled says runwhp itself was sent a signal for the container,
 	// Ctrl+C say: whatever it ends with, it ended by hand.
@@ -268,6 +272,9 @@ type SignalProxy struct {
 // listening reports whether init has opened the control port, and so can
 // take Control messages.
 func (p *SignalProxy) listening() bool {
+	if p.remote.Load() {
+		return true
+	}
 	con := p.console.Load()
 	return con != nil && con.Connected(guestspec.PortControl)
 }
@@ -280,8 +287,7 @@ func (p *SignalProxy) Run(sigs <-chan os.Signal) {
 
 func (p *SignalProxy) handle(sig os.Signal) {
 	p.signaled.Store(true)
-	con := p.console.Load()
-	if con == nil || !con.Connected(guestspec.PortControl) {
+	if !p.listening() {
 		p.stop()
 		return
 	}

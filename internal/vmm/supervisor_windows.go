@@ -208,13 +208,18 @@ func (s *Supervisor) beginBoot(proxy *SignalProxy) *vmBoot {
 	s.cur = b
 	s.state.Paused = false
 	s.mu.Unlock()
-	if restarting {
+	_, member := s.rec.Config.NetworkContainer()
+	if restarting && !member {
 		// Booting again: creating, as each boot is, with how the last run
-		// ended kept.
+		// ended kept. A member stays restarting while it waits for the
+		// container whose network it shares, as Docker's does.
 		s.update(func(st *container.State) { st.Status = container.Creating })
 	}
 	s.serve.Do(func() { go s.serveConns() })
-	go s.clockLoop(b, clockPeriod(proxy.logf))
+	if !member {
+		// A member's clock is its host's guest's.
+		go s.clockLoop(b, clockPeriod(proxy.logf))
+	}
 	return b
 }
 
@@ -704,9 +709,10 @@ func (s *Supervisor) unpark(toStart bool) (*vmBoot, container.Reply) {
 
 // heldElsewhere reports whether err says that a container could not boot for
 // something another has now, and may give up: a volume's disk, a port of the
-// host's, or an address on a network.
+// host's, or an address on a network; or that the container whose network it
+// shares does not run.
 func heldElsewhere(err error) bool {
-	return errors.Is(err, volume.ErrInUse) || errors.Is(err, windows.WSAEADDRINUSE) || errors.Is(err, network.ErrInUse)
+	return errors.Is(err, volume.ErrInUse) || errors.Is(err, windows.WSAEADDRINUSE) || errors.Is(err, network.ErrInUse) || isHostDown(err)
 }
 
 // park records that the container, being created, has no VM for now, since
@@ -780,6 +786,9 @@ func (s *Supervisor) Wait() container.Reply {
 // container waiting to start again starts so, and a created one is booted
 // again at once, ready to start, before Networks returns.
 func (s *Supervisor) Networks(req container.Request) container.Reply {
+	if _, ok := s.rec.Config.NetworkContainer(); ok {
+		return container.Reply{Error: container.ErrSharedNetwork.Error()}
+	}
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 	s.mu.Lock()
@@ -1021,6 +1030,9 @@ func (s *Supervisor) stats() container.Reply {
 	h := s.running()
 	if h == nil {
 		return container.Reply{Error: ErrNotRunning.Error()}
+	}
+	if h.joined != nil {
+		return s.memberStats(h)
 	}
 	st := &container.Stats{Time: time.Now(), CPUs: h.cpus, MemLimit: s.rec.Config.Memory}
 	if u, ok := h.probe.Usage(); ok {

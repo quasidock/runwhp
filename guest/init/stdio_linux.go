@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -434,7 +435,7 @@ func (c *controller) listen(port *os.File) {
 		if m.Rows > 0 && m.Cols > 0 {
 			c.resize(m.Rows, m.Cols)
 		}
-		if m.Time != 0 {
+		if m.Time != 0 && !asMember { // a member's clock is the guest's
 			setClock(m.Time)
 			c.clockOnce.Do(func() { close(c.clockSet) })
 		}
@@ -499,6 +500,19 @@ func (c *controller) sendStats(seq uint64) {
 		if data, err := read(mem.meminfo); err == nil {
 			f := parseMeminfo(data)
 			st.MemTotal, st.MemFree, st.MemAvailable, st.Cached = f["MemTotal"], f["MemFree"], f["MemAvailable"], f["Cached"]
+		}
+		if mem.ownMemory != nil {
+			// A member's own, not the guest's.
+			if data, err := read(mem.ownMemory); err == nil {
+				if cur, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64); err == nil {
+					st.MemAvailable = st.MemTotal - min(cur, st.MemTotal)
+				}
+			}
+		}
+		if mem.ownCPU != nil {
+			if data, err := read(mem.ownCPU); err == nil {
+				st.CPUTime = cpuUsage(data)
+			}
 		}
 		st.Tasks = mem.tasks()
 	}
@@ -582,4 +596,15 @@ func (c *controller) exited() {
 	c.mu.Lock()
 	c.pid = 0
 	c.mu.Unlock()
+}
+
+// cpuUsage is cpu.stat's usage_usec.
+func cpuUsage(stat []byte) uint64 {
+	for line := range strings.SplitSeq(string(stat), "\n") {
+		if v, ok := strings.CutPrefix(line, "usage_usec "); ok {
+			n, _ := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+			return n
+		}
+	}
+	return 0
 }

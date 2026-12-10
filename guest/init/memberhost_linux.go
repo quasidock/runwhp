@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -222,14 +223,17 @@ func (mb *member) end() {
 // host.
 func (c *controller) reapMember(mb *member, h *hotplug, link *os.File, done <-chan syscall.WaitStatus) {
 	ws := <-done
+	start := time.Now()
 	debugf("member %d: member init ended: %v", mb.index, ws)
 	link.Close()
 	if !poll(hotplugWait, func() bool { return !h.mounted(mb.pci) }) {
 		logf("member %d: its file systems are still mounted %v after it ended", mb.index, hotplugWait)
 	}
+	unmounted := time.Now()
 	h.mu.Lock()
 	present := h.releaseAll(mb.pci)
 	h.mu.Unlock()
+	debugf("member %d: unmounted in %d µs, %d devices let go of in %d µs", mb.index, unmounted.Sub(start).Microseconds(), len(mb.pci), time.Since(unmounted).Microseconds())
 	members.remove(mb)
 	wakeGrowth()
 	c.send(guestspec.Event{Member: &guestspec.Member{Index: mb.index, Ended: true, Present: present}})
@@ -301,10 +305,25 @@ func (h *hotplug) bound(bdf string) bool {
 	return bdf != "" && unix.Faccessat(h.sys, path.Join("bus/pci/devices", bdf, "driver"), unix.F_OK, 0) == nil
 }
 
-// releaseAll lets go of the devices at pci, and returns those still there.
+// releaseAll lets go of the devices at pci, all at once, and returns those
+// still there. A disk's driver waits for RCU grace periods as it goes, 15
+// ms each in a guest this idle: they are expedited meanwhile.
 func (h *hotplug) releaseAll(pci []string) (present []string) {
-	for _, bdf := range pci {
-		if h.exists(bdf) && h.release(bdf) {
+	if len(pci) == 0 {
+		return nil
+	}
+	if storage.rcuExpedited >= 0 {
+		unix.Write(storage.rcuExpedited, []byte("1"))
+		defer unix.Write(storage.rcuExpedited, []byte("0"))
+	}
+	still := make([]bool, len(pci))
+	var wg sync.WaitGroup
+	for i, bdf := range pci {
+		wg.Go(func() { still[i] = h.exists(bdf) && h.release(bdf) })
+	}
+	wg.Wait()
+	for i, bdf := range pci {
+		if still[i] {
 			present = append(present, bdf)
 		}
 	}

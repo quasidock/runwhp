@@ -142,9 +142,18 @@ func (s *Supervisor) RunBackground(o Background) {
 			}
 		}
 		bootCfg := s.rec.Config
-		layer := StartLayer(s.rec.RW(), bootCfg.StorageSize, bootCfg.AutoRemove)
-		code, err := bootContainer(ctx, s.root, bootCfg, layer, guestOpts{overlapRelease: true}, image.PullNever, proxy, bb, hooks, o.Logf, time.Now())
-		layer.Close()
+		var code int
+		var err error
+		if _, member := bootCfg.NetworkContainer(); member {
+			// Started again, it waits for the container whose network it
+			// shares, as that may be starting again too.
+			jo := joinOpts{store: s.store, id: s.rec.ID, waitHost: n > 0 && !again}
+			code, err = joinContainer(ctx, s.root, bootCfg, jo, proxy, bb, hooks, o.Logf, time.Now())
+		} else {
+			layer := StartLayer(s.rec.RW(), bootCfg.StorageSize, bootCfg.AutoRemove)
+			code, err = bootContainer(ctx, s.root, bootCfg, layer, guestOpts{overlapRelease: true}, image.PullNever, proxy, bb, hooks, o.Logf, time.Now())
+			layer.Close()
+		}
 		if o.Park && hooks.waitStart && s.park(b, err) {
 			fmt.Fprintf(Diag, "%s the container waits for its start without a VM: %v\n", time.Now().Format(time.RFC3339), err)
 			if !o.Report.Done() {
@@ -222,12 +231,23 @@ func (s *Supervisor) RunForeground(ctx context.Context, o Foreground) (int, erro
 	s.policy = s.rec.Config.Restart
 	s.backoff = o.Backoff
 	b := s.beginBoot(o.Proxy)
-	code, err := bootContainer(ctx, s.root, s.rec.Config, o.Layer, guestOpts{overlapRelease: true, early: o.Early}, o.Policy, o.Proxy, o.IO, s.hooks(b, false), o.Logf, o.Start)
+	var code int
+	var err error
+	if _, member := s.rec.Config.NetworkContainer(); member {
+		code, err = joinContainer(ctx, s.root, s.rec.Config, joinOpts{store: s.store, id: s.rec.ID}, o.Proxy, o.IO, s.hooks(b, false), o.Logf, o.Start)
+		if o.Early != nil {
+			o.Early.Close()
+		}
+	} else {
+		code, err = bootContainer(ctx, s.root, s.rec.Config, o.Layer, guestOpts{overlapRelease: true, early: o.Early}, o.Policy, o.Proxy, o.IO, s.hooks(b, false), o.Logf, o.Start)
+	}
 	// What the VM held of the host is freed meanwhile, but before this
 	// returns.
 	defer vm.WaitReleased()
 	done := boottrace.Span("close writable layer")
-	o.Layer.Close()
+	if o.Layer != nil {
+		o.Layer.Close()
+	}
 	done()
 	done = boottrace.Span("end boot")
 	restart, delay := s.endBoot(b, code, err)
