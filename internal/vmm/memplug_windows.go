@@ -247,4 +247,11 @@ func (m *memPlug) room() uint64 {
 
 // memory is the RAM the guest has now: what it booted with and what is
 // plugged.
+// hostLimit is the limit of the container whose guest it is.
+func (m *memPlug) hostLimit() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.limit
+}
+
 func (m *memPlug) memory() uint64 { return m.base + m.dev.Plugged.Load() }

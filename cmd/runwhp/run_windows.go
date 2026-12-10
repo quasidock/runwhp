@@ -470,6 +470,9 @@ type runSpec struct {
 	tty         bool
 
 	memory uint64
+	// memoryDefault is set when no -m was given: memory is the default,
+	// which a container that shares another's network does not take.
+	memoryDefault bool
 	// nanoCPUs is --cpus in billionths of a CPU; 0 is the default.
 	nanoCPUs  int64
 	pidsLimit int64 // 0: none
@@ -544,6 +547,7 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 	if s.memory, err = parseMemory(o.memory); err != nil {
 		return s, err
 	}
+	s.memoryDefault = o.memory == ""
 	nano, err := parseNanoCPUs(o.cpus)
 	if err != nil {
 		return s, err
@@ -623,6 +627,11 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 			return nil, errors.New("conflicting options: hostname and the network mode")
 		case s.kernel != "" || len(s.modules) > 0:
 			return nil, errors.New("--kernel and --module do not apply to a container that shares another's network: it runs in that one's guest")
+		}
+		// Without -m it shares its host's guest's memory, with no limit of
+		// its own, as Docker's shares the machine's.
+		if s.memoryDefault {
+			s.memory = 0
 		}
 	}
 	pipe := s.apiPipe

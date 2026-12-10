@@ -97,6 +97,9 @@ type MemberReply struct {
 	// MaxMemory, in a guest that grows, is the most memory the member can
 	// have: its own and what the guest has room for.
 	MaxMemory uint64 `json:"maxMemory,omitempty"`
+	// HostMemory, in a guest that grows, is the host container's limit,
+	// which a member without a limit of its own shares.
+	HostMemory uint64 `json:"hostMemory,omitempty"`
 }
 
 // JoinRequest is OpJoin's.

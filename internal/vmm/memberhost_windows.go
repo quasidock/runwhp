@@ -510,7 +510,7 @@ func (s *Supervisor) member(req container.Request) container.Reply {
 		h.members.mu.Lock()
 		own := hm.memory
 		h.members.mu.Unlock()
-		rep.MaxMemory = own + h.plug.room()
+		rep.MaxMemory, rep.HostMemory = own+h.plug.room(), h.plug.hostLimit()
 	}
 	rep.NetRx, rep.NetTx = h.network.traffic()
 	for _, b := range hm.blks {

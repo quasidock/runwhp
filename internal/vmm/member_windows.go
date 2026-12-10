@@ -224,6 +224,10 @@ func (s *Supervisor) memberStats(h *vmHandles) container.Reply {
 	st := &container.Stats{Time: time.Now(), CPUs: h.cpus, MemLimit: s.rec.Config.Memory}
 	if m, err := h.joined.member(container.MemberRequest{}); err == nil {
 		st.CPUs, st.NetRx, st.NetTx, st.BlockRead, st.BlockWrite = m.CPUs, m.NetRx, m.NetTx, m.BlockRead, m.BlockWrite
+		// Without a limit of its own it shares its host's.
+		if st.MemLimit == 0 {
+			st.MemLimit = m.HostMemory
+		}
 	}
 	st.Guest = h.guest.get(time.Second)
 	if g := st.Guest; g != nil {
