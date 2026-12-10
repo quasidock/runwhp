@@ -174,6 +174,9 @@ func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, e
 	ctl.mem.Store(mem)
 	stamp("cgroups made")
 	bindCgroup(&spec)
+	// And sysfs and runwhp's hosts file, for networks the container joins
+	// and leaves as it runs.
+	openHotplug(&spec)
 	if err := confinePaths(&spec); err != nil {
 		return none, err
 	}

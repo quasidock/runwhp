@@ -108,8 +108,9 @@ func TestEmbeddedDNSRelay(t *testing.T) {
 	}
 	defer pc.Close()
 	defer ln.Close()
-	go relayDNSUDP(pc, up)
-	go relayDNSTCP(ln, up)
+	to := func() netip.AddrPort { return up }
+	go relayDNSUDP(pc, to)
+	go relayDNSTCP(ln, to)
 
 	done := make(chan error, 8)
 	for i := 0; i < 8; i++ {

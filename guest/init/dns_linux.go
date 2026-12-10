@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"time"
 )
 
@@ -43,14 +44,31 @@ func startEmbeddedDNS(upstream netip.Addr) error {
 		return fmt.Errorf("redirecting port 53: %w", err)
 	}
 	up := netip.AddrPortFrom(upstream, 53)
-	go relayDNSUDP(pc, up)
-	go relayDNSTCP(ln, up)
+	embeddedUpstream.Store(&up)
+	go relayDNSUDP(pc, embeddedTo)
+	go relayDNSTCP(ln, embeddedTo)
 	return nil
+}
+
+// embeddedUpstream is where the embedded DNS server sends queries, once it
+// runs: the gateway of the container's first network, which changes as the
+// container joins and leaves networks.
+var embeddedUpstream atomic.Pointer[netip.AddrPort]
+
+func embeddedTo() netip.AddrPort { return *embeddedUpstream.Load() }
+
+// setEmbeddedUpstream has the embedded DNS server, if it runs, send
+// queries to upstream from now on.
+func setEmbeddedUpstream(upstream netip.Addr) {
+	if embeddedUpstream.Load() != nil {
+		up := netip.AddrPortFrom(upstream, 53)
+		embeddedUpstream.Store(&up)
+	}
 }
 
 // relayDNSUDP answers each query with what upstream answers it with, a
 // fresh socket a query, so that answers cannot cross.
-func relayDNSUDP(pc *net.UDPConn, upstream netip.AddrPort) {
+func relayDNSUDP(pc *net.UDPConn, upstream func() netip.AddrPort) {
 	slots := make(chan struct{}, embeddedInFlight)
 	for {
 		buf := make([]byte, 64<<10)
@@ -68,7 +86,7 @@ func relayDNSUDP(pc *net.UDPConn, upstream netip.AddrPort) {
 		}
 		go func(query []byte) {
 			defer func() { <-slots }()
-			c, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(upstream))
+			c, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(upstream()))
 			if err != nil {
 				return
 			}
@@ -89,7 +107,7 @@ func relayDNSUDP(pc *net.UDPConn, upstream netip.AddrPort) {
 
 // relayDNSTCP carries each connection to upstream, DNS over TCP being a
 // stream of length-prefixed messages either way.
-func relayDNSTCP(ln *net.TCPListener, upstream netip.AddrPort) {
+func relayDNSTCP(ln *net.TCPListener, upstream func() netip.AddrPort) {
 	for {
 		c, err := ln.AcceptTCP()
 		if err != nil {
@@ -100,7 +118,7 @@ func relayDNSTCP(ln *net.TCPListener, upstream netip.AddrPort) {
 		}
 		go func() {
 			defer c.Close()
-			u, err := net.DialTCP("tcp4", nil, net.TCPAddrFromAddrPort(upstream))
+			u, err := net.DialTCP("tcp4", nil, net.TCPAddrFromAddrPort(upstream()))
 			if err != nil {
 				return
 			}

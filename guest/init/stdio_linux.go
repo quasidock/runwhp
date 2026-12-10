@@ -458,6 +458,14 @@ func (c *controller) listen(port *os.File) {
 				c.send(guestspec.Event{Limits: &reply})
 			}()
 		}
+		if n := m.Network; n != nil {
+			// A device takes a while to come and go; changeNetwork makes
+			// one change at a time.
+			go func() {
+				reply := changeNetwork(n)
+				c.send(guestspec.Event{Network: &reply})
+			}()
+		}
 		if f := m.Freeze; f != nil {
 			// The kernel takes a while to freeze the processes. Signals sent
 			// after a thaw, as kill sends them, wait for nothing either way:

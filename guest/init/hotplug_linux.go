@@ -1,0 +1,314 @@
+//go:build linux
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/quasidock/runwhp/internal/guestspec"
+)
+
+// hotplug is what init needs to give the container a network while it
+// runs, or take one away, as docker network connect and disconnect do. The
+// host puts the network's device on the PCI bus, or takes it off once init
+// has had the kernel let go of it. Init has the kernel find it by
+// rescanning the bus, which sysfs offers without PCI hotplug in the kernel.
+//
+// The files are opened while the initramfs is reachable: the container's
+// /sys is read-only, and its /etc/hosts may be too.
+type hotplug struct {
+	mu       sync.Mutex // one change at a time
+	sys      int        // the initramfs's /sys, O_PATH, or -1
+	hosts    *os.File   // etcDir's hosts, which is bound over /etc/hosts, or nil
+	hostname string
+}
+
+// hot is set once init has opened the files.
+var hot atomic.Pointer[hotplug]
+
+// openHotplug opens the files for later changes, before init enters the
+// container's root.
+func openHotplug(spec *guestspec.Spec) {
+	h := &hotplug{sys: -1, hostname: spec.Hostname}
+	if fd, err := unix.Open("/sys", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
+		h.sys = fd
+	} else {
+		logf("opening /sys for network changes: %v", err)
+	}
+	if f, err := os.OpenFile(filepath.Join(etcDir, "hosts"), os.O_RDWR, 0); err == nil {
+		h.hosts = f
+	}
+	hot.Store(h)
+}
+
+// hotplugWait is how long a device takes at most to appear, as its driver
+// probes it, and to go.
+const hotplugWait = 5 * time.Second
+
+// changeNetwork makes the change c asks for, and answers it.
+func changeNetwork(c *guestspec.NetworkChange) guestspec.NetworkChange {
+	reply := guestspec.NetworkChange{Seq: c.Seq}
+	h := hot.Load()
+	if h == nil {
+		reply.Error = "the container is still starting"
+		return reply
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	start := time.Now()
+	var err error
+	switch {
+	case c.Add != nil:
+		reply.Name, reply.Present, err = h.add(c.Add)
+		if err == nil {
+			err = h.route(c.Route)
+		}
+	case c.Remove != nil:
+		// The route first, so that it never names an interface that is gone.
+		if err = h.route(c.Route); err == nil {
+			reply.Present, err = h.remove(c.Remove)
+		} else {
+			reply.Present = true
+		}
+	default:
+		err = h.route(c.Route)
+	}
+	if err != nil {
+		reply.Error = err.Error()
+		logf("network change: %v", err)
+		return reply
+	}
+	if c.Embedded != "" {
+		if up, err := netip.ParseAddr(c.Embedded); err == nil {
+			setEmbeddedUpstream(up)
+		}
+	}
+	h.editHosts(c)
+	debugf("network change %d in %d µs", c.Seq, time.Since(start).Microseconds())
+	return reply
+}
+
+// add has the kernel find n's device, then names and configures its
+// interface; it reports the interface's name and whether the device is the
+// guest's. A device that fails to come up is let go of again.
+func (h *hotplug) add(n *guestspec.Network) (name string, present bool, err error) {
+	mac, err := net.ParseMAC(n.MAC)
+	if err != nil {
+		return "", false, fmt.Errorf("network change: %w", err)
+	}
+	if n.Name == "" {
+		return "", false, errors.New("network change: no interface name")
+	}
+	iface, ok := byMAC(mac)
+	if !ok {
+		if err := h.write("bus/pci/rescan"); err != nil {
+			return "", false, fmt.Errorf("the guest's kernel cannot rescan its PCI bus: %w", err)
+		}
+		found := poll(hotplugWait, func() bool {
+			iface, ok = byMAC(mac)
+			return ok
+		})
+		if !found {
+			present := h.exists(n.PCI)
+			if present {
+				present = h.release(n.PCI)
+			}
+			return "", present, fmt.Errorf("no network interface with address %s appeared at %s", n.MAC, n.PCI)
+		}
+	}
+	fail := func(err error) (string, bool, error) {
+		h.linkDown(iface.Name)
+		return "", h.release(n.PCI), err
+	}
+	if err := h.isDevice(iface.Name, n.PCI); err != nil {
+		// Not the device asked for: leave it be.
+		return "", true, err
+	}
+	ifaces := []net.Interface{iface}
+	if err := nameInterfaces(ifaces, []string{n.Name}); err != nil {
+		return fail(err)
+	}
+	cfg := *n
+	cfg.Gateway = "" // the route is the change's
+	if err := configureInterface(ifaces[0], cfg); err != nil {
+		return fail(err)
+	}
+	return ifaces[0].Name, true, nil
+}
+
+// remove takes n's interface down and has the kernel let go of its device;
+// it reports whether the device is still the guest's.
+func (h *hotplug) remove(n *guestspec.Network) (present bool, err error) {
+	mac, err := net.ParseMAC(n.MAC)
+	if err != nil {
+		return true, fmt.Errorf("network change: %w", err)
+	}
+	iface, ok := byMAC(mac)
+	if !ok {
+		// Gone already, as after a change whose answer was lost.
+		if h.exists(n.PCI) {
+			return h.release(n.PCI), nil
+		}
+		return false, nil
+	}
+	if err := h.isDevice(iface.Name, n.PCI); err != nil {
+		return true, err
+	}
+	h.linkDown(iface.Name)
+	if !h.release(n.PCI) {
+		return true, fmt.Errorf("the guest's kernel kept the device at %s", n.PCI)
+	}
+	if !poll(hotplugWait, func() bool { _, ok := byMAC(mac); return !ok }) {
+		return false, fmt.Errorf("%s stayed after its device went", iface.Name)
+	}
+	return false, nil
+}
+
+// route sets the default route as r says, if it says.
+func (h *hotplug) route(r *guestspec.Route) error {
+	if r == nil {
+		return nil
+	}
+	if r.Gateway == "" {
+		if err := defaultRoute(routeDelete, [4]byte{}, 0); err != nil {
+			return fmt.Errorf("removing the default route: %w", err)
+		}
+		return nil
+	}
+	gateway, err := netip.ParseAddr(r.Gateway)
+	if err != nil || !gateway.Is4() {
+		return fmt.Errorf("network change: bad gateway %q", r.Gateway)
+	}
+	mac, err := net.ParseMAC(r.MAC)
+	if err != nil {
+		return fmt.Errorf("network change: %w", err)
+	}
+	iface, ok := byMAC(mac)
+	if !ok {
+		return fmt.Errorf("no network interface with address %s for the default route", r.MAC)
+	}
+	if err := defaultRoute(routeReplace, gateway.As4(), uint32(iface.Index)); err != nil {
+		return fmt.Errorf("moving the default route to %s via %s: %w", iface.Name, gateway, err)
+	}
+	return nil
+}
+
+// editHosts has the hosts file name the container at the address of the
+// network it joined, and no longer at that of the one it left, as Docker
+// does.
+func (h *hotplug) editHosts(c *guestspec.NetworkChange) {
+	if h.hosts == nil || h.hostname == "" {
+		return
+	}
+	addr := func(n *guestspec.Network) string {
+		if n == nil {
+			return ""
+		}
+		p, err := netip.ParsePrefix(n.Address)
+		if err != nil {
+			return ""
+		}
+		return p.Addr().String()
+	}
+	add, remove := addr(c.Add), addr(c.Remove)
+	if add == "" && remove == "" {
+		return
+	}
+	content, err := io.ReadAll(io.NewSectionReader(h.hosts, 0, 1<<20))
+	if err != nil {
+		logf("reading /etc/hosts: %v", err)
+		return
+	}
+	edited := guestspec.EditHosts(string(content), h.hostname, add, remove)
+	// In place, as the container sees this file through a bind mount.
+	if err := h.hosts.Truncate(0); err == nil {
+		_, err = h.hosts.WriteAt([]byte(edited), 0)
+	}
+	if err != nil {
+		logf("writing /etc/hosts: %v", err)
+	}
+}
+
+// release has the kernel let go of the device at bdf, as its sysfs remove
+// file does, synchronously: its driver unbinds and the device is gone once
+// the write returns. It reports whether the device is still there.
+func (h *hotplug) release(bdf string) (present bool) {
+	if err := h.write(path.Join("bus/pci/devices", bdf, "remove")); err != nil && !errors.Is(err, unix.ENOENT) {
+		logf("removing %s: %v", bdf, err)
+	}
+	return h.exists(bdf)
+}
+
+// exists reports whether the kernel has a device at bdf.
+func (h *hotplug) exists(bdf string) bool {
+	return bdf != "" && unix.Faccessat(h.sys, path.Join("bus/pci/devices", bdf), unix.F_OK, 0) == nil
+}
+
+// isDevice checks that interface name is the device at bdf, so that init
+// never takes away a device other than the one the host means.
+func (h *hotplug) isDevice(name, bdf string) error {
+	buf := make([]byte, 256)
+	n, err := unix.Readlinkat(h.sys, path.Join("class/net", name, "device"), buf)
+	if err != nil {
+		return fmt.Errorf("finding %s's device: %w", name, err)
+	}
+	if got := path.Base(string(buf[:n])); bdf == "" || got != bdf {
+		return fmt.Errorf("%s is the device at %s, not %s", name, got, bdf)
+	}
+	return nil
+}
+
+// write writes 1 to a sysfs file.
+func (h *hotplug) write(name string) error {
+	if h.sys < 0 {
+		return unix.EBADF
+	}
+	fd, err := unix.Openat(h.sys, name, unix.O_WRONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	_, err = unix.Write(fd, []byte("1"))
+	return err
+}
+
+// linkDown clears IFF_UP on an interface, so that nothing more is sent
+// through it as its device goes.
+func (h *hotplug) linkDown(name string) {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq(name)
+	if err != nil {
+		return
+	}
+	if unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr) == nil {
+		ifr.SetUint16(ifr.Uint16() &^ unix.IFF_UP)
+		unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
+	}
+}
+
+// byMAC finds the interface with the address mac.
+func byMAC(mac net.HardwareAddr) (net.Interface, bool) {
+	all, _ := net.Interfaces()
+	for _, iface := range all {
+		if iface.HardwareAddr.String() == mac.String() {
+			return iface, true
+		}
+	}
+	return net.Interface{}, false
+}

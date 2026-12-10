@@ -199,15 +199,31 @@ func loopbackUp() error {
 	return linkUp(fd, "lo")
 }
 
-// addDefaultRoute adds 0.0.0.0/0 via gateway out of interface ifindex, with
-// one rtnetlink request, and waits for the kernel's answer.
+// addDefaultRoute adds 0.0.0.0/0 via gateway out of interface ifindex.
 func addDefaultRoute(gateway [4]byte, ifindex uint32) error {
+	return defaultRoute(routeAdd, gateway, ifindex)
+}
+
+// What defaultRoute does to the default route: add it where there is none,
+// put it in place of the one there is, or take it away.
+type routeOp int
+
+const (
+	routeAdd routeOp = iota
+	routeReplace
+	routeDelete
+)
+
+// defaultRoute changes the default route with one rtnetlink request, and
+// waits for the kernel's answer. Deleting a route that is not there is not
+// an error.
+func defaultRoute(op routeOp, gateway [4]byte, ifindex uint32) error {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
-	if err := unix.Sendto(fd, routeMessage(gateway, ifindex), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	if err := unix.Sendto(fd, routeMessage(op, gateway, ifindex), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
 	buf := make([]byte, 4096)
@@ -221,8 +237,11 @@ func addDefaultRoute(gateway [4]byte, ifindex uint32) error {
 	}
 	for _, m := range msgs {
 		if m.Header.Type == unix.NLMSG_ERROR && len(m.Data) >= 4 {
-			if errno := int32(binary.NativeEndian.Uint32(m.Data)); errno != 0 {
-				return syscall.Errno(-errno)
+			if errno := syscall.Errno(-int32(binary.NativeEndian.Uint32(m.Data))); errno != 0 {
+				if op == routeDelete && errno == syscall.ESRCH {
+					return nil
+				}
+				return errno
 			}
 			return nil
 		}
@@ -230,27 +249,42 @@ func addDefaultRoute(gateway [4]byte, ifindex uint32) error {
 	return fmt.Errorf("no answer from the kernel")
 }
 
-// routeMessage encodes RTM_NEWROUTE for a default IPv4 route: a netlink
-// header, a struct rtmsg, then RTA_GATEWAY and RTA_OIF attributes.
-func routeMessage(gateway [4]byte, ifindex uint32) []byte {
+// routeMessage encodes a request about the default IPv4 route: a netlink
+// header, a struct rtmsg, then, but for a delete, which matches any default
+// route in the main table, RTA_GATEWAY and RTA_OIF attributes.
+func routeMessage(op routeOp, gateway [4]byte, ifindex uint32) []byte {
 	ne := binary.NativeEndian
-	b := make([]byte, 0, 44)
-	b = ne.AppendUint32(b, 44) // nlmsg_len
-	b = ne.AppendUint16(b, unix.RTM_NEWROUTE)
-	b = ne.AppendUint16(b, unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE|unix.NLM_F_EXCL)
+	length, kind, flags := uint32(44), uint16(unix.RTM_NEWROUTE), uint16(unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE)
+	protocol, scope, typ := byte(unix.RTPROT_BOOT), byte(unix.RT_SCOPE_UNIVERSE), byte(unix.RTN_UNICAST)
+	switch op {
+	case routeAdd:
+		flags |= unix.NLM_F_EXCL
+	case routeReplace:
+		flags |= unix.NLM_F_REPLACE
+	case routeDelete:
+		length, kind, flags = 28, unix.RTM_DELROUTE, unix.NLM_F_REQUEST|unix.NLM_F_ACK
+		protocol, scope, typ = 0, unix.RT_SCOPE_NOWHERE, 0
+	}
+	b := make([]byte, 0, length)
+	b = ne.AppendUint32(b, length) // nlmsg_len
+	b = ne.AppendUint16(b, kind)
+	b = ne.AppendUint16(b, flags)
 	b = ne.AppendUint32(b, 1) // nlmsg_seq
 	b = ne.AppendUint32(b, 0) // nlmsg_pid
 	b = append(b,
-		unix.AF_INET,           // rtm_family
-		0,                      // rtm_dst_len: the default route
-		0,                      // rtm_src_len
-		0,                      // rtm_tos
-		unix.RT_TABLE_MAIN,     // rtm_table
-		unix.RTPROT_BOOT,       // rtm_protocol
-		unix.RT_SCOPE_UNIVERSE, // rtm_scope
-		unix.RTN_UNICAST,       // rtm_type
+		unix.AF_INET,       // rtm_family
+		0,                  // rtm_dst_len: the default route
+		0,                  // rtm_src_len
+		0,                  // rtm_tos
+		unix.RT_TABLE_MAIN, // rtm_table
+		protocol,           // rtm_protocol
+		scope,              // rtm_scope
+		typ,                // rtm_type
 	)
 	b = ne.AppendUint32(b, 0) // rtm_flags
+	if op == routeDelete {
+		return b
+	}
 	b = ne.AppendUint16(b, 8)
 	b = ne.AppendUint16(b, unix.RTA_GATEWAY)
 	b = append(b, gateway[:]...)

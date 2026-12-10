@@ -49,6 +49,7 @@ package guestspec
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -309,6 +310,63 @@ type Network struct {
 	// Name is the interface's name; empty means eth and its place among
 	// the interfaces, as before names could be given.
 	Name string `json:"name,omitempty"`
+	// PCI is where the interface's device lies on the guest's PCI bus, as
+	// Linux names it, 0000:00:03.0 say: set for a network added or taken
+	// away while the container runs.
+	PCI string `json:"pci,omitempty"`
+}
+
+// NetworkChange asks init to give the container a network while it runs,
+// or to take one away, and is init's answer, with the same Seq. Docker
+// connects and disconnects a running container so.
+type NetworkChange struct {
+	Seq uint64 `json:"seq"`
+	// Add is a network to give the container: its device, at Add.PCI, is on
+	// the bus for init to find as it rescans it, and Add.Name names its
+	// interface.
+	Add *Network `json:"add,omitempty"`
+	// Remove is a network to take away: the interface with Remove.MAC, whose
+	// device is at Remove.PCI. Init has the kernel let go of the device.
+	Remove *Network `json:"remove,omitempty"`
+	// Route, if set, is the default route after the change: through Gateway
+	// out of the interface with MAC, or none if Gateway is empty.
+	Route *Route `json:"route,omitempty"`
+	// Embedded, if set, is where the embedded DNS server sends queries
+	// after the change.
+	Embedded string `json:"embedded,omitempty"`
+
+	// In init's answer: Error says what failed, Present whether the device
+	// is still the guest's after all, and Name what the interface is called.
+	Error   string `json:"error,omitempty"`
+	Present bool   `json:"present,omitempty"`
+	Name    string `json:"name,omitempty"`
+}
+
+// Route is a default route.
+type Route struct {
+	MAC     string `json:"mac"`
+	Gateway string `json:"gateway,omitempty"`
+}
+
+// EditHosts is a container's /etc/hosts with the line naming hostname at
+// remove taken out, and one naming it at add put at the end, either empty
+// for none, as Docker edits the file as a running container joins and
+// leaves networks. Other lines, the container's own edits among them, stay.
+func EditHosts(content, hostname, add, remove string) string {
+	var b strings.Builder
+	for line := range strings.Lines(content) {
+		if remove != "" && strings.TrimRight(line, "\r\n") == remove+"\t"+hostname {
+			continue
+		}
+		b.WriteString(line)
+	}
+	if add != "" {
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(add + "\t" + hostname + "\n")
+	}
+	return b.String()
 }
 
 // Resolv is what /etc/resolv.conf says.
@@ -414,6 +472,9 @@ type Control struct {
 	// false thaws them, as docker pause and unpause do. Init answers with
 	// an Event whose Freeze has the same Seq, once they are, or with Error.
 	Freeze *Freeze `json:"freeze,omitempty"`
+	// Network, when set, gives the container a network or takes one away.
+	// Init answers with an Event whose Network has the same Seq.
+	Network *NetworkChange `json:"network,omitempty"`
 }
 
 // Freeze asks init to freeze or thaw the container's processes, and is
@@ -461,6 +522,8 @@ type Event struct {
 	// as the container crosses memory.high, and every MemoryReportPeriod
 	// besides.
 	Memory *MemoryReport `json:"memory,omitempty"`
+	// Network answers Control.Network.
+	Network *NetworkChange `json:"network,omitempty"`
 }
 
 // MemoryReport is the guest's memory as /proc/meminfo gives it, and how
