@@ -309,9 +309,29 @@ func TestUserNetworkConnect(t *testing.T) {
 	waitServing(t, b, "cc")
 	waitLog(t, c, "eth0\neth1\nlo\n")
 
-	// Running: refused.
-	if r := cli(t, "network", "disconnect", b, c); r.code != 1 || !strings.Contains(r.stderr, "cannot connect a running container to a network") {
-		t.Errorf("disconnect a running container: %+v", r)
+	// Running: changed at once, as with Docker. A third network gets the
+	// lowest eth free, its alias answers, and the hosts file names the
+	// container there too.
+	x := newNetwork(t)
+	if r := cli(t, "network", "connect", "--alias", "xx", x, c); r.code != 0 {
+		t.Fatalf("connect a running container: %+v%s", r, diagLog(t, c))
+	}
+	waitServing(t, x, "xx")
+	ifaces := "ls /sys/class/net | tr '\\n' ' '; grep -c \"$(hostname)\" /etc/hosts"
+	expect(t, execIn(t, c, "sh", "-c", ifaces), "eth0 eth1 eth2 lo 3\n", 0)
+	if s := networksOf(t, c); len(s.Networks) != 3 || s.Networks[x].IPAddress == "" {
+		t.Errorf("inspect after a live connect: %+v", s)
+	}
+	if r := cli(t, "network", "connect", x, c); r.code != 1 || !strings.Contains(r.stderr, "already exists in network "+x) {
+		t.Errorf("connect a running container twice: %+v", r)
+	}
+	if r := cli(t, "network", "disconnect", x, c); r.code != 0 {
+		t.Fatalf("disconnect a running container: %+v%s", r, diagLog(t, c))
+	}
+	expect(t, execIn(t, c, "sh", "-c", ifaces), "eth0 eth1 lo 2\n", 0)
+	expect(t, run(t, "--network", x, alpine, "sh", "-c", "nslookup xx >/dev/null 2>&1 && echo found || echo gone"), "gone\n", 0)
+	if r := cli(t, "network", "disconnect", x, c); r.code != 1 || !strings.Contains(r.stderr, "is not connected to network "+x) {
+		t.Errorf("disconnect a running container twice: %+v", r)
 	}
 	// Stopped: changed for the next start.
 	cli(t, "stop", "-t", "0", c)
@@ -334,6 +354,99 @@ func TestUserNetworkConnect(t *testing.T) {
 	created(t, "--name", none, "--network", "none", alpine, "true")
 	if r := cli(t, "network", "connect", a, none); r.code != 1 || !strings.Contains(r.stderr, "private (none) mode") {
 		t.Errorf("connect --network none: %+v", r)
+	}
+}
+
+// A running container's default route and published ports follow its
+// first network, by name, that is not internal, as networks are joined and
+// left, as Docker's do; off every such network it has neither, and gets
+// them back as it joins one again.
+func TestUserNetworkConnectGateway(t *testing.T) {
+	parallel(t)
+	first, second := newNetwork(t), newNetwork(t)
+	if first > second {
+		first, second = second, first
+	}
+	internal := newNetworkWith(t, "--internal")
+	name := newName(t)
+	detached(t, "--name", name, "--network", second, "-p", "127.0.0.1::5000", alpine, "sh", "-c", "nc -lk -p 5000 -e echo "+name)
+	port := func() string {
+		r := cli(t, "port", name, "5000")
+		if r.code != 0 {
+			return ""
+		}
+		return firstAddr(r.stdout)
+	}
+	addr := port()
+	if addr == "" {
+		t.Fatalf("no port: %+v", cli(t, "port", name))
+	}
+	answers := func(addr string) bool {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+			if err != nil {
+				continue
+			}
+			c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			b := make([]byte, 64)
+			n, _ := c.Read(b)
+			c.Close()
+			if strings.TrimSpace(string(b[:n])) == name {
+				return true
+			}
+		}
+		return false
+	}
+	route := func() string {
+		r := execIn(t, name, "sh", "-c", "ip route | grep ^default")
+		if f := strings.Fields(r.stdout); len(f) >= 5 {
+			return f[4] // default via GATEWAY dev IFACE
+		}
+		return r.stdout
+	}
+	step := func(what string, args ...string) {
+		t.Helper()
+		start := time.Now()
+		if r := cli(t, append([]string{"network"}, args...)...); r.code != 0 {
+			t.Fatalf("%s: %+v%s", what, r, diagLog(t, name))
+		}
+		t.Logf("%s in %v", what, time.Since(start).Round(time.Millisecond))
+	}
+	if !answers(addr) || route() != "eth0" {
+		t.Fatalf("at the start: port %s, route via %q", addr, route())
+	}
+	step("connect the first", "connect", first, name)
+	if got := route(); got != "eth1" || !answers(addr) {
+		t.Errorf("on the first: route via %q, port %s", got, addr)
+	}
+	step("connect an internal one", "connect", internal, name)
+	if got := route(); got != "eth1" {
+		t.Errorf("an internal network moved the route to %q", got)
+	}
+	step("disconnect the first", "disconnect", first, name)
+	if got := route(); got != "eth0" || !answers(addr) {
+		t.Errorf("back on the second: route via %q, port %s", got, addr)
+	}
+	step("disconnect the second", "disconnect", second, name)
+	if got := execIn(t, name, "sh", "-c", "ip route | grep ^default"); got.stdout != "" {
+		t.Errorf("on the internal network alone: %+v", got)
+	}
+	if got := port(); got != "" {
+		t.Errorf("on the internal network alone, port %q", got)
+	}
+	step("connect the second again", "connect", second, name)
+	if got := route(); got != "eth0" {
+		t.Errorf("on the second again: route via %q", got)
+	}
+	if addr = port(); addr == "" || !answers(addr) {
+		t.Errorf("on the second again: port %q", addr)
+	}
+	// Restarted, it boots on its networks in their order, by name.
+	if r := cli(t, "restart", "-t", "0", name); r.code != 0 {
+		t.Fatalf("restart: %+v", r)
+	}
+	if got := route(); got != map[bool]string{true: "eth1", false: "eth0"}[internal < second] {
+		t.Errorf("after a restart: route via %q", got)
 	}
 }
 

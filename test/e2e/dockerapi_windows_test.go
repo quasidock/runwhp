@@ -601,6 +601,29 @@ func TestDockerNetworksVolumes(t *testing.T) {
 	if out := d.dok("network", "inspect", "-f", "{{range .Containers}}{{.Name}}{{end}} {{.Labels.k}}", "appnet"); out != "db v\n" {
 		t.Errorf("network inspect: %q", out)
 	}
+	// A running container joins a network and leaves it, as with Docker.
+	d.dok("network", "create", "othernet")
+	d.dok("network", "connect", "--alias", "db2", "othernet", "db")
+	if out := d.dok("run", "--rm", "--network", "othernet", img, "sh", "-c", "ping -c1 -W3 db2 >/dev/null && echo reached"); out != "reached\n" {
+		t.Errorf("by its alias on a network joined live: %q", out)
+	}
+	if out := d.dok("exec", "db", "sh", "-c", "ls /sys/class/net | tr '\\n' ' '"); out != "eth0 eth1 lo " {
+		t.Errorf("interfaces after a live connect: %q", out)
+	}
+	if out := d.dok("inspect", "-f", "{{len .NetworkSettings.Networks}} {{.NetworkSettings.Networks.othernet.IPAddress}}", "db"); !strings.HasPrefix(out, "2 172.") {
+		t.Errorf("inspect after a live connect: %q", out)
+	}
+	if r := d.docker1("network", "connect", "othernet", "db"); r.code == 0 || !strings.Contains(r.stderr, "already exists in network othernet") {
+		t.Errorf("connect twice: %+v", r)
+	}
+	d.dok("network", "disconnect", "othernet", "db")
+	if out := d.dok("exec", "db", "sh", "-c", "ls /sys/class/net | tr '\\n' ' '"); out != "eth0 lo " {
+		t.Errorf("interfaces after a live disconnect: %q", out)
+	}
+	if r := d.docker1("network", "disconnect", "othernet", "db"); r.code == 0 || !strings.Contains(r.stderr, "is not connected to network othernet") {
+		t.Errorf("disconnect twice: %+v", r)
+	}
+	d.dok("network", "rm", "othernet")
 	if r := d.docker1("network", "rm", "appnet"); r.code == 0 {
 		t.Errorf("removed a network in use")
 	}
