@@ -110,6 +110,36 @@ func TestLogTimestamps(t *testing.T) {
 	}
 }
 
+// A line written after the printer counted the lines is not one of the
+// last with Tail, and is not printed; following, it is.
+func TestLogTailCounted(t *testing.T) {
+	dir := testRoot(t)
+	w := openTestLog(t, dir, LogOptions{}, newFakeClock())
+	out := w.Stream(Stdout)
+	out.Write([]byte("one\ntwo\nthree\n"))
+	for _, c := range []struct {
+		follow     bool
+		then, want string
+	}{
+		{false, "four\n", "two\nthree\n"},
+		{true, "five\n", "three\nfour\nfive\n"},
+	} {
+		var stdout, stderr bytes.Buffer
+		p, err := NewLogPrinter(dir, &stdout, &stderr, LogFilter{Tail: 2, Follow: c.follow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Write([]byte(c.then))
+		if _, err := p.Copy(); err != nil {
+			t.Fatal(err)
+		}
+		p.Close()
+		if got := stdout.String(); got != c.want {
+			t.Errorf("follow %v: %q, want %q", c.follow, got, c.want)
+		}
+	}
+}
+
 // writeLines writes lines "line N\n" for N in [from, to), each a write of
 // its own.
 func writeLines(w io.Writer, from, to int) {

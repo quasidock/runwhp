@@ -975,7 +975,7 @@ func (s *apiServer) getContainerLogs(w http.ResponseWriter, r *http.Request) err
 		return badRequest("Bad parameters: you must choose at least one stream")
 	}
 	follow := boolParam(r, "follow")
-	f := container.LogFilter{Timestamps: boolParam(r, "timestamps"), Tail: -1}
+	f := container.LogFilter{Timestamps: boolParam(r, "timestamps"), Tail: -1, Follow: follow}
 	now := time.Now()
 	if t := q.Get("tail"); t != "" && t != "all" {
 		if f.Tail, err = parseTail(t); err != nil {

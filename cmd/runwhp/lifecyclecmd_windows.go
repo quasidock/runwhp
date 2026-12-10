@@ -713,6 +713,7 @@ func cmdLogs(args []string, stdout, stderr io.Writer) int {
 // printLogs prints a container's log through f, and with follow, what it
 // writes after, until it stops.
 func printLogs(c *container.Container, f container.LogFilter, follow bool, stdout, stderr io.Writer) int {
+	f.Follow = follow
 	files, err := container.LogFiles(c.Dir())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		errorf("%v", err)

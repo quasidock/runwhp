@@ -45,6 +45,7 @@ type follower struct {
 }
 
 func (c *composeCtx) newFollower(names []string, prefix bool, filter container.LogFilter, follow bool) *follower {
+	filter.Follow = follow
 	return &follower{c: c, prefix: compose.NewPrefixer(compose.Width(names), c.colour, prefix), filter: filter,
 		follow: follow, started: map[string]bool{}}
 }

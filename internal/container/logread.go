@@ -283,6 +283,10 @@ type LogFilter struct {
 	Since, Until time.Time
 	// Tail keeps only the last Tail lines; negative keeps all.
 	Tail int
+	// Follow says the log is followed: with Tail, the lines written after
+	// the printer counted them are printed too. Without it, the printer
+	// prints the last Tail of those it counted, and none written since.
+	Follow bool
 	// Timestamps prints the time each line was written before it.
 	Timestamps bool
 }
@@ -342,8 +346,11 @@ type LogPrinter struct {
 	// first is the first line kept by time to print, for Tail; kept counts
 	// the lines kept by time so far, and printing says whether each
 	// stream's current line is printed.
-	first    int
-	kept     int
+	first int
+	kept  int
+	// end, if not negative, is how many lines kept by time the printer
+	// counted, after which it prints none.
+	end      int
 	printing [3]bool
 	// Done is set once a line written after Until has been read, after
 	// which following can stop.
@@ -391,7 +398,7 @@ func (p *LogPrinter) flush() error {
 // NewLogPrinter prepares to print the log in dir. With a Tail, it reads the
 // log through once to count its lines.
 func NewLogPrinter(dir string, stdout, stderr io.Writer, f LogFilter) (*LogPrinter, error) {
-	p := &LogPrinter{Stdout: stdout, Stderr: stderr, Filter: f, r: NewLogReader(dir)}
+	p := &LogPrinter{Stdout: stdout, Stderr: stderr, Filter: f, r: NewLogReader(dir), end: -1}
 	if f.Tail >= 0 {
 		count := NewLogReader(dir)
 		defer count.Close()
@@ -413,6 +420,9 @@ func NewLogPrinter(dir string, stdout, stderr io.Writer, f LogFilter) (*LogPrint
 			})
 		}
 		p.first = max(kept-f.Tail, 0)
+		if !f.Follow {
+			p.end = kept
+		}
 	}
 	return p, nil
 }
@@ -455,7 +465,7 @@ func (p *LogPrinter) copy() (int64, error) {
 				}
 				print := false
 				if p.keepTime(pc.time) {
-					print = p.kept >= p.first
+					print = p.kept >= p.first && (p.end < 0 || p.kept < p.end)
 					p.kept++
 				}
 				p.printing[pc.stream] = print
