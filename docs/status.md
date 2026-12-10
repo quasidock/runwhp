@@ -1,5 +1,18 @@
 # Status
 
+- **Iteration 44** (2026-12-10): `--network container:NAME`. `run` and
+  `create` give a container another's network, as Docker's do, where
+  they refused it: it reaches NAME's servers on `localhost`, and has
+  NAME's addresses, hostname, hosts and `resolv.conf`, NAME's live
+  network changes included. As a network namespace is one guest's, the
+  container runs in NAME's guest, in namespaces of its own, rather than
+  booting a VM: `run --rm` of `true` so takes 192 ms, against 156 in a
+  guest of its own. `exec`, `top`, `stats`, `cp`, `pause`, `update` and
+  the rest work on it. It stops with NAME, where
+  Docker's goes on with loopback alone, and its restart policy waits for
+  NAME. The Engine API and Compose still refuse it. `exec`'s output,
+  which Git Bash's tools read at 6 MB/s, they read at 200 MB/s. `run`
+  costs what it did. See [Iteration 44 results](#iteration-44-results).
 - **Iteration 43** (2026-12-10): networking, round 2. `network connect`
   and `disconnect`, runwhp's, the docker CLI's and Compose's, change a
   running container's networks at once, paused or not, as Docker 29's do,
@@ -4372,3 +4385,84 @@ The matrix ran three times, and all three passed whole: 296 tests in each
 configuration besides nerdctl's six, with 2 skipped, and 290 on WSL's
 kernel, with 8 skipped. `TestMemoryPlugged` at 16 vCPUs, which failed twice in nine of
 iteration 42's matrices, passed in each.
+
+## Iteration 44 results
+
+Iteration 44 took on `--network container:NAME`, which iteration 43
+left as a candidate, as the user chose: through runwhp's own `run` and
+`create`, with the per-container commands on the container; one that
+stops with NAME; the Engine API and Compose left out.
+
+- **What Docker does.** Before any code, Docker 29 in WSL was asked what
+  it takes with `container:` mode, what it refuses and with which words,
+  and what happens to such a container as the other stops, starts and
+  goes. runwhp gives Docker's texts and states, except where its
+  containers live differently, which [Known gaps](gaps.md) lists.
+- **A container in another's guest.** A network namespace belongs to
+  one guest, so the container runs in NAME's, as a *member*. Its own
+  runwhp keeps its record, lock, logs, state and restart policy, and
+  boots no VM: it asks NAME's runwhp to take it. That runwhp opens the
+  member's image disk, writable layer, shares and volumes, as it would
+  for a boot of its own, puts them on its guest's PCI bus, as iteration
+  43 put network devices, and asks its init for the member, which
+  rescans the bus and starts a member init: runwhp's init again, forked
+  into PID, mount, UTS, IPC and cgroup namespaces of its own and rooted
+  in the initramfs, which mounts the member's disks and starts the
+  container as init does for its own. Each member has its own vsock
+  ports, which the member's runwhp reaches through NAME's runwhp's pipe,
+  as `exec` already did. A member that ends lets go of its disks, and
+  NAME's runwhp takes them off the bus.
+- **Memory.** In a guest that grows, a member's `-m` is added to what
+  the guest may grow to, and is its cgroup's limit; without `-m` it
+  shares NAME's. Both are held under one cgroup, a pod level above the
+  container's and the members', which costs a run nothing measurable.
+- **Its lifecycle.** A member stops, killed, as NAME's guest does, and one
+  with a restart policy waits for NAME to run and joins it again, as one
+  the daemon starts after NAME does. A member started while NAME does not
+  run fails with Docker's text; one created stays Created.
+- **The bus.** A member's devices are counted before any is added, and
+  one that would not fit is refused, naming NAME; a boot leaves 30 slots
+  free.
+- **Output to MSYS's tools.** A program of MSYS's or Cygwin's that reads
+  a pipe pays a timer tick, ~15 ms, for each write to it, and runwhp
+  wrote `exec`'s output 32 KiB at a time, so `exec ... | wc -c` in Git
+  Bash read 6 MB/s. runwhp now reads while a write is under way and
+  writes all that has come at once: 200 MB/s. A container's own output
+  in the foreground, which goes through its console, reads 30 MB/s so,
+  as it did.
+
+| | Iteration 43 | Iteration 44 |
+| --- | --- | --- |
+| `run --rm --network container:A alpine:3.20 true` | refused | 192.5 ms |
+| `run -d --network container:A`, to running | refused | 144.7 ms |
+| `exec` in a member, against `exec` in A | | 74.5 against 72.2 ms |
+| 256 MiB from `exec`, read by Git Bash's `wc -c` | 38.0 s | 1.3 s |
+| the same from a member's `run`, against a container of its own | | 1.40 against 8.5 s |
+| `run --rm -m 512m alpine:3.20 true` | 157.9 ms | 157.5 ms |
+
+Medians of 30 (`out/bench/i44.sh member`), of 100 for `run`, the builds
+interleaved; streams once each, three times. The targets, 200 ms for a
+member's run, 250 ms for its `run -d`, `exec` within 5 ms of A's and
+`run` within 1.5 ms of iteration 43's, were met.
+
+The matrix ran seven times, and its last three passed whole: 304 tests
+in each configuration besides nerdctl's six, with 2 skipped, and 297 on
+WSL's kernel, with 9 skipped. The four before failed one test each, and
+each was taken apart:
+
+- A member that started again waited for its host as Restarting, which
+  `stop` did not end, and waited forever for a host removed for good.
+  Now `stop` ends the wait, and a member whose host is gone ends as
+  Docker's does, with 137 and "No such container", its policy spent.
+- A member removed with its host once recorded another exit code than
+  137; one that leaves with its host now always records 137.
+- `logs --tail 2` printed three lines of a container writing five a
+  second: a line written between the printer's count and its print was
+  printed too. Without `--follow` it no longer is.
+- `TestMemoryReclaimedWhenIdle` had checked nothing since guests grow, in
+  iteration 40: below 500 MiB of commit, its bar wrapped around. It now
+  checks a guest that boots with all its memory, as it was written to.
+- iteration 36's `ExitProcess` hang came back once, at 16 vCPUs: an
+  access violation in `ntdll.dll` inside `ExitProcess`, then Go's
+  exception handler waiting for a lock no thread would let go of. It is
+  in [Known gaps](gaps.md).

@@ -216,7 +216,7 @@ A container's files:
 | `--cpus` | the host's, up to 4 | CPUs' worth of processor time, from `0.01` to the host's logical processors, at most 64: that many vCPUs, rounded up, and for a fraction a quota too. `--cpu-quota` and `--cpu-period` say it in microseconds |
 | `--pids-limit` | none | How many processes and threads the container may have at once; `0` and `-1` are no limit |
 | `--hostname` | the ID's first 12 digits | Hostname, also in `/etc/hostname` and `/etc/hosts` |
-| `--network`, `--net` | `user` | `user` gives the container a network of its own through runwhp; `none` leaves it only loopback; a network's name puts it on that network, with the containers there, as `name=NAME,alias=ALIAS,ip=ADDRESS` does with an alias and an address; repeatable for networks of the user's. See **User-defined networks** under [Networking](#networking) |
+| `--network`, `--net` | `user` | `user` gives the container a network of its own through runwhp; `none` leaves it only loopback; a network's name puts it on that network, with the containers there, as `name=NAME,alias=ALIAS,ip=ADDRESS` does with an alias and an address; repeatable for networks of the user's; `container:NAME` shares that container's network, in its guest. See **User-defined networks** and **Another container's network** under [Networking](#networking) |
 | `--network-alias` | | Another name for the container on its first network; repeatable |
 | `--ip` | | The container's address on its first network |
 | `-p`, `--publish` | | `[IP:][HOSTPORT:]PORT[/tcp\|/udp]`: listen on the host and forward to the container's TCP or UDP port; repeatable. IP defaults to `RUNWHP_PUBLISH_ADDRESS`, `127.0.0.1` and `::1` unless set; without `HOSTPORT`, or with `0`, any free port is taken, which `port` shows |
@@ -874,6 +874,45 @@ waiting to start again under its restart policy starts so. Off its last
 network, a container has loopback alone, as with Docker. A container
 keeps the names of its networks: one that was removed fails its start,
 as with Docker.
+
+#### Another container's network
+
+`run` and `create` with `--network container:NAME` give a container the
+network of NAME, a container that runs, as Docker's do: its interfaces,
+addresses, hostname, `/etc/hosts` and `resolv.conf`, and NAME's servers
+on `localhost`. NAME's `network connect` and `disconnect` show in it at
+once.
+
+```powershell
+.\out\runwhp.exe run -d --name web -p 8080:80 nginx:alpine
+.\out\runwhp.exe run --rm --network container:web alpine:3.20 wget -qO- http://localhost/
+```
+
+A network namespace is one guest's, so the container runs in NAME's
+guest, rather than booting its own: NAME's runwhp adds the container's
+disks and shares to that guest, and NAME's init starts the container in
+PID, mount, UTS, IPC and cgroup namespaces of its own. It keeps its own
+runwhp, which records it, keeps its logs and restarts it, and boots no
+VM, so it starts in about 190 ms where a container of its own takes
+about 155. `exec`, `top`, `stats`, `logs`, `attach`, `cp`, `pause`,
+`update`, `stop`, `kill`, `restart`, `wait` and `rm` work on it, and
+`top` of NAME lists NAME's processes alone. With `-m` it has memory of its
+own, which NAME's guest grows by; without it, it shares NAME's limit.
+`--kernel` and `--module` do not apply to it.
+
+As Docker refuses them, with Docker's words, it takes no `-p`, `-P`,
+`--expose`, `--hostname`, `--dns`, `--add-host` or second network, and
+`network connect` refuses it; a chain, `container:B` where B shares A's
+network, has A's. NAME must run: a container started while NAME does
+not fails, and one made with `create` stays Created.
+
+Unlike Docker's, the container stops when NAME does, killed, with exit
+code 137, as it lives in NAME's guest; Docker's goes on with loopback
+alone. A container with a restart policy waits for NAME to run again
+and joins its guest again, as does one the daemon starts; once NAME is
+removed, it ends, as Docker's, with "No such container". Docker's
+Engine API and Compose do not take `container:` mode; see
+[Known gaps](docs/gaps.md).
 
 ### Host files
 
@@ -1745,7 +1784,7 @@ longer has are warned of, and `--remove-orphans` removes them.
 | | |
 | --- | --- |
 | Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, a network's `ipam` config, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
-| Refused, before anything is made | `network_mode` other than `none` or `bridge`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, IPAM drivers other than `default`, and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `ssh`, `additional_contexts`, `cache_to`, other platforms, and git or URL contexts; lifecycle hooks, `provider`, `models` and `jobs` |
+| Refused, before anything is made | `network_mode` other than `none` or `bridge`, `container:` and `service:` included (runwhp's `run` and `create` take `container:`); `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, IPAM drivers other than `default`, and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `ssh`, `additional_contexts`, `cache_to`, other platforms, and git or URL contexts; lifecycle hooks, `provider`, `models` and `jobs` |
 | Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
@@ -1812,7 +1851,7 @@ prints a create's warnings:
 | | |
 | --- | --- |
 | Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host` and `container:`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
+| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host`, `container:` (runwhp's `run` and `create` take it), `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
 | Warned of | `--init` (runwhp's init is always there), `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI
@@ -2299,7 +2338,7 @@ totals; the boot trace of each step guest follows with `boot`.
 | [`cmd/runwhp`](cmd/runwhp) | Command line; built with `-tags compose`, `runwhp-compose.exe`, which `runwhp compose` runs |
 | [`cmd/containerd-shim-runwhp-v1`](cmd/containerd-shim-runwhp-v1) | The containerd shim, and runwhp's snapshotter |
 | [`internal/ocispec`](internal/ocispec) | An OCI runtime spec, as nerdctl writes one on Windows or ctr one for Linux, turned into a container's configuration |
-| [`internal/vmm`](internal/vmm) | Running a container's VM: its devices and storage, the guest's boot, the supervisor that holds the container and serves its pipe, attached clients and pause, the host pipes its sockets reach, and the helper guests that read image layers and stopped containers' files |
+| [`internal/vmm`](internal/vmm) | Running a container's VM: its devices and storage, the guest's boot, the supervisor that holds the container and serves its pipe, attached clients and pause, the host pipes its sockets reach, a container that runs in another's guest and the guest's side of hosting it, and the helper guests that read image layers and stopped containers' files |
 | [`internal/whp`](internal/whp) | Bindings for `WinHvPlatform.dll` and `WinHvEmulation.dll` |
 | [`internal/vm`](internal/vm) | Partition setup, guest memory committed as it is touched, vCPU loops, decoding of device register accesses, processor topology, the PCI bus, serial port, RTC stub, I/O APIC |
 | [`internal/boot`](internal/boot) | Kernel loader, page tables, ACPI tables, initramfs builder. Builds on any OS |
@@ -2327,7 +2366,7 @@ totals; the boot trace of each step guest follows with `boot`.
 | [`internal/guestspec`](internal/guestspec) | The contract between host and guest: the spec, control messages and events, exec's and the file servers' protocols |
 | [`internal/passwd`](internal/passwd) | User and group resolution |
 | [`guest/buildkitd`](guest/buildkitd) | `runwhp-buildkitd`, BuildKit's daemon as the Engine API's builder runs it, a module of its own: the OCI worker, its gRPC and sessions over vsock, the moby exporter that loads images into runwhp's store, and runwhp's store as BuildKit's image store, through the API |
-| [`guest/init`](guest/init) | `runwhp-init`, PID 1 in the guest: the container's root, its init layer, mounts and cgroup, its process and exec's, the sockets that reach the host's pipes, the server of its files, written and read as go-archive does, and of image layers' files a guest booted for save runs, the replayer of changes made elsewhere, the breakers that recall what the container caches of its shared volumes, and a shared volume's server |
+| [`guest/init`](guest/init) | `runwhp-init`, PID 1 in the guest: the container's root, its init layer, mounts and cgroup, its process and exec's, the sockets that reach the host's pipes, the server of its files, written and read as go-archive does, and of image layers' files a guest booted for save runs, the replayer of changes made elsewhere, the breakers that recall what the container caches of its shared volumes, a shared volume's server, and the member init of a container that shares another's network, which that one's init starts |
 | [`test/e2e`](test/e2e) | End-to-end tests against WHP, sockcat, locker, watcher and coherence, a Unix socket client, a lock tool, an inotify watcher and a checker of what one container sees of another's changes, which they build for the guest, `matrix.sh`, which runs them in each configuration, and `internal/e2etime`, which summarises their times |
 
 `go test ./...` runs the unit tests anywhere. The end-to-end tests need a

@@ -1568,3 +1568,44 @@
   connect` on a running container took 300 ms, 200 of them waiting for
   the container's lock, which its runwhp holds while it runs, before
   asking that runwhp; the change itself took 16-18 ms.
+- **Docker 29's `--network container:A` checks most conflicts in the
+  daemon:** `-p`, `-P`, `--expose`, `--hostname`, `--dns`, `--add-host`
+  and `--link` fail the create, with "conflicting options: ...", while
+  `--dns-search`, `--dns-option`, `--mac-address` and `--domainname` are
+  taken and change nothing. `container:missing` is taken at create and
+  fails the start. A chain, `container:B` where B shares A's, works.
+  B's processes are its own, and `top A` leaves them out. When A stops,
+  B goes on with loopback alone and is not rejoined when A starts again;
+  a B started while A does not run stays Created, exit code 128, with
+  "cannot join network namespace of a non running container: container
+  A is exited".
+- **A process can leave a chroot for an earlier root and still unshare
+  a mount namespace:** a member init is forked with `CLONE_NEWPID`, does
+  `fchdir` to an `O_PATH` descriptor of the initramfs root, kept before
+  init entered the container's root, and `chroot(".")`, and only then
+  `unshare(NEWNS|NEWUTS|NEWIPC)`; it then mounts its own overlay and
+  moves it over `/` with `MS_MOVE`, so `unshare -U` works in it, on
+  runwhp's 6.18.64-4 and on WSL's 6.6.114.1 alike. From clone to its root
+  takes 7 ms.
+- **A container's `/dev` is filled once:** it is a tmpfs init fills at
+  boot, so a disk added later has no node there; a member init mounts a
+  `devtmpfs` of its own. One PCI rescan finds a GPT disk's partitions, a
+  scratch disk and a virtio-fs, in 30-40 ms; a boot leaves 30 slots free
+  for them.
+- **A member's file systems outlive it a little:** the kernel unmounts
+  them, and syncs them, a little after the last process of its mount
+  namespace has ended, so init waits for `/sys/fs/ext4/<dev>` to go before
+  it writes each device's `remove`. Letting go of a member's disks took 91 ms one
+  after another, and 72 ms at once with `rcu_expedited`: most of it is the
+  kernel's removal itself, not RCU's grace periods.
+- **A cgroup costs tens of microseconds to make:** a pod level above each
+  container's cgroup, which members' cgroups join, added nothing
+  measurable to a run; busybox's 200 `mkdir`s took 90 ms, nearly all of it
+  fork and exec.
+- **MSYS's and Cygwin's programs pay a timer tick for each write to a pipe
+  they read:** `wc -c` read a native writer's 32 KiB writes at 6 MB/s and
+  its 1 MiB writes at 58 MB/s, whatever the writer's rate; a native reader
+  takes either at 230 MB/s. io.Copy to an `*os.File` writes 32 KiB at a
+  time, so `runwhp exec ... | wc -c` in Git Bash read 6 MB/s. A member's
+  streams, through its host's runwhp, cost nothing more: `exec` in a member
+  and in its host took the same time.

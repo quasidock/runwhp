@@ -276,7 +276,15 @@
   two busy guests, ended each time. The e2e tests now give up on a runwhp
   after 10 minutes and leave a minidump of it in `out/e2e-hangs`, and
   runwhp logs what Windows answers as it deletes the partition and frees
-  the guest's memory.
+  the guest's memory. It came again in iteration 44's matrix, at 16
+  vCPUs: `run --rm --cpus=16` writing 1,000 files to a bind mount had
+  printed all its output and called `ExitProcess` from `os.Exit(0)`,
+  where an access violation came in `ntdll.dll`, at offset `0x53f1b`.
+  Go's exception handler, on the one thread left, then waited for a lock
+  of Go's runtime, which a thread `ExitProcess` had already ended
+  presumably held; this time the test's kill ended it. Ending
+  with `TerminateProcess`, which does not tell the DLLs, would avoid that
+  path; it is not done.
 - A running container joins and leaves networks only if it started on a
   user-defined network: one that started off every network, after a
   `network disconnect` while it was stopped, is refused until it is
@@ -301,14 +309,42 @@
   part by a host route that comes later. `--ip` needs no `--subnet`,
   where Docker's does. Containers on an internal network still reach
   their gateway's DNS, which answers their names alone.
-- There is no `--network host`, `container:NAME`, `--link`,
-  `--mac-address` or `gw-priority`, and a container on runwhp's default
-  network cannot join another, as one on Docker's `bridge` can. MAC
-  addresses come from the containers' addresses, where Docker 29's are
-  random, and the interface that sorts first by its network's name is
-  always `eth0`.
+- There is no `--network host`, `--link`, `--mac-address` or
+  `gw-priority`, and a container on runwhp's default network cannot join
+  another, as one on Docker's `bridge` can. MAC addresses come from the
+  containers' addresses, where Docker 29's are random, and the interface
+  that sorts first by its network's name is always `eth0`.
 - nerdctl's containers, and build steps, cannot join a user-defined
   network.
+- `--network container:NAME` runs the container in NAME's guest, which
+  differs from Docker's in these ways:
+  - It stops when NAME does, killed, with exit code 137, where Docker's
+    goes on with loopback alone; one with a restart policy waits for NAME
+    and joins it again, where Docker's is not restarted, and stays on
+    loopback, until it is restarted by hand.
+  - Docker's Engine API, and so the docker CLI and Compose (`container:`
+    and `service:` network modes), refuse it: runwhp's `run` and `create`
+    alone take it.
+  - Its disks and shares take PCI slots of NAME's guest, which has 30
+    free: two for its image and its writable layer, and one for each
+    bind-mount share and volume. A container that would need more than
+    are free is refused, naming NAME.
+  - NAME's processes are hidden from it, in a PID namespace of its own,
+    but its processes show in NAME's `ps`, as NAME has none of its own,
+    and a root `kill -9 -1` in NAME ends them too; NAME's `kill -a` and
+    `top` leave them out.
+  - Its PID 1 is runwhp's member init, which starts the container's
+    process, rather than that process itself.
+  - Without `-m` it shares NAME's memory limit rather than having none, and
+    in a guest that does not grow, as on another kernel, `-m` limits it
+    within NAME's memory rather than adding to it.
+  - A chain, `container:B` where B shares A's, records A's ID rather than
+    B's.
+  - A container made with `create` while NAME does not run, and started
+    so, stays Created with exit code 125, where Docker's records 128.
+  - Its init logs to NAME's guest's console, each line starting
+    `runwhp-init m1:`, with its index, so its `--debug` output is in
+    NAME's runwhp's log.
 - DNS on a user-defined network answers at `127.0.0.11` through a table
   of runwhp's own in nftables, which a container's root with CAP_NET_ADMIN
   can remove, as `nft flush ruleset` does; resolv.conf then names a server that does not
