@@ -169,6 +169,8 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		c.NoNetwork = true
 	case m == "bridge":
 		c.DefaultNetwork = true
+	case strings.HasPrefix(m, "container:") || strings.HasPrefix(m, "service:"):
+		refuse("network_mode "+m, "a container shares another's network with runwhp run and create only")
 	default:
 		refuse("network_mode "+m, "every container has a VM, and a network, of its own")
 	}

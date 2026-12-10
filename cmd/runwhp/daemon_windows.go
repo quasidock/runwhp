@@ -388,7 +388,8 @@ func (d *daemon) start(ctx context.Context) {
 
 // startContainers starts every container Docker's daemon would start as
 // it starts (container.StartsWithDaemon), a few at a time; one that fails
-// is logged, and the rest go on.
+// is logged, and the rest go on. Those that share another's network start
+// once the others have, as they run in those others' guests.
 func (d *daemon) startContainers(ctx context.Context) {
 	store := container.Open(d.root)
 	sweepStore(d.root, d.logf)
@@ -397,12 +398,26 @@ func (d *daemon) startContainers(ctx context.Context) {
 		d.logf("listing containers: %v", err)
 		return
 	}
-	sem := make(chan struct{}, daemonStartsAtOnce)
-	var wg sync.WaitGroup
+	var hosts, members []*container.Container
 	for _, c := range cs {
 		if !container.StartsWithDaemon(c.Config, c.State) {
 			continue
 		}
+		if _, shared := c.Config.NetworkContainer(); shared {
+			members = append(members, c)
+		} else {
+			hosts = append(hosts, c)
+		}
+	}
+	d.startEach(ctx, store, hosts)
+	d.startEach(ctx, store, members)
+}
+
+// startEach starts the containers cs, a few at a time.
+func (d *daemon) startEach(ctx context.Context, store *container.Store, cs []*container.Container) {
+	sem := make(chan struct{}, daemonStartsAtOnce)
+	var wg sync.WaitGroup
+	for _, c := range cs {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {

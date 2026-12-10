@@ -340,6 +340,9 @@ func dockerNetworkMode(cfg *container.Config) string {
 func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.EndpointSettings {
 	out := map[string]*dnetwork.EndpointSettings{}
 	cfg := c.Config
+	if _, shared := cfg.NetworkContainer(); shared {
+		return out // the other container's are its, as Docker lists none
+	}
 	if len(cfg.Networks) == 0 {
 		if !cfg.Network {
 			out["none"] = &dnetwork.EndpointSettings{NetworkID: network.Builtin(network.None).ID}

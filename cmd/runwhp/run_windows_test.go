@@ -291,12 +291,27 @@ func TestParseNetworkFlags(t *testing.T) {
 		}
 	}
 
+	// A container not found is looked for again as the container starts,
+	// as Docker does; --dns-search and --dns-option pass.
+	n, err = parseNetworkFlags(root, networkFlags{modes: []string{"container:x"}, dnsSearch: []string{"example.com"}, dnsOptions: []string{"ndots:2"}})
+	if err != nil || n.mode != "container:x" || n.enabled || n.hostname != "" {
+		t.Errorf("container:x: %+v, %v", n, err)
+	}
+
 	for _, c := range []struct {
 		f    networkFlags
 		want string
 	}{
 		{networkFlags{modes: []string{"host"}}, "network host is not supported"},
-		{networkFlags{modes: []string{"container:x"}}, "not supported"},
+		{networkFlags{modes: []string{"container:x", "front"}}, "conflicting options: cannot attach both user-defined and non-user-defined network-modes"},
+		{networkFlags{modes: []string{"container:x"}, aliases: []string{"a"}}, "network-scoped aliases are only supported for user-defined networks"},
+		{networkFlags{modes: []string{"container:x"}, ip: "10.0.2.9"}, "user-specified IP address is supported on user-defined networks only"},
+		{networkFlags{modes: []string{"container:x"}, publish: []string{"8080:80"}}, "conflicting options: port publishing and the container type network mode"},
+		{networkFlags{modes: []string{"container:x"}, publishAll: true}, "conflicting options: port publishing and the container type network mode"},
+		{networkFlags{modes: []string{"container:x"}, expose: []string{"80"}}, "conflicting options: port exposing and the container type network mode"},
+		{networkFlags{modes: []string{"container:x"}, dns: []string{"1.1.1.1"}}, "conflicting options: dns and the network mode"},
+		{networkFlags{modes: []string{"container:x"}, addHosts: []string{"h:1.2.3.4"}}, "conflicting options: custom host-to-IP mapping and the network mode"},
+		{networkFlags{modes: []string{"container:"}}, "name a container"},
 		{networkFlags{modes: []string{"nosuch"}}, "network nosuch not found"},
 		{networkFlags{modes: []string{"front", "bridge"}}, "conflicting options: cannot attach both user-defined and non-user-defined network-modes"},
 		{networkFlags{modes: []string{"none", "front"}}, "conflicting options"},

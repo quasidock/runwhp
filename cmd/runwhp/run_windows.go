@@ -345,8 +345,14 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	start := time.Now()
 	boottrace.Mark("run")
 	// The guest's machine is made ready while the container is: its vCPUs
-	// run only once it is recorded and supervised.
-	early := vmm.PrepareGuest(root, guestShape(spec))
+	// run only once it is recorded and supervised. A container that shares
+	// another's network runs in that one's guest, on a writable layer the
+	// other's runwhp opens.
+	member := spec.network.sharesNetwork()
+	var early *vmm.EarlyGuest
+	if !member {
+		early = vmm.PrepareGuest(root, guestShape(spec))
+	}
 	defer early.Close()
 	done := boottrace.Span("sweep store")
 	sweepStore(root, logf)
@@ -355,7 +361,7 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	// image is resolved; a kept one is made in the container's directory
 	// once there is one.
 	var layer *vmm.PendingLayer
-	if spec.rm {
+	if spec.rm && !member {
 		layer = vmm.StartLayer(vmm.ScratchPath(root), spec.storageSize, true)
 		defer layer.Close()
 	}
@@ -382,7 +388,7 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	if err != nil {
 		return fail, err
 	}
-	if layer == nil {
+	if layer == nil && !member {
 		layer = vmm.StartLayer(rec.RW(), cfg.StorageSize, false)
 		defer layer.Close()
 	}
@@ -390,7 +396,9 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	sup, err := vmm.Supervise(root, store, rec, container.OutputTerminal)
 	done()
 	if err != nil {
-		layer.Close()
+		if layer != nil {
+			layer.Close()
+		}
 		store.Remove(rec)
 		dropNewVolumes(store, cfg, spec)
 		return fail, err
@@ -609,6 +617,14 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	if err != nil {
 		return nil, err
 	}
+	if _, shared := (&container.Config{NetworkMode: network.mode}).NetworkContainer(); shared {
+		switch {
+		case s.hostname != "":
+			return nil, errors.New("conflicting options: hostname and the network mode")
+		case s.kernel != "" || len(s.modules) > 0:
+			return nil, errors.New("--kernel and --module do not apply to a container that shares another's network: it runs in that one's guest")
+		}
+	}
 	pipe := s.apiPipe
 	if pipe == "" {
 		pipe = apiPipe(root)
@@ -762,7 +778,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		}
 	}
 
-	if cfg.Hostname = s.hostname; cfg.Hostname == "" {
+	if cfg.Hostname = cmp.Or(s.hostname, network.hostname); cfg.Hostname == "" {
 		cfg.Hostname = cfg.ID[:12] // as Docker names it
 	}
 	return cfg, nil

@@ -27,6 +27,9 @@ type networkOptions struct {
 	dns         dnsOptions
 	// publishAddrs are where ports published without an address listen.
 	publishAddrs []netip.Addr
+	// hostname, for a container that shares another's network, is that
+	// one's.
+	hostname string
 }
 
 // dnsOptions are --dns, --dns-search and --dns-option's, checked.
@@ -64,6 +67,17 @@ type networkRequest struct {
 	expose     []string
 	publishAll bool
 	dns        dnsOptions
+}
+
+// sharesNetwork reports whether the container is to share another's
+// network, with --network container:NAME.
+func (r networkRequest) sharesNetwork() bool {
+	for _, w := range r.attach {
+		if strings.HasPrefix(w.name, container.NetworkContainerPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // networkWant is one network a container joins, with its aliases and
@@ -194,15 +208,17 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 	if len(ws) == 0 {
 		ws = []networkWant{{name: network.User}}
 	}
+	for _, w := range ws {
+		if strings.HasPrefix(w.name, container.NetworkContainerPrefix) {
+			return planSharedNetwork(root, r, n)
+		}
+	}
 	store := network.Open(root)
 	seen := map[string]bool{}
 	records := map[string]*network.Network{}
 	for _, w := range ws {
-		switch {
-		case w.name == "host":
+		if w.name == "host" {
 			return n, errors.New("network host is not supported: every container has a VM, and a network, of its own; publish ports with -p, and reach the host with --add-host NAME:host-gateway")
-		case strings.HasPrefix(w.name, "container:"):
-			return n, fmt.Errorf("network %s is not supported: containers' VMs cannot share a network stack", w.name)
 		}
 		nw, err := store.Resolve(w.name)
 		if err != nil {
@@ -267,6 +283,60 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 		}
 		n.publish = publishOn(r.publish, n.publishAddrs)
 	}
+	return n, nil
+}
+
+// planSharedNetwork plans the network of a container made with --network
+// container:NAME, which runs in that container's guest and shares its
+// network, as Docker words what conflicts with that. A container that
+// shares another's shares that one's host's: the guest's. One not found is
+// looked for again as the container starts, as Docker does.
+func planSharedNetwork(root string, r networkRequest, n networkOptions) (networkOptions, error) {
+	w := r.attach[0]
+	switch {
+	case len(r.attach) > 1:
+		return n, errors.New("conflicting options: cannot attach both user-defined and non-user-defined network-modes")
+	case len(w.aliases) > 0:
+		return n, errors.New("network-scoped aliases are only supported for user-defined networks")
+	case w.ip != "":
+		return n, fmt.Errorf("invalid config for network %s: invalid endpoint settings:\nuser-specified IP address is supported on user-defined networks only", w.name)
+	case len(r.publish) > 0 || r.publishAll:
+		return n, errors.New("conflicting options: port publishing and the container type network mode")
+	case len(r.expose) > 0:
+		return n, errors.New("conflicting options: port exposing and the container type network mode")
+	case len(r.dns.servers) > 0:
+		return n, errors.New("conflicting options: dns and the network mode")
+	case len(r.hosts) > 0 || r.hostGateway:
+		return n, errors.New("conflicting options: custom host-to-IP mapping and the network mode")
+	}
+	ref := strings.TrimPrefix(w.name, container.NetworkContainerPrefix)
+	if ref == "" {
+		return n, fmt.Errorf("invalid network mode %s: name a container", w.name)
+	}
+	n.hosts, n.hostGateway, n.enabled = nil, false, false
+	store := container.Open(root)
+	rec, err := store.Resolve(ref)
+	if errors.Is(err, container.ErrNotFound) {
+		n.mode = container.NetworkContainerPrefix + ref
+		return n, nil
+	}
+	if err != nil {
+		return n, err
+	}
+	for range 16 {
+		id, ok := rec.Config.NetworkContainer()
+		if !ok {
+			break
+		}
+		next, err := store.Get(id)
+		if err != nil {
+			// Its host is gone: so is this one's.
+			n.mode = container.NetworkContainerPrefix + id
+			return n, nil
+		}
+		rec = next
+	}
+	n.mode, n.hostname = container.NetworkContainerPrefix+rec.ID, rec.Config.Hostname
 	return n, nil
 }
 

@@ -270,7 +270,7 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 		{"cap-add", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NET_ADMIN", "SYS_BOOT"} }, "--cap-add SYS_BOOT"},
 		{"an unknown capability", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NOPE"} }, `unknown capability: "CAP_NOPE"`},
 		{"host network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "host" }, "--network host"},
-		{"container network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "container:x" }, "container:x"},
+		{"container network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "container:x" }, "--network container:x is supported by runwhp run and create only"},
 		{"dns over IPv6", func(r *dcontainer.CreateRequest) {
 			r.HostConfig.DNS = []netip.Addr{netip.MustParseAddr("2606:4700::1111")}
 		}, "IPv4 only"},

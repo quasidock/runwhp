@@ -228,7 +228,7 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 	case mode == "host":
 		return networkRequest{}, badRequest("--network host is not supported: each container has a VM, and a network, of its own")
 	case strings.HasPrefix(mode, "container:"):
-		return networkRequest{}, badRequest("--network %s is not supported: containers cannot share a VM's network", mode)
+		return networkRequest{}, badRequest("--network %s is supported by runwhp run and create only, not through Docker's Engine API", mode)
 	}
 	var endpoints map[string]*dnetwork.EndpointSettings
 	if nc != nil {

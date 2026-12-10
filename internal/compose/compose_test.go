@@ -257,6 +257,7 @@ func TestRefused(t *testing.T) {
 	p, _ := project(t, map[string]string{"compose.yaml": `
 services:
   host: {image: a, network_mode: host}
+  shares: {image: a, network_mode: "service:host"}
   dev: {image: a, devices: ["/dev/sda:/dev/sda"]}
   gpu: {image: a, gpus: all}
   vf: {image: a, volumes_from: [dev]}
@@ -287,6 +288,7 @@ secrets:
 	got := pr.Err().Error()
 	for _, want := range []string{
 		`service "host": network_mode host is not supported`,
+		`service "shares": network_mode service:host is not supported: a container shares another's network with runwhp run and create only`,
 		`service "dev": devices is not supported`,
 		`service "gpu": gpus is not supported`,
 		`service "vf": volumes_from is not supported`,
