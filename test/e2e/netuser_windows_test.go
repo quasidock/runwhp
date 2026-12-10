@@ -333,6 +333,20 @@ func TestUserNetworkConnect(t *testing.T) {
 	if r := cli(t, "network", "disconnect", x, c); r.code != 1 || !strings.Contains(r.stderr, "is not connected to network "+x) {
 		t.Errorf("disconnect a running container twice: %+v", r)
 	}
+	// Paused: changed at once too, as with Docker.
+	if r := cli(t, "pause", c); r.code != 0 {
+		t.Fatalf("pause: %+v", r)
+	}
+	if r := cli(t, "network", "connect", x, c); r.code != 0 {
+		t.Fatalf("connect a paused container: %+v%s", r, diagLog(t, c))
+	}
+	if r := cli(t, "unpause", c); r.code != 0 {
+		t.Fatalf("unpause: %+v", r)
+	}
+	expect(t, execIn(t, c, "sh", "-c", ifaces), "eth0 eth1 eth2 lo 3\n", 0)
+	if r := cli(t, "network", "disconnect", x, c); r.code != 0 {
+		t.Fatalf("disconnect after a paused connect: %+v", r)
+	}
 	// Stopped: changed for the next start.
 	cli(t, "stop", "-t", "0", c)
 	if r := cli(t, "network", "disconnect", a, c); r.code != 0 {
