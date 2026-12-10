@@ -289,6 +289,11 @@ func TestMemoryReclaimedWhenIdle(t *testing.T) {
 
 	concurrently(t,
 		subtest{"reclaimed", func(t *testing.T) {
+			// A guest that boots with all its memory, which holds all it
+			// caches: one that grows grows for the cache only as far as
+			// memory.high holds it, and gives memory back as
+			// TestMemoryGivenBack checks.
+			setEnv(t, "RUNWHP_VIRTIO_MEM", "0")
 			name, pid := start(t, "2")
 			full := commitOf(t, pid)
 			deadline := time.Now().Add(60 * time.Second)
@@ -297,6 +302,9 @@ func TestMemoryReclaimedWhenIdle(t *testing.T) {
 					t.Fatalf("the guest still caches %d MiB after a minute idle", c>>20)
 				}
 				time.Sleep(500 * time.Millisecond)
+			}
+			if full < 900<<20 {
+				t.Fatalf("commit is %d MiB with 1 GiB cached", full>>20)
 			}
 			for now := commitOf(t, pid); now > full-500<<20; now = commitOf(t, pid) {
 				if time.Now().After(deadline) {
