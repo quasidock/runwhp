@@ -28,22 +28,30 @@ func TestLayoutFor(t *testing.T) {
 func TestHigh(t *testing.T) {
 	limit := uint64(7852 * mib)
 	for _, c := range []struct{ total, want uint64 }{
-		{220 * mib, 92 * mib},                            // booted on the base: 128 MiB headroom
-		{4096 * mib, 3840 * mib},                         // a sixteenth
-		{100 * mib, 0},                                   // less than the headroom: none
-		{limit - 200*mib, 0},                             // all it can have, but for what the kernel keeps
-		{limit - 600*mib, 7252*mib - (limit-600*mib)/16}, // not yet
+		{220 * mib, 134 * mib},                      // booted on the base: 64 MiB and a tenth
+		{4000 * mib, 3536 * mib},                    // grown
+		{70 * mib, 0},                               // less than the headroom: none
+		{limit - 200*mib, 0},                        // all it can have, but for what the kernel keeps
+		{7252 * mib, 7252*mib - Headroom(7252*mib)}, // not yet
 	} {
 		if got := High(c.total, 0, limit); got != c.want {
 			t.Errorf("High(%d MiB) = %d MiB, want %d MiB", c.total/mib, got/mib, c.want/mib)
 		}
 	}
 	// What the kernel keeps back is kept under memory.high too.
-	if got := High(1898*mib, 58*mib, limit); got != (1898-128-58)*mib {
-		t.Errorf("High with a reserve = %d MiB, want %d MiB", got/mib, 1898-128-58)
+	if got, want := High(1898*mib, 58*mib, limit), 1898*mib-Headroom(1898*mib)-58*mib; got != want {
+		t.Errorf("High with a reserve = %d MiB, want %d MiB", got/mib, want/mib)
 	}
-	if got := High(200*mib, 80*mib, limit); got != 0 {
+	if got := High(150*mib, 80*mib, limit); got != 0 {
 		t.Errorf("High of a guest under its headroom and reserve = %d MiB, want none", got/mib)
+	}
+	// The headroom is no reason to lift memory.high while there is more to
+	// plug: a 4 GiB container's guest at 3700 MiB keeps it.
+	if got := High(3700*mib, 0, 4096*mib); got != 3700*mib-Headroom(3700*mib) {
+		t.Errorf("High at 3700 MiB of 4096 = %d MiB, want it held", got/mib)
+	}
+	if got := High(3900*mib, 0, 4096*mib); got != 0 {
+		t.Errorf("High at 3900 MiB of 4096 = %d MiB, want it lifted", got/mib)
 	}
 }
 
@@ -115,8 +123,8 @@ func TestPolicyGrows(t *testing.T) {
 	// A crossing with plenty reclaimable is the container's own limit at
 	// work, not the guest's: nothing is plugged.
 	q := &Policy{Base: Base, Cap: 1024 * mib}
-	if _, ok := q.Next(Report{MemTotal: 1000 * mib, MemAvailable: 300 * mib, High: 1}, 512*mib, 512*mib); ok {
-		t.Error("grew with 300 MiB available")
+	if _, ok := q.Next(Report{MemTotal: 1000 * mib, MemAvailable: 400 * mib, High: 1}, 512*mib, 512*mib); ok {
+		t.Error("grew with 400 MiB available")
 	}
 }
 

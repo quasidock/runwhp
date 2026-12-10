@@ -55,10 +55,21 @@ func CapFor(limit uint64) uint64 {
 	return (limit - Base) &^ (SubBlock - 1)
 }
 
-// Headroom is how far under the guest's MemTotal init holds the
-// container's memory.high, so that the kernel and init have room while the
-// container is throttled and more is plugged.
-func Headroom(memTotal uint64) uint64 { return max(128<<20, memTotal/16) }
+// Headroom is how far under the guest's MemTotal, past what the kernel
+// keeps back, init holds the container's memory.high, so that there is
+// room while more is plugged: for the kernel's own memory and init's, the
+// page descriptors of what is plugged, a sixty-fourth of it, and the
+// container's pages past memory.high. The kernel delays a task over
+// memory.high by 64·f² seconds each time it returns to user space, f being
+// how far over it is, and only once that is 10 ms: a writer whose pages
+// cannot be reclaimed, as tmpfs's cannot without swap, goes about 3 % over
+// before it is held.
+func Headroom(memTotal uint64) uint64 { return 64<<20 + memTotal/10 }
+
+// full reports whether a guest with memTotal bytes has about all it can
+// for a container of limit bytes, the rest being what its kernel keeps:
+// memory.high is then lifted, and memory.max holds the container.
+func full(memTotal, limit uint64) bool { return memTotal+max(128<<20, memTotal/16) >= limit }
 
 // High is the container's memory.high in a guest with memTotal bytes, of
 // which the kernel keeps reserve from the container's pages, for a
@@ -72,7 +83,7 @@ func Headroom(memTotal uint64) uint64 { return max(128<<20, memTotal/16) }
 // container fills the guest before it crosses memory.high.
 func High(memTotal, reserve, limit uint64) uint64 {
 	h := Headroom(memTotal)
-	if memTotal+h >= limit || memTotal <= h+reserve {
+	if full(memTotal, limit) || memTotal <= h+reserve {
 		return 0
 	}
 	return memTotal - h - reserve
