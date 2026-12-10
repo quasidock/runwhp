@@ -11,6 +11,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -76,11 +78,13 @@ func changeNetwork(c *guestspec.NetworkChange) guestspec.NetworkChange {
 			err = h.route(c.Route)
 		}
 	case c.Remove != nil:
-		// The route first, so that it never names an interface that is gone.
-		if err = h.route(c.Route); err == nil {
-			reply.Present, err = h.remove(c.Remove)
-		} else {
-			reply.Present = true
+		// The route first, so that it never names an interface that is
+		// gone; but only once the interface is known to be the device.
+		reply.Present = true
+		if err = h.check(c.Remove); err == nil {
+			if err = h.route(c.Route); err == nil {
+				reply.Present, err = h.remove(c.Remove)
+			}
 		}
 	default:
 		err = h.route(c.Route)
@@ -148,6 +152,19 @@ func (h *hotplug) add(n *guestspec.Network) (name string, present bool, err erro
 	return ifaces[0].Name, true, nil
 }
 
+// check checks that n's interface, if the guest has it, is the device the
+// host means.
+func (h *hotplug) check(n *guestspec.Network) error {
+	mac, err := net.ParseMAC(n.MAC)
+	if err != nil {
+		return fmt.Errorf("network change: %w", err)
+	}
+	if iface, ok := byMAC(mac); ok {
+		return h.isDevice(iface.Name, n.PCI)
+	}
+	return nil
+}
+
 // remove takes n's interface down and has the kernel let go of its device;
 // it reports whether the device is still the guest's.
 func (h *hotplug) remove(n *guestspec.Network) (present bool, err error) {
@@ -167,7 +184,7 @@ func (h *hotplug) remove(n *guestspec.Network) (present bool, err error) {
 		return true, err
 	}
 	h.linkDown(iface.Name)
-	if !h.release(n.PCI) {
+	if h.release(n.PCI) {
 		return true, fmt.Errorf("the guest's kernel kept the device at %s", n.PCI)
 	}
 	if !poll(hotplugWait, func() bool { _, ok := byMAC(mac); return !ok }) {
@@ -242,13 +259,15 @@ func (h *hotplug) editHosts(c *guestspec.NetworkChange) {
 }
 
 // release has the kernel let go of the device at bdf, as its sysfs remove
-// file does, synchronously: its driver unbinds and the device is gone once
-// the write returns. It reports whether the device is still there.
+// file does: its driver unbinds as the write is served, but the device's
+// sysfs directory can outlast the write a little. It reports whether the
+// device is still there.
 func (h *hotplug) release(bdf string) (present bool) {
 	if err := h.write(path.Join("bus/pci/devices", bdf, "remove")); err != nil && !errors.Is(err, unix.ENOENT) {
 		logf("removing %s: %v", bdf, err)
+		return h.exists(bdf)
 	}
-	return h.exists(bdf)
+	return !poll(hotplugWait, func() bool { return !h.exists(bdf) })
 }
 
 // exists reports whether the kernel has a device at bdf.
@@ -257,15 +276,18 @@ func (h *hotplug) exists(bdf string) bool {
 }
 
 // isDevice checks that interface name is the device at bdf, so that init
-// never takes away a device other than the one the host means.
+// never takes away a device other than the one the host means. A virtio
+// interface's class link, ../../devices/pci0000:00/0000:00:03.0/virtio7/
+// net/eth1 say, passes through the PCI function its virtio device is on.
 func (h *hotplug) isDevice(name, bdf string) error {
 	buf := make([]byte, 256)
-	n, err := unix.Readlinkat(h.sys, path.Join("class/net", name, "device"), buf)
+	n, err := unix.Readlinkat(h.sys, path.Join("class/net", name), buf)
 	if err != nil {
 		return fmt.Errorf("finding %s's device: %w", name, err)
 	}
-	if got := path.Base(string(buf[:n])); bdf == "" || got != bdf {
-		return fmt.Errorf("%s is the device at %s, not %s", name, got, bdf)
+	link := string(buf[:n])
+	if bdf == "" || !slices.Contains(strings.Split(link, "/"), bdf) {
+		return fmt.Errorf("%s is the device at %s, not %s", name, link, bdf)
 	}
 	return nil
 }
