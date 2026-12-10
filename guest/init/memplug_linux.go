@@ -36,6 +36,19 @@ func setGrowLimit(limit uint64) {
 	wakeGrowth()
 }
 
+// shrinking is set when the host takes memory back, until the watcher has
+// seen it.
+var shrinking atomic.Bool
+
+// followShrink has the watcher follow MemTotal closely as the host takes
+// memory back: memory.high held for what the guest had would otherwise
+// stay over what it has for up to MemoryReportPeriod, and a container
+// filling memory meanwhile would cross it only once the guest ran out.
+func followShrink() {
+	shrinking.Store(true)
+	wakeGrowth()
+}
+
 func wakeGrowth() {
 	growMu.Lock()
 	defer growMu.Unlock()
@@ -100,10 +113,13 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 	}
 	const (
 		// pressedPoll is how often memory is looked at for a while after a
-		// crossing, so that memory.high follows what is plugged at once.
+		// crossing, after the host says it takes memory back, and after
+		// MemTotal changes, so that memory.high follows what is plugged at
+		// once.
 		pressedPoll = 20 * time.Millisecond
 		pressedFor  = 2 * time.Second
 	)
+	var lastTotal uint64
 	// reserve is what the kernel keeps back from the container's pages,
 	// which changes as the guest's zones grow.
 	var held, limit, reserve, reserveAt uint64
@@ -140,6 +156,10 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 			}
 		}
 		now := time.Now()
+		if shrinking.Swap(false) || total != lastTotal {
+			pressed = now
+		}
+		lastTotal = total
 		c, kills, ooms := counts()
 		oom := ""
 		if kills > lastKills {
@@ -152,7 +172,7 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 		lastKills, lastOOMs = kills, ooms
 		if c > last || oom != "" || now.Sub(reported) >= guestspec.MemoryReportPeriod {
 			if c > last {
-				pressed = now
+				pressed = now // the host plugs more
 			}
 			last, reported = c, now
 			ctl.send(guestspec.Event{Memory: &guestspec.MemoryReport{MemTotal: total, MemAvailable: mi["MemAvailable"], High: c, OOM: oom}})

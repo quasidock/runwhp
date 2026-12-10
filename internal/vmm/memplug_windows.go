@@ -71,6 +71,21 @@ type memPlug struct {
 	// onOOM, if set before run, is told of an OOM kill in the guest, with
 	// the history, for a log that is kept without --debug.
 	onOOM func(line string, history []string)
+	// onShrink, if set before run, tells init the guest is to give memory
+	// back; it must not block.
+	onShrink func()
+}
+
+// request asks the guest to have want bytes plugged, and returns what it
+// is asked for; m.mu is held.
+func (m *memPlug) request(want, plugged uint64) uint64 {
+	got := m.dev.SetRequested(want)
+	if got > plugged {
+		m.asked, m.askedFrom = time.Now(), plugged
+	} else if got < plugged && m.onShrink != nil {
+		m.onShrink()
+	}
+	return got
 }
 
 // historyLen is how many of memPlug's notes onOOM is told.
@@ -144,10 +159,7 @@ func (m *memPlug) run(stop <-chan struct{}) {
 				m.asked = time.Time{}
 			}
 			if want, ok := m.policy.Plugged(plugged, requested); ok {
-				got := m.dev.SetRequested(want)
-				if got > plugged {
-					m.asked, m.askedFrom = time.Now(), plugged
-				}
+				got := m.request(want, plugged)
 				m.note("memory: memory.high crossed while %d MiB were plugged: %d MiB requested past %d MiB",
 					plugged>>20, got>>20, m.base>>20)
 			}
@@ -164,10 +176,7 @@ func (m *memPlug) run(stop <-chan struct{}) {
 				}
 			}
 			if want, ok := m.policy.Next(memplug.Report{MemTotal: r.MemTotal, MemAvailable: r.MemAvailable, High: r.High}, plugged, requested); ok {
-				got := m.dev.SetRequested(want)
-				if got > plugged {
-					m.asked, m.askedFrom = time.Now(), plugged
-				}
+				got := m.request(want, plugged)
 				m.note("memory: %d MiB, %d available, memory.high crossed %d times: %d MiB requested past %d MiB",
 					r.MemTotal>>20, r.MemAvailable>>20, r.High, got>>20, m.base>>20)
 			} else if r.High > m.lastHigh {
@@ -187,7 +196,7 @@ func (m *memPlug) setLimit(limit uint64) {
 	defer m.mu.Unlock()
 	m.policy.Cap = memplug.CapFor(limit)
 	if m.dev.Requested.Load() > m.policy.Cap {
-		m.dev.SetRequested(m.policy.Cap)
+		m.request(m.policy.Cap, m.dev.Plugged.Load())
 	}
 }
 

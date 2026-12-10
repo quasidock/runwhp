@@ -458,6 +458,9 @@ func (c *controller) listen(port *os.File) {
 				c.send(guestspec.Event{Limits: &reply})
 			}()
 		}
+		if m.MemoryShrink {
+			followShrink()
+		}
 		if n := m.Network; n != nil {
 			// A device takes a while to come and go; changeNetwork makes
 			// one change at a time.

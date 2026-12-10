@@ -475,6 +475,10 @@ type Control struct {
 	// Network, when set, gives the container a network or takes one away.
 	// Init answers with an Event whose Network has the same Seq.
 	Network *NetworkChange `json:"network,omitempty"`
+	// MemoryShrink says the host has asked the guest's virtio-mem driver
+	// to give memory back: init follows MemTotal closely while it falls, so
+	// that the container's memory.high stays under it.
+	MemoryShrink bool `json:"memoryShrink,omitempty"`
 }
 
 // Freeze asks init to freeze or thaw the container's processes, and is

@@ -494,6 +494,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 				tail.print(bio.Diag)
 			}
 		}
+		plug.onShrink = func() { proxy.queue.send(guestspec.Control{MemoryShrink: true}) }
 		stopPlug := make(chan struct{})
 		defer close(stopPlug)
 		go plug.run(stopPlug)
