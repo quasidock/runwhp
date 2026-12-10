@@ -22,6 +22,8 @@ func TestReplyError(t *testing.T) {
 		{"volume data is in use by another container", ErrVolumeInUse},
 		{"volume data is in use by container web: restart it, then try again", ErrVolumeInUse},
 		{"the image has no command", nil},
+		{HostNotRunning("web", "exited").Error(), ErrNotRunning},
+		{HostGone("0123").Error(), ErrNotRunning},
 	} {
 		err := ReplyError(Reply{Error: tc.msg})
 		if err == nil || err.Error() != tc.msg {
@@ -46,5 +48,12 @@ func TestRefuseWording(t *testing.T) {
 	err := Refuse(ErrBusy, "container %s is busy: %s", "abc", "a cp holds it")
 	if err.Error() != "container abc is busy: a cp holds it" || !errors.Is(err, ErrBusy) {
 		t.Fatalf("got %q", err)
+	}
+	// Docker 29's words for a container joining one that does not run.
+	if err := HostNotRunning("r44a", "exited"); err.Error() != "cannot join network namespace of a non running container: container r44a is exited" || !errors.Is(err, ErrNotRunning) {
+		t.Errorf("got %q", err)
+	}
+	if err := HostGone("f93d"); err.Error() != "joining network namespace of container: No such container: f93d" {
+		t.Errorf("got %q", err)
 	}
 }

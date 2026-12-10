@@ -44,7 +44,7 @@ const (
 	// OpNetworks connects a created or restarting container to the network
 	// Connect names, or disconnects it from the network with the ID
 	// Disconnect: a created one boots again, ready to start, before the
-	// reply. A running one is refused.
+	// reply; a running one's guest takes or gives up the network at once.
 	OpNetworks = "networks"
 	// OpControl passes Control to the container as an attached runwhp's
 	// control frames do: a terminal size, or a signal to its process.
@@ -66,7 +66,45 @@ const (
 	// Windows ends its session: with its own stop signal and timeout, at most
 	// Timeout seconds, and only if it runs in session Session, when given.
 	OpShutdown = "shutdown"
+	// OpJoin, to a running container's runwhp, runs the container Join
+	// names in its guest, as a member: once it has started the member's
+	// init, it replies with JoinReply, and the connection then stays open
+	// while the member runs, carrying JoinEvent lines. The joining runwhp
+	// closes it to end the member.
+	OpJoin = "join"
 )
+
+// JoinRequest is OpJoin's.
+type JoinRequest struct {
+	// Member is the joining container's ID: its runwhp holds its lock.
+	Member string `json:"member"`
+	// WaitStart prepares the member without starting its process, as
+	// guestspec.Spec.WaitStart does.
+	WaitStart bool `json:"waitStart,omitempty"`
+	// Rows and Cols size the member's terminal, if it has one.
+	Rows uint16 `json:"rows,omitempty"`
+	Cols uint16 `json:"cols,omitempty"`
+	// Trace has the member's init note when it reaches each step.
+	Trace bool `json:"trace,omitempty"`
+}
+
+// JoinReply answers OpJoin.
+type JoinReply struct {
+	// Index is the member's in the guest: its streams are on
+	// guestspec.MemberPort(Index, guestspec.StreamPort).
+	Index int `json:"index"`
+	// DirectVolumes are the volumes whose disks the member has.
+	DirectVolumes []string `json:"directVolumes,omitempty"`
+}
+
+// JoinEvent is a line the host's runwhp sends on an OpJoin connection.
+type JoinEvent struct {
+	// Left says the member has left the guest: its init has ended and the
+	// host's runwhp has let go of its storage. Reason says why, if the
+	// member did not end of itself.
+	Left   bool   `json:"left,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
 
 // After the reply to OpAttach, both ends send frames in the log's framing
 // (see AppendFrame): the container's runwhp sends output as it comes, as
@@ -112,6 +150,8 @@ type Request struct {
 	Resources *Resources     `json:"resources,omitempty"`
 	// Session is OpShutdown's, a Windows session's number.
 	Session *uint32 `json:"session,omitempty"`
+	// Join is OpJoin's.
+	Join *JoinRequest `json:"join,omitempty"`
 }
 
 // Reply is a container's runwhp's answer to a Request.
@@ -132,6 +172,8 @@ type Reply struct {
 	// open to attached runwhps: it was run in the background with -i and
 	// neither a file nor a pipe for input.
 	Stdin bool `json:"stdin,omitempty"`
+	// Join answers OpJoin.
+	Join *JoinReply `json:"join,omitempty"`
 }
 
 // Stats is what a running container uses, as its runwhp sees it.

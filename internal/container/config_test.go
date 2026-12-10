@@ -60,4 +60,35 @@ func TestConnectDisconnect(t *testing.T) {
 	if _, err := (&Config{ID: id, Network: true}).Connect(Attachment{Network: "b", Name: "back"}); err == nil || !strings.Contains(err.Error(), "default network") {
 		t.Errorf("default network: %v", err)
 	}
+	// One that shares another's network is refused in Docker's words, and
+	// is on no network to leave.
+	shared := &Config{ID: id, NetworkMode: NetworkContainerPrefix + strings.Repeat("b", 64)}
+	if _, err := shared.Connect(Attachment{Network: "b", Name: "back"}); err != ErrSharedNetwork {
+		t.Errorf("shared: %v", err)
+	}
+	if _, err := shared.Disconnect("b", "back"); err == nil || err.Error() != "container "+id+" is not connected to network back" {
+		t.Errorf("shared, disconnect: %v", err)
+	}
+}
+
+func TestNetworkContainer(t *testing.T) {
+	a := strings.Repeat("b", 64)
+	for _, c := range []struct {
+		mode string
+		id   string
+		ok   bool
+	}{
+		{"container:" + a, a, true},
+		{"user", "", false},
+		{"", "", false},
+		{"containers", "", false},
+	} {
+		cfg := Config{NetworkMode: c.mode}
+		if id, ok := cfg.NetworkContainer(); id != c.id || ok != c.ok {
+			t.Errorf("%q: %q %v", c.mode, id, ok)
+		}
+	}
+	if m := (&Config{NetworkMode: "container:" + a}).Mode(); m != "container:"+a {
+		t.Errorf("mode: %q", m)
+	}
 }

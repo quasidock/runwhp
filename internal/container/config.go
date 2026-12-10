@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -245,10 +246,32 @@ func (c *Config) Mode() string {
 // whose guest cannot take or give up a network as it runs.
 var ErrNetworksRunning = errors.New("cannot change the networks of this running container")
 
+// NetworkContainerPrefix starts the NetworkMode of a container made with
+// --network container:NAME, before the ID of the container whose network
+// it shares.
+const NetworkContainerPrefix = "container:"
+
+// NetworkContainer is the ID of the container whose network this one
+// shares, if it was made with --network container:NAME: it runs in that
+// container's guest.
+func (c *Config) NetworkContainer() (string, bool) {
+	if id, ok := strings.CutPrefix(c.NetworkMode, NetworkContainerPrefix); ok {
+		return id, true
+	}
+	return "", false
+}
+
+// ErrSharedNetwork refuses to connect a container that shares another's
+// network to a network, in Docker's words.
+var ErrSharedNetwork = errors.New("container sharing network namespace with another container or host cannot be connected to any other network")
+
 // Connect is the configuration with the container on network a too, which
 // it must not be on yet. A container on the default network, or none,
-// cannot join another.
+// cannot join another, nor can one that shares another's network.
 func (c *Config) Connect(a Attachment) (*Config, error) {
+	if _, ok := c.NetworkContainer(); ok {
+		return nil, ErrSharedNetwork
+	}
 	switch c.Mode() {
 	case "none":
 		return nil, errors.New("container cannot be connected to multiple networks with one of the networks in private (none) mode")

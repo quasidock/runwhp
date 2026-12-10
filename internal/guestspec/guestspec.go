@@ -254,6 +254,11 @@ type Spec struct {
 	// reach their kernels. 0 lets them cache nothing.
 	ServeCache       int `json:"serveCache,omitempty"`
 	ServeCacheMargin int `json:"serveCacheMargin,omitempty"`
+	// Member, when not 0, is the member's index, for a member init: its
+	// disks and file systems are MemberSerial's and MemberFSTag's, its
+	// ports MemberPort's, and its hostname and the files of /etc runwhp
+	// writes the host container's.
+	Member int `json:"member,omitempty"`
 }
 
 // ServeLayers is Spec.Serve for a guest that serves image layers' files,
@@ -479,6 +484,10 @@ type Control struct {
 	// to give memory back: init follows MemTotal closely while it falls, so
 	// that the container's memory.high stays under it.
 	MemoryShrink bool `json:"memoryShrink,omitempty"`
+	// Member, when set, starts or ends a member. Init answers a start
+	// with an Event whose Member has the same Seq, and says when a member
+	// has ended in an Event of its own.
+	Member *Member `json:"member,omitempty"`
 }
 
 // Freeze asks init to freeze or thaw the container's processes, and is
@@ -528,6 +537,8 @@ type Event struct {
 	Memory *MemoryReport `json:"memory,omitempty"`
 	// Network answers Control.Network.
 	Network *NetworkChange `json:"network,omitempty"`
+	// Member answers Control.Member, or says a member has ended.
+	Member *Member `json:"member,omitempty"`
 }
 
 // MemoryReport is the guest's memory as /proc/meminfo gives it, and how

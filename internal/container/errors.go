@@ -29,6 +29,18 @@ type refusal struct {
 func (r *refusal) Error() string { return r.msg }
 func (r *refusal) Unwrap() error { return r.kind }
 
+// HostNotRunning refuses to start a container that shares the network of
+// one, called name, that is not running but status, as Docker words it.
+func HostNotRunning(name, status string) error {
+	return Refuse(ErrNotRunning, "cannot join network namespace of a non running container: container %s is %s", name, status)
+}
+
+// HostGone refuses to start a container that shares the network of one,
+// with the ID id, that is no more, as Docker words it.
+func HostGone(id string) error {
+	return Refuse(ErrNotRunning, "joining network namespace of container: No such container: %s", id)
+}
+
 // Refuse returns an error that reads as format says and is kind to
 // errors.Is.
 func Refuse(kind error, format string, a ...any) error {
@@ -48,7 +60,8 @@ func ReplyError(rep Reply) error {
 	switch {
 	case strings.Contains(msg, ErrRunning.Error()):
 		return Refuse(ErrRunning, "%s", msg)
-	case strings.Contains(msg, "is not running"), strings.HasSuffix(msg, ErrNotRunning.Error()):
+	case strings.Contains(msg, "is not running"), strings.HasSuffix(msg, ErrNotRunning.Error()),
+		strings.Contains(msg, "of a non running container"), strings.HasPrefix(msg, "joining network namespace of container: "):
 		return Refuse(ErrNotRunning, "%s", msg)
 	case strings.Contains(msg, "is already paused"):
 		return Refuse(ErrPaused, "%s", msg)
