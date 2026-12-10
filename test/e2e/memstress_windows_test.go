@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestMemoryPluggedStress is TestMemoryPlugged's fill under load, to
@@ -74,13 +75,7 @@ func TestMemoryPluggedStress(t *testing.T) {
 					return
 				}
 				failed++
-				var mem []string
-				for _, line := range strings.Split(diagLogAll(t, name), "\n") {
-					if strings.Contains(line, "memory") || strings.Contains(line, "oom") || strings.Contains(line, "Mem-Info") || strings.Contains(line, "Node 0") || strings.Contains(line, "invoked") {
-						mem = append(mem, line)
-					}
-				}
-				t.Logf("round %d, %s: filling 2 GiB: %+v\n%s", round, name, r, strings.Join(mem, "\n"))
+				t.Logf("round %d, %s: filling 2 GiB: %+v\n%s", round, name, r, oomEvidence(t, name))
 			})
 		}
 		wg.Wait()
@@ -94,6 +89,27 @@ func TestMemoryPluggedStress(t *testing.T) {
 	if failed > 0 {
 		t.Errorf("%d of %d fills failed", failed, fills)
 	}
+}
+
+// oomEvidence is what the container's runwhp.log says of a kill: runwhp
+// writes, a moment after it, the guest's report with the notes that led to
+// it and the console's tail, which oomEvidence waits for; failing that, the
+// log's end.
+func oomEvidence(t *testing.T, name string) string {
+	var log string
+	for range 30 {
+		log = diagLogAll(t, name)
+		if i := strings.Index(log, "an OOM kill in the guest"); i >= 0 {
+			time.Sleep(200 * time.Millisecond) // the tail follows the line
+			log = diagLogAll(t, name)
+			i = strings.LastIndex(log[:strings.Index(log, "an OOM kill in the guest")], "\n") + 1
+			lines := strings.Split(log[i:], "\n")
+			return strings.Join(lines[:min(len(lines), 150)], "\n")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	return "no OOM report; runwhp.log ends:\n" + strings.Join(lines[max(0, len(lines)-40):], "\n")
 }
 
 // diagLogAll is the whole of the container's runwhp.log.
