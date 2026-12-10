@@ -484,7 +484,12 @@ func networkDisconnect(root string, store *network.Store, netRef, ref string) er
 // which changes a running container's at once and boots a created one
 // again.
 func changeNetworks(root string, cs *container.Store, c *container.Container, req container.Request, change func(*container.Config) (*container.Config, error)) error {
-	lock, err := cs.Lock(c)
+	lockFn := cs.Lock
+	if c.State.Status == container.Running {
+		// Its runwhp holds the lock: ask it at once.
+		lockFn = cs.TryLock
+	}
+	lock, err := lockFn(c)
 	if errors.Is(err, container.ErrRunning) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()

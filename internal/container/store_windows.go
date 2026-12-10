@@ -638,6 +638,11 @@ type Lock struct {
 // Lock takes c's lock, or returns ErrRunning if another runwhp holds it.
 func (s *Store) Lock(c *Container) (*Lock, error) { return s.lock(c, true) }
 
+// TryLock is Lock, but fails at once, with ErrRunning, while another holds
+// the lock, as a running container's runwhp does, rather than wait a while
+// for a runwhp that is ending to let go of it.
+func (s *Store) TryLock(c *Container) (*Lock, error) { return s.lock(c, false) }
+
 func (s *Store) lock(c *Container, retry bool) (*Lock, error) {
 	p, err := windows.UTF16PtrFromString(c.lockPath())
 	if err != nil {
