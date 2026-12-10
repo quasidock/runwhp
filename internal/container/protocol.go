@@ -102,6 +102,9 @@ type Request struct {
 	// Connect and Disconnect are OpNetworks's.
 	Connect    *Attachment `json:"connect,omitempty"`
 	Disconnect string      `json:"disconnect,omitempty"`
+	// DisconnectName is the name of the network Disconnect is the ID of,
+	// for errors.
+	DisconnectName string `json:"disconnectName,omitempty"`
 	// Control is OpControl's.
 	Control *guestspec.Control `json:"control,omitempty"`
 	// Restart and Resources are OpUpdate's.

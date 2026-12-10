@@ -474,20 +474,18 @@ func networkDisconnect(root string, store *network.Store, netRef, ref string) er
 	if _, err := c.Config.Disconnect(n.ID, n.Name); err != nil {
 		return err
 	}
-	return changeNetworks(root, cs, c, container.Request{Op: container.OpNetworks, Disconnect: n.ID}, func(cfg *container.Config) (*container.Config, error) {
+	return changeNetworks(root, cs, c, container.Request{Op: container.OpNetworks, Disconnect: n.ID, DisconnectName: n.Name}, func(cfg *container.Config) (*container.Config, error) {
 		return cfg.Disconnect(n.ID, n.Name)
 	})
 }
 
 // changeNetworks changes a container's networks: its configuration, under
 // its lock, if it is not running, or through the runwhp that holds that,
-// which refuses a running container and boots a created one again.
+// which changes a running container's at once and boots a created one
+// again.
 func changeNetworks(root string, cs *container.Store, c *container.Container, req container.Request, change func(*container.Config) (*container.Config, error)) error {
 	lock, err := cs.Lock(c)
 	if errors.Is(err, container.ErrRunning) {
-		if c.State.Status == container.Running {
-			return container.ErrNetworksRunning
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		rep, err := container.Ask(ctx, root, c.ID, req)

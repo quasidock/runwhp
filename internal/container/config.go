@@ -241,8 +241,9 @@ func (c *Config) Mode() string {
 	return "none"
 }
 
-// ErrNetworksRunning refuses to connect or disconnect a running container.
-var ErrNetworksRunning = errors.New("cannot connect a running container to a network, nor disconnect it: its VM cannot take or give up a network device while it runs; stop the container first")
+// ErrNetworksRunning refuses to connect or disconnect a running container
+// whose guest cannot take or give up a network as it runs.
+var ErrNetworksRunning = errors.New("cannot change the networks of this running container")
 
 // Connect is the configuration with the container on network a too, which
 // it must not be on yet. A container on the default network, or none,

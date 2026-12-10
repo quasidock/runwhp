@@ -96,6 +96,10 @@ type vmHandles struct {
 	top     *guestTop
 	freezer *guestFreezer
 	limiter *guestLimiter
+	// networker asks init to change the container's networks.
+	networker *guestNetworker
+	// logf is the VM's debug log.
+	logf func(string, ...any)
 	// plug, in a guest that grows, plugs its memory.
 	plug *memPlug
 	cpus int // its vCPUs
@@ -307,8 +311,8 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		stderr = io.Discard
 	}
 	guest, top := newGuestStats(proxy), newGuestTop(proxy)
-	freezer, limiter := newGuestFreezer(proxy), newGuestLimiter(proxy)
-	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
+	freezer, limiter, networker := newGuestFreezer(proxy), newGuestLimiter(proxy), newGuestNetworker(proxy)
+	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver, onNetwork: networker.deliver}
 	var plug *memPlug
 	if p := guestFiles.plug; p.size > 0 {
 		plug = newMemPlug(p, shape.Memory, logf)
@@ -409,7 +413,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 			<-rdone
 		}()
 	}
-	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, plug: plug, cpus: cfg.CPUs, directVolumes: storage.direct}
+	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker, logf: logf, plug: plug, cpus: cfg.CPUs, directVolumes: storage.direct}
 	// Init says when it has nothing left to do: what the container wrote
 	// has reached the host, and the rest is the kernel's reset.
 	status.onFinal = func() { handles.probe.Stop("init is done") }

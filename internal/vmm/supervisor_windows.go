@@ -775,15 +775,23 @@ func (s *Supervisor) Wait() container.Reply {
 }
 
 // Networks connects the container to a network, or disconnects it, as req
-// says, unless it runs. The change is recorded, and goes for the next
-// boot: a container waiting to start again starts so, and a created one is
-// booted again at once, ready to start, before Networks returns.
+// says. A running container, paused or not, joins or leaves it at once, as
+// with Docker. The change is recorded, and goes for the next boot too: a
+// container waiting to start again starts so, and a created one is booted
+// again at once, ready to start, before Networks returns.
 func (s *Supervisor) Networks(req container.Request) container.Reply {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
 	s.mu.Lock()
 	status, b := s.state.Status, s.cur
+	if status == container.Running && b != nil && b.vm != nil && b.vm.network != nil {
+		h, old := b.vm, s.rec.Config
+		s.mu.Unlock()
+		return s.networksLive(req, h, old)
+	}
 	if status == container.Running {
 		s.mu.Unlock()
-		return container.Reply{Error: container.ErrNetworksRunning.Error()}
+		return container.Reply{Error: "the container is being created or stopped; try again"}
 	}
 	if status == container.Creating || status == container.Stopped || b == nil && status != container.Restarting {
 		s.mu.Unlock()
