@@ -95,7 +95,7 @@ func StartExec(ctx context.Context, dial ExecDialer, ex *guestspec.Exec, streams
 			s.outputs.Add(1)
 			go func() {
 				defer s.outputs.Done()
-				if _, err := io.Copy(out, sr); err != nil {
+				if _, err := copyOutput(out, sr); err != nil {
 					// Nobody takes the output any more: it is dropped, so
 					// that neither the process nor init, which says how it
 					// ended once its output is passed on, waits for it.

@@ -126,7 +126,7 @@ func joinContainer(ctx context.Context, root string, cfg *container.Config, jo j
 		outputs.Add(1)
 		go func() {
 			defer outputs.Done()
-			io.Copy(w, r)
+			copyOutput(w, r)
 		}()
 	}
 	copyOut(status, ctl)
