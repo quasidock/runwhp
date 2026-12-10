@@ -75,12 +75,28 @@ func keepArgs(args ...string) []string {
 
 func withFlags(args []string) []string {
 	var out []string
+	member := sharesNetwork(args)
 	for _, f := range filepath.SplitList(os.Getenv("RUNWHP_E2E_RUN_FLAGS")) {
-		if f != "" {
+		// One that shares another's network runs in that one's guest,
+		// on its kernel.
+		if f != "" && !(member && (strings.HasPrefix(f, "--kernel") || strings.HasPrefix(f, "--module"))) {
 			out = append(out, f)
 		}
 	}
 	return append(out, args...)
+}
+
+// sharesNetwork reports whether args have --network container:NAME.
+func sharesNetwork(args []string) bool {
+	for i, a := range args {
+		if a == "--network" && i+1 < len(args) {
+			a = "--network=" + args[i+1]
+		}
+		if strings.HasPrefix(a, "--network=container:") {
+			return true
+		}
+	}
+	return false
 }
 
 // cli runs runwhp with exactly args.
