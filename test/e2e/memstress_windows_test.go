@@ -19,7 +19,9 @@ import (
 // GiB of tmpfs at once, beside H containers keeping 16 vCPUs each busy. It
 // runs only when RUNWHP_E2E_STRESS is set, to "1" or to "K,H,R", and
 // reports how many fills failed, with what each one's log said of its
-// memory.
+// memory: the fillers run with --debug, which logs it, unless
+// RUNWHP_E2E_STRESS_DEBUG is 0, as --debug's console output slows the
+// guests.
 func TestMemoryPluggedStress(t *testing.T) {
 	spec := os.Getenv("RUNWHP_E2E_STRESS")
 	if spec == "" {
@@ -39,6 +41,10 @@ func TestMemoryPluggedStress(t *testing.T) {
 	if c := os.Getenv("RUNWHP_E2E_STRESS_CPUS"); c != "" {
 		cpus = c
 	}
+	debug := []string{"--debug"}
+	if os.Getenv("RUNWHP_E2E_STRESS_DEBUG") == "0" {
+		debug = nil
+	}
 	for range h {
 		name := newName(t)
 		if r := cli(t, "run", "-d", "--name", name, "--cpus", cpus, alpine, "sh", "-c",
@@ -51,7 +57,8 @@ func TestMemoryPluggedStress(t *testing.T) {
 		names := make([]string, k)
 		for i := range names {
 			names[i] = newName(t)
-			if r := cli(t, "run", "-d", "--debug", "--name", names[i], "--cpus", cpus, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "600"); r.code != 0 {
+			args := append(append([]string{"run", "-d"}, debug...), "--name", names[i], "--cpus", cpus, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "600")
+			if r := cli(t, args...); r.code != 0 {
 				t.Fatalf("round %d: starting a container: %+v", round, r)
 			}
 		}
