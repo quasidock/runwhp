@@ -64,10 +64,11 @@ func (m *memFiles) processes() ([]guestspec.Process, error) {
 	pwData, _ := os.ReadFile(filepath.Join(root, "etc/passwd"))
 	users := passwd.Names(pwData)
 	dir := int(m.proc.Fd())
+	filter := newProcFilter()
 	var ps []guestspec.Process
 	for _, name := range names {
 		pid, err := strconv.Atoi(name)
-		if err != nil || pid <= 2 {
+		if err != nil || filter.skipPid(pid) {
 			continue
 		}
 		stat, err := readAt(dir, name+"/stat")
@@ -75,8 +76,11 @@ func (m *memFiles) processes() ([]guestspec.Process, error) {
 			continue // gone already
 		}
 		p, ok := parseProcStat(stat, boot)
-		if !ok || p.PPID == 2 {
+		if !ok || filter.skipParent(p.PPID) {
 			continue // the kernel's
+		}
+		if filter.skipCgroup(func() ([]byte, error) { return readAt(dir, name+"/cgroup") }) {
+			continue // a member's
 		}
 		p.PID = pid
 		if status, err := readAt(dir, name+"/status"); err == nil {

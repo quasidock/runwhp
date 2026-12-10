@@ -27,32 +27,65 @@ type containerCgroup struct {
 	dir    *os.File // the cgroup's directory, for CLONE_INTO_CGROUP
 	freeze *os.File // cgroup.freeze
 	events *os.File // cgroup.events
-	// control is the root cgroup's cgroup.subtree_control, which gives the
-	// container's its controllers.
-	control *os.File
-	mu      sync.Mutex
+	// controls are the cgroup.subtree_control files of the cgroups above
+	// it, the root's first, which give it its controllers.
+	controls []*os.File
+	mu       sync.Mutex
 }
 
 // cgroup is the container's cgroup, or nil if init could not make it; the
 // container then runs in the root cgroup, and cannot be paused.
 var cgroup *containerCgroup
 
-// containerCgroupDir is the container's cgroup, below cgroupDir.
-const containerCgroupDir = cgroupDir + "/container"
+// pod is the cgroup of the guest's containers, its own and its members',
+// in which init holds their memory.high in a guest that grows; nil if init
+// could not make it.
+var pod *containerCgroup
 
-// makeContainerCgroup makes the container's cgroup, once the hierarchy is
-// mounted at cgroupDir, and opens what init needs of it before the
-// container's root hides it.
+// podCgroupDir is the pod's cgroup, below cgroupDir.
+const podCgroupDir = cgroupDir + "/pod"
+
+// containerCgroupDir is the container's cgroup, in the pod: a member's is
+// pod/m<index>.
+var containerCgroupDir = podCgroupDir + "/container"
+
+// memberCgroupDir is member k's cgroup.
+func memberCgroupDir(k int) string { return podCgroupDir + "/m" + strconv.Itoa(k) }
+
+// makeContainerCgroup makes the pod's cgroup, if missing, and the
+// container's in it, once the hierarchy is mounted at cgroupDir, and opens
+// what init needs of them before the container's root hides them.
 func makeContainerCgroup() {
+	if err := os.Mkdir(podCgroupDir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		logf("making the pod's cgroup: %v", err)
+		return
+	}
+	p := &containerCgroup{}
+	var err error
+	if p.dir, err = os.OpenFile(podCgroupDir, os.O_RDONLY|syscall.O_DIRECTORY, 0); err != nil {
+		logf("opening the pod's cgroup: %v", err)
+		return
+	}
+	rootControl, err := os.OpenFile(cgroupDir+"/cgroup.subtree_control", os.O_WRONLY, 0)
+	if err != nil {
+		logf("opening cgroup.subtree_control: %v", err)
+	}
+	podControl, err := os.OpenFile(podCgroupDir+"/cgroup.subtree_control", os.O_WRONLY, 0)
+	if err != nil {
+		logf("opening the pod's cgroup.subtree_control: %v", err)
+	}
 	g, err := openCgroup(containerCgroupDir)
 	if err != nil {
 		logf("making the container's cgroup: %v", err)
 		return
 	}
-	if g.control, err = os.OpenFile(cgroupDir+"/cgroup.subtree_control", os.O_WRONLY, 0); err != nil {
-		logf("opening cgroup.subtree_control: %v", err)
+	if rootControl != nil {
+		p.controls = []*os.File{rootControl}
+		if podControl != nil {
+			g.controls = []*os.File{rootControl, podControl}
+		}
 	}
-	cgroup = g
+	pod, cgroup = p, g
 }
 
 // openCgroup makes the cgroup dir, if missing, and opens it.
@@ -114,6 +147,7 @@ func bindCgroup(spec *guestspec.Spec) {
 	initCgroupNS = ns
 	if spec.Privileged {
 		enableControllers(cgroupDir + "/cgroup.subtree_control")
+		enableControllers(podCgroupDir + "/cgroup.subtree_control")
 	}
 	target := filepath.Join(root, "sys/fs/cgroup")
 	if err := syscall.Mount(containerCgroupDir, target, "", syscall.MS_BIND, ""); err != nil {
@@ -306,11 +340,13 @@ func (g *containerCgroup) open(controller, file string, enable bool) (*os.File, 
 		}
 		return f, err
 	}
-	if g.control == nil {
+	if len(g.controls) == 0 {
 		return nil, fmt.Errorf("the guest's cgroups cannot have the %s controller", controller)
 	}
-	if _, err := g.control.Write([]byte("+" + controller)); err != nil {
-		return nil, fmt.Errorf("enabling the %s controller, which the guest's kernel may lack: %w", controller, err)
+	for _, c := range g.controls {
+		if _, err := c.Write([]byte("+" + controller)); err != nil {
+			return nil, fmt.Errorf("enabling the %s controller, which the guest's kernel may lack: %w", controller, err)
+		}
 	}
 	return open()
 }

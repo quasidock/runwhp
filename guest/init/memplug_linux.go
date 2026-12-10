@@ -58,14 +58,14 @@ func wakeGrowth() {
 	}
 }
 
-// watchGrowth holds the container's memory.high and reports the guest's
-// memory until stop is closed. It does nothing in a guest that does not
-// grow.
+// watchGrowth holds the pod's memory.high, over the container's and its
+// members', and reports the guest's memory until stop is closed. It does
+// nothing in a guest that does not grow.
 func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
-	if growLimit.Load() == 0 || cgroup == nil || mem == nil {
+	if growLimit.Load() == 0 || pod == nil || mem == nil {
 		return
 	}
-	g := cgroup
+	g := pod
 	high, err := g.open("memory", "memory.high", true)
 	if err != nil {
 		logf("opening memory.high: %v", err)

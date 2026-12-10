@@ -35,6 +35,9 @@ type hotplug struct {
 	sys      int        // the initramfs's /sys, O_PATH, or -1
 	hosts    *os.File   // etcDir's hosts, which is bound over /etc/hosts, or nil
 	hostname string
+	// root is the initramfs's root, O_PATH, or -1: a member init starts
+	// there, below the container's root.
+	root int
 }
 
 // hot is set once init has opened the files.
@@ -43,11 +46,16 @@ var hot atomic.Pointer[hotplug]
 // openHotplug opens the files for later changes, before init enters the
 // container's root.
 func openHotplug(spec *guestspec.Spec) {
-	h := &hotplug{sys: -1, hostname: spec.Hostname}
+	h := &hotplug{sys: -1, root: -1, hostname: spec.Hostname}
 	if fd, err := unix.Open("/sys", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
 		h.sys = fd
 	} else {
 		logf("opening /sys for network changes: %v", err)
+	}
+	if fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
+		h.root = fd
+	} else {
+		logf("opening / for members: %v", err)
 	}
 	if f, err := os.OpenFile(filepath.Join(etcDir, "hosts"), os.O_RDWR, 0); err == nil {
 		h.hosts = f

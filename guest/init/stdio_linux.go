@@ -522,6 +522,16 @@ func (c *controller) signal(m guestspec.Control) {
 		case m.Group:
 			target = -c.pid
 		}
+		if target == -1 && members.n.Load() > 0 {
+			// Not the members' processes, nor their inits.
+			if mem := c.mem.Load(); mem != nil {
+				debugf("sending %v to the container's processes", sig)
+				for _, pid := range mem.containerPids() {
+					syscall.Kill(pid, sig)
+				}
+				return
+			}
+		}
 		debugf("sending %v to %d", sig, target)
 		if err := syscall.Kill(target, sig); err != nil {
 			debugf("signal %v: %v", sig, err)
