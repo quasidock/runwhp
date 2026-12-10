@@ -199,9 +199,10 @@ func (h *memberHost) memory() uint64 {
 
 func shortID(id string) string { return id[:min(len(id), 12)] }
 
-// join runs the container rec in the guest vh as a member, as req asks, and
-// returns it once its init listens for its streams.
-func (h *memberHost) join(ctx context.Context, root string, rec *container.Container, req *container.JoinRequest, vh *vmHandles) (*hostedMember, error) {
+// join runs the container rec in the guest vh, of the container named
+// host, as a member, as req asks, and returns it once its init listens for
+// its streams.
+func (h *memberHost) join(ctx context.Context, root string, rec *container.Container, req *container.JoinRequest, vh *vmHandles, host string) (*hostedMember, error) {
 	h.joinMu.Lock()
 	defer h.joinMu.Unlock()
 	k, err := h.reserve(rec.ID)
@@ -214,7 +215,7 @@ func (h *memberHost) join(ctx context.Context, root string, rec *container.Conta
 	if vh.plug != nil && cfg.Memory > 0 {
 		if room := vh.plug.room(); cfg.Memory > room {
 			h.unreserve(k)
-			return nil, fmt.Errorf("the guest it would share has room for %d MiB more, not %d MiB", room>>20, cfg.Memory>>20)
+			return nil, fmt.Errorf("container %s's guest has room for %d MiB more, not %d MiB", host, room>>20, cfg.Memory>>20)
 		}
 		hm.memory = cfg.Memory
 	}
@@ -249,7 +250,8 @@ func (h *memberHost) join(ctx context.Context, root string, rec *container.Conta
 	}
 	storage.renameFor(k)
 
-	spec := containerSpec(cfg, storage, lr.file != nil, keep, nil, bootHooks{waitStart: req.WaitStart}, guestOpts{}, hm.memory, vh.logf)
+	// Its -m is its cgroup's limit, in a guest that grows or not.
+	spec := containerSpec(cfg, storage, lr.file != nil, keep, nil, bootHooks{waitStart: req.WaitStart}, guestOpts{}, cfg.Memory, vh.logf)
 	spec.Member = k
 	spec.Trace = req.Trace
 	spec.ClockSync = false // the guest's init keeps the clock
@@ -272,7 +274,11 @@ func (h *memberHost) join(ctx context.Context, root string, rec *container.Conta
 	// its bus, unused: those it says are Present, or all if it never
 	// answered.
 	var held func(vm.PCIAddress) bool
-	for _, d := range storage.devices() {
+	devices := storage.devices()
+	if free := vh.probe.FreeSlots(); len(devices) > free {
+		return failed(fmt.Errorf("container %s's guest has room for %d more devices, and this container needs %d: one each for its image, its writable layer, its bind mounts' shares and its volumes", host, free, len(devices)))
+	}
+	for _, d := range devices {
 		a, err := vh.probe.AddDevice(d)
 		if err != nil {
 			return failed(fmt.Errorf("putting the container's devices on the guest's bus: %w", err))
@@ -456,7 +462,11 @@ func (s *Supervisor) join(c net.Conn, r *bufio.Reader, req container.Request) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*MemberWait)
-	hm, err := h.members.join(ctx, s.root, rec, req.Join, h)
+	name := s.rec.Name
+	if name == "" {
+		name = s.rec.Short()
+	}
+	hm, err := h.members.join(ctx, s.root, rec, req.Join, h, name)
 	cancel()
 	if err != nil {
 		refuse(err)

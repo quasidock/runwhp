@@ -602,6 +602,23 @@ func (p *Probe) Stop(reason string) {
 	}
 }
 
+// FreeSlots is how many more devices AddDevice can put on the running
+// guest's bus: 0 if it does not run.
+func (p *Probe) FreeSlots() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := p.m
+	if m == nil {
+		return 0
+	}
+	m.devMu.Lock()
+	defer m.devMu.Unlock()
+	if m.draining {
+		return 0
+	}
+	return min(m.pci.freeSlots(), max(MaxDevices(m.cfg.CPUs)-len(m.pci.functions()), 0))
+}
+
 // AddDevice puts d on the running guest's PCI bus, as function 0 of a slot
 // of its own, where the guest finds it as it rescans the bus.
 func (p *Probe) AddDevice(d virtio.Device) (PCIAddress, error) {

@@ -249,15 +249,24 @@ func TestPCIHotRemove(t *testing.T) {
 func TestPCIHotAddFull(t *testing.T) {
 	b := hotBus(t, 9) // slots 1 and 2
 	for slot := 3; slot < pciSlots; slot++ {
+		if free := b.freeSlots(); free != pciSlots-slot {
+			t.Fatalf("before slot %d: %d free", slot, free)
+		}
 		if _, a, err := b.add(&virtio.Net{}); err != nil || a != (PCIAddress{slot, 0}) {
 			t.Fatalf("slot %d: %v, %v", slot, a, err)
 		}
+	}
+	if free := b.freeSlots(); free != 0 {
+		t.Errorf("a full bus: %d free", free)
 	}
 	if _, _, err := b.add(&virtio.Net{}); err == nil {
 		t.Error("added past the last slot")
 	}
 	// A bus with configuration space for its own devices alone takes none.
 	small, _ := testBus(t, 3)
+	if free := small.freeSlots(); free != 0 {
+		t.Errorf("a bus with no room in configuration space: %d free", free)
+	}
 	if _, _, err := small.add(&virtio.Net{}); err == nil {
 		t.Error("added to a bus with no room in configuration space")
 	}

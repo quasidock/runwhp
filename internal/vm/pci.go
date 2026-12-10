@@ -140,6 +140,30 @@ func (b *pciBus) function0(d virtio.Device, i int, multi bool) *virtio.PCI {
 // function 0, and never looks for one added later. Its registers are at
 // the first window free from the slot's own on; the guest assigns them a
 // window of its own as it finds the function.
+// freeSlots is how many devices add has room for: empty slots, and
+// windows for their registers.
+func (b *pciBus) freeSlots() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v := b.view.Load()
+	slots := 0
+	for at := 0; at < pciDevices; at += pciFunctions {
+		if (pciFunctions+at+pciFunctions)*virtio.PCIConfigSize > len(b.config) {
+			break
+		}
+		if !slotUsed(v, at) {
+			slots++
+		}
+	}
+	windows := pciWindows
+	for _, f := range v.windows {
+		if f != nil {
+			windows--
+		}
+	}
+	return min(slots, windows)
+}
+
 func (b *pciBus) add(d virtio.Device) (*virtio.PCI, PCIAddress, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
