@@ -210,6 +210,9 @@ func (s *ExecSession) Close() {
 // DialGuest connects to init's server on vsock port: ExecPort, while the
 // container runs and is not paused, or RootPort, once its root is ready.
 func (s *Supervisor) DialGuest(ctx context.Context, port uint32) (GuestConn, error) {
+	if k, p := guestspec.PortMember(port); k > 0 {
+		return s.dialMember(ctx, k, p)
+	}
 	var h *vmHandles
 	switch port {
 	case guestspec.ExecPort:
@@ -247,6 +250,28 @@ func (s *Supervisor) DialGuest(ctx context.Context, port uint32) (GuestConn, err
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	vc, err := h.vsock.Dial(ctx, port)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to the container's init: %w", err)
+	}
+	return vc, nil
+}
+
+// dialMember connects to member k's init's server on its port p: its
+// streams, ExecPort or RootPort. Whether the member may be reached so is
+// its own runwhp's to say.
+func (s *Supervisor) dialMember(ctx context.Context, k int, p uint32) (GuestConn, error) {
+	switch p {
+	case guestspec.StreamPort, guestspec.ExecPort, guestspec.RootPort:
+	default:
+		return nil, fmt.Errorf("vsock port %d is not runwhp's", guestspec.MemberPort(k, p))
+	}
+	h := s.running()
+	if h == nil || h.members == nil || !h.members.has(k) {
+		return nil, ErrNotRunning
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	vc, err := h.vsock.Dial(ctx, guestspec.MemberPort(k, p))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the container's init: %w", err)
 	}

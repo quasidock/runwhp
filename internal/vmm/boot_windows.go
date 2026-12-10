@@ -105,6 +105,9 @@ type vmHandles struct {
 	cpus int // its vCPUs
 	// directVolumes are the volumes whose disks the VM has.
 	directVolumes []string
+	// members are the containers that run in the guest, sharing its
+	// network.
+	members *memberHost
 }
 
 // Page cache reclaim: once the guest has been idle for reclaimIdle, init
@@ -328,7 +331,18 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		defer vsock.Drain(context.Background())
 	}
 	defer stopServices()
-	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker, logf: logf, plug: plug, cpus: cfg.CPUs, directVolumes: storage.direct}
+	members := newMemberHost(proxy, logf)
+	status.onMember = members.deliver
+	ended := status.onEnded
+	status.onEnded = func() {
+		members.containerEnded()
+		if ended != nil {
+			ended()
+		}
+	}
+	// Once the guest has stopped, its members have left it.
+	defer members.closeAll("the container it shares a network with stopped")
+	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker, logf: logf, plug: plug, cpus: cfg.CPUs, directVolumes: storage.direct, members: members}
 	// Init says when it has nothing left to do: what the container wrote
 	// has reached the host, and the rest is the kernel's reset.
 	status.onFinal = func() { handles.probe.Stop("init is done") }

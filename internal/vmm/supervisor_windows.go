@@ -944,6 +944,11 @@ func (s *Supervisor) handle(c net.Conn, answered func()) {
 		case container.OpConnect:
 			s.connect(c, r, req)
 			return
+		case container.OpJoin:
+			s.join(c, r, req)
+			return
+		case container.OpMember:
+			rep = s.member(req)
 		case container.OpStats:
 			rep = s.stats()
 		case container.OpTop:

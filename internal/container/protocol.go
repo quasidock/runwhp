@@ -72,7 +72,29 @@ const (
 	// while the member runs, carrying JoinEvent lines. The joining runwhp
 	// closes it to end the member.
 	OpJoin = "join"
+	// OpMember, to the runwhp of a container a member runs in, is the
+	// member's runwhp's: it changes the member's memory, if Member says,
+	// and answers with the member's share of what the guest's devices
+	// moved.
+	OpMember = "member"
 )
+
+// MemberRequest is OpMember's.
+type MemberRequest struct {
+	Index int `json:"index"`
+	// Memory, if set, is the member's memory now, in a guest that grows.
+	Memory *uint64 `json:"memory,omitempty"`
+}
+
+// MemberReply answers OpMember: the network's bytes are the guest's,
+// which the member shares, and the disks' the member's own.
+type MemberReply struct {
+	CPUs       int    `json:"cpus"`
+	NetRx      uint64 `json:"netRx"`
+	NetTx      uint64 `json:"netTx"`
+	BlockRead  uint64 `json:"blockRead"`
+	BlockWrite uint64 `json:"blockWrite"`
+}
 
 // JoinRequest is OpJoin's.
 type JoinRequest struct {
@@ -150,8 +172,9 @@ type Request struct {
 	Resources *Resources     `json:"resources,omitempty"`
 	// Session is OpShutdown's, a Windows session's number.
 	Session *uint32 `json:"session,omitempty"`
-	// Join is OpJoin's.
-	Join *JoinRequest `json:"join,omitempty"`
+	// Join is OpJoin's, and Member OpMember's.
+	Join   *JoinRequest   `json:"join,omitempty"`
+	Member *MemberRequest `json:"member,omitempty"`
 }
 
 // Reply is a container's runwhp's answer to a Request.
@@ -172,8 +195,9 @@ type Reply struct {
 	// open to attached runwhps: it was run in the background with -i and
 	// neither a file nor a pipe for input.
 	Stdin bool `json:"stdin,omitempty"`
-	// Join answers OpJoin.
-	Join *JoinReply `json:"join,omitempty"`
+	// Join answers OpJoin, and Member OpMember.
+	Join   *JoinReply   `json:"join,omitempty"`
+	Member *MemberReply `json:"member,omitempty"`
 }
 
 // Stats is what a running container uses, as its runwhp sees it.

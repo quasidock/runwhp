@@ -59,6 +59,9 @@ type memPlug struct {
 
 	mu     sync.Mutex
 	policy memplug.Policy
+	// limit is the container's memory, and extra its members': the guest
+	// is plugged up to the two together.
+	limit, extra uint64
 	// asked is when the request the guest is plugging towards was made,
 	// and from what it had plugged then; zero once it has it all.
 	asked     time.Time
@@ -110,6 +113,7 @@ func newMemPlug(p hotplug, limit uint64, logf func(string, ...any)) *memPlug {
 		plugged: make(chan struct{}, 1),
 		logf:    logf,
 		policy:  memplug.Policy{Base: p.base, Cap: memplug.CapFor(limit)},
+		limit:   limit,
 	}
 	// Called on the vCPU that served the driver, with the device's lock
 	// held: it only signals.
@@ -194,15 +198,52 @@ func (m *memPlug) run(stop <-chan struct{}) {
 func (m *memPlug) setLimit(limit uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.policy.Cap = memplug.CapFor(limit)
+	m.limit = limit
+	m.setCap()
+}
+
+// setExtra sets the memory of the guest's members, all together, which
+// the guest is plugged for besides the container's: what is plugged past
+// the new sum is unplugged at once.
+func (m *memPlug) setExtra(extra uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.extra = extra
+	m.setCap()
+}
+
+// setCap caps the guest at the container's memory and its members'; m.mu
+// is held.
+func (m *memPlug) setCap() {
+	m.policy.Cap = memplug.CapFor(m.limit + m.extra)
 	if m.dev.Requested.Load() > m.policy.Cap {
 		m.request(m.policy.Cap, m.dev.Plugged.Load())
 	}
 }
 
 // maxLimit is the most the container's memory can be raised to while it
-// runs.
-func (m *memPlug) maxLimit() uint64 { return m.base + m.dev.RegionSize() }
+// runs, besides its members'.
+func (m *memPlug) maxLimit() uint64 {
+	m.mu.Lock()
+	extra := m.extra
+	m.mu.Unlock()
+	if total := m.base + m.dev.RegionSize(); total > extra {
+		return total - extra
+	}
+	return 0
+}
+
+// room is how much memory a member may have besides the container's and
+// the other members'.
+func (m *memPlug) room() uint64 {
+	m.mu.Lock()
+	used := m.limit + m.extra
+	m.mu.Unlock()
+	if total := m.base + m.dev.RegionSize(); total > used {
+		return total - used
+	}
+	return 0
+}
 
 // memory is the RAM the guest has now: what it booted with and what is
 // plugged.
