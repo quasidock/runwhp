@@ -43,6 +43,10 @@ type hostDown struct{ error }
 
 func (e hostDown) Unwrap() error { return e.error }
 
+// errWaitStopped ends a member's boot that was stopped while it waited for
+// its host: it never ran, and ends as it last ended.
+var errWaitStopped = errors.New("stopped while it waited for the container whose network it shares")
+
 // isHostDown reports whether err says the member's host does not run.
 func isHostDown(err error) bool {
 	var h hostDown
@@ -67,6 +71,9 @@ func joinContainer(ctx context.Context, root string, cfg *container.Config, jo j
 	jc, jr, reply, err := dialHost(ctx, root, hostID, req, jo)
 	done()
 	if err != nil {
+		if errors.Is(err, errWaitStopped) {
+			return fail, err
+		}
 		if ctx.Err() != nil {
 			return 130, ctx.Err()
 		}
@@ -264,16 +271,26 @@ func dialHost(ctx context.Context, root, hostID string, req container.Request, j
 		if errors.Is(err, container.ErrNotRunning) {
 			err = hostDown{err}
 		}
-		if !jo.waitHost || !isHostDown(err) {
+		// A host that is no more will not run again.
+		if !jo.waitHost || !isHostDown(err) || hostRemoved(jo.store, hostID) {
 			return nil, nil, nil, err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, nil, nil, ctx.Err()
+			return nil, nil, nil, errWaitStopped
 		case <-time.After(delay):
 		}
 		delay = min(2*delay, time.Second)
 	}
+}
+
+// hostRemoved reports whether the host's record is gone from store.
+func hostRemoved(store *container.Store, hostID string) bool {
+	if store == nil {
+		return true
+	}
+	_, err := store.Get(hostID)
+	return err != nil
 }
 
 // hostState is the error of a member whose host has no runwhp: it is not

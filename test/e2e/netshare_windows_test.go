@@ -158,13 +158,29 @@ func TestNetworkContainerStopsWithHost(t *testing.T) {
 	}
 	waitStatus(t, always, "running", 30*time.Second)
 	expect(t, execIn(t, always, "sh", "-c", askLocal), a+"\n", 0)
-	// Removed by force, the host takes it down too.
-	if r := cli(t, "delete", "-f", a); r.code != 0 {
-		t.Fatalf("delete: %+v", r)
+	// Stopped as it waits for its host, it ends as it last ended.
+	if r := cli(t, "stop", "-t", "1", a); r.code != 0 {
+		t.Fatalf("stop: %+v", r)
 	}
 	waitStatus(t, always, "restarting", 15*time.Second)
 	if r := cli(t, "stop", "-t", "1", always); r.code != 0 {
-		t.Errorf("stopping one whose host is gone: %+v", r)
+		t.Fatalf("stopping one that waits for its host: %+v", r)
+	}
+	if s := stateOf(t, always); s.Status != "stopped" || exitCodeOf(s) != 137 {
+		t.Errorf("stopped as it waited: %+v", s)
+	}
+	for _, c := range []string{a, always} {
+		if r := cli(t, "start", c); r.code != 0 {
+			t.Fatalf("start %s: %+v", c, r)
+		}
+	}
+	// Its host removed by force, it ends, as Docker's would start again.
+	if r := cli(t, "delete", "-f", a); r.code != 0 {
+		t.Fatalf("delete: %+v", r)
+	}
+	s := waitStatus(t, always, "stopped", 15*time.Second)
+	if exitCodeOf(s) != 137 || !strings.Contains(s.Error, "joining network namespace of container: No such container: ") {
+		t.Errorf("its host removed: %+v", s)
 	}
 }
 

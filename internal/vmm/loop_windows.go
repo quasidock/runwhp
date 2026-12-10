@@ -149,6 +149,13 @@ func (s *Supervisor) RunBackground(o Background) {
 			// shares, as that may be starting again too.
 			jo := joinOpts{store: s.store, id: s.rec.ID, waitHost: n > 0 && !again}
 			code, err = joinContainer(ctx, s.root, bootCfg, jo, proxy, bb, hooks, o.Logf, time.Now())
+			if jo.waitHost && isHostDown(err) {
+				// Its host is no more. As Docker's, it ends as it last
+				// ended, with why it cannot start again.
+				s.mu.Lock()
+				code, b.final = s.state.ExitCode, true
+				s.mu.Unlock()
+			}
 		} else {
 			layer := StartLayer(s.rec.RW(), bootCfg.StorageSize, bootCfg.AutoRemove)
 			code, err = bootContainer(ctx, s.root, bootCfg, layer, guestOpts{overlapRelease: true}, image.PullNever, proxy, bb, hooks, o.Logf, time.Now())

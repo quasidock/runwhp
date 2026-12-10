@@ -122,6 +122,9 @@ type vmBoot struct {
 	parked     error
 	toStart    bool
 	parkSignal int
+	// final says the container cannot run again: a member whose host is
+	// no more. Its restart policy does not apply.
+	final bool
 }
 
 // streams has the container's output pass through the hub to attached
@@ -380,8 +383,14 @@ func (s *Supervisor) endBoot(b *vmBoot, code int, err error) (restart bool, dela
 		st.GuestPid = 0
 		st.Paused = false
 		st.Ports, st.DirectVolumes = nil, nil
-		st.FinishedAt, st.ExitCode, st.Error = now.UTC(), code, ""
+		// A member stopped as it waited for its host never ran: it ends as
+		// it last ended.
+		waited := errors.Is(err, errWaitStopped)
+		if !waited {
+			st.FinishedAt, st.ExitCode, st.Error = now.UTC(), code, ""
+		}
 		switch {
+		case waited:
 		case b.hardStopped != "":
 			st.ExitCode, st.Error = guestspec.ExitSignalBase+guestspec.SIGKILL, b.hardStopped
 		case errors.Is(err, context.Canceled):
@@ -394,7 +403,7 @@ func (s *Supervisor) endBoot(b *vmBoot, code int, err error) (restart bool, dela
 		b.vm = nil
 		byHand := s.stopping && !s.shutdown || b.killed || b.proxy.signaled.Load()
 		st.ManuallyStopped = byHand
-		restart = s.armed && !byHand && !s.stopping && s.policy.ShouldRestart(st.ExitCode, s.restarts)
+		restart = s.armed && !byHand && !s.stopping && !b.final && s.policy.ShouldRestart(st.ExitCode, s.restarts)
 		if !restart {
 			st.Status, st.Pid = container.Stopped, 0
 			return
@@ -574,9 +583,13 @@ func (s *Supervisor) kill(sig int, all, byHand bool) error {
 	b, status := s.cur, s.state.Status
 	switch {
 	case status == container.Restarting:
-		// Between boots, a kill ends the restarts.
+		// Between boots, a kill ends the restarts, and a member's boot
+		// waiting for its host.
 		s.stopRestarts()
 		s.mu.Unlock()
+		if b != nil {
+			b.proxy.stop()
+		}
 		return nil
 	case status == container.Stopped || b == nil:
 		s.mu.Unlock()
