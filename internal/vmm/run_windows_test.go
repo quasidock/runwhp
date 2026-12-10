@@ -17,6 +17,7 @@ import (
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/kernel"
 	"github.com/quasidock/runwhp/internal/virtio"
+	"github.com/quasidock/runwhp/internal/vm"
 )
 
 func TestEventWriter(t *testing.T) {
@@ -234,5 +235,41 @@ func TestClockPeriod(t *testing.T) {
 		if got := clockPeriod(logf); got != c.want {
 			t.Errorf("RUNWHP_CLOCK_SYNC=%q: %v, want %v", c.env, got, c.want)
 		}
+	}
+}
+
+// A guest slow to start its container has its vCPUs and console logged,
+// again and again until it starts or ends; one that starts in time, not.
+func TestWatchBoot(t *testing.T) {
+	slow, again := bootSlow, bootSlowAgain
+	bootSlow, bootSlowAgain = 20*time.Millisecond, 20*time.Millisecond
+	defer func() { bootSlow, bootSlowAgain = slow, again }()
+	tail := &ring{max: 4}
+	tail.add("smp: Bringing up secondary CPUs ...")
+	watch := func(started, ended chan struct{}, after func()) string {
+		var b bytes.Buffer
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			watchBoot(time.Now(), started, ended, &vm.Probe{}, tail, &b)
+		}()
+		after()
+		<-done
+		return b.String()
+	}
+	started, ended := make(chan struct{}), make(chan struct{})
+	out := watch(started, ended, func() {
+		time.Sleep(90 * time.Millisecond)
+		close(ended)
+	})
+	if n := strings.Count(out, "has not started"); n < 2 {
+		t.Errorf("logged %d times in 90 ms, want 2 or more:\n%s", n, out)
+	}
+	if !strings.Contains(out, "Bringing up secondary CPUs") {
+		t.Errorf("no console lines:\n%s", out)
+	}
+	started, ended = make(chan struct{}), make(chan struct{})
+	if out := watch(started, ended, func() { close(started) }); out != "" {
+		t.Errorf("a guest that started logged:\n%s", out)
 	}
 }

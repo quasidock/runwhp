@@ -60,7 +60,8 @@ func TestMemoryPluggedStress(t *testing.T) {
 			names[i] = newName(t)
 			args := append(append([]string{"run", "-d"}, debug...), "--name", names[i], "--cpus", cpus, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "600")
 			if r := cli(t, args...); r.code != 0 {
-				t.Fatalf("round %d: starting a container: %+v", round, r)
+				log := strings.Split(strings.TrimSpace(diagLogAll(t, names[i])), "\n")
+				t.Fatalf("round %d: starting a container: %+v\nrunwhp.log ends:\n%s", round, r, strings.Join(log[max(0, len(log)-80):], "\n"))
 			}
 		}
 		var mu sync.Mutex

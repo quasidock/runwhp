@@ -273,6 +273,39 @@ func (w *eventWriter) get() (guestspec.Status, bool) {
 	return w.status, w.ok
 }
 
+// bootSlow is how long after its boot began a guest that has not started
+// the container has watchBoot log it, and bootSlowAgain how often after.
+var (
+	bootSlow      = 30 * time.Second
+	bootSlowAgain = 2 * time.Minute
+)
+
+// watchBoot writes to w what the guest's vCPUs are doing and the console's
+// last lines while init has not started the container, until started or
+// ended is closed: a boot that stalls is rare, and leaves nothing else
+// behind in a container run without --debug.
+func watchBoot(began time.Time, started, ended <-chan struct{}, probe *vm.Probe, tail *ring, w io.Writer) {
+	wait := bootSlow
+	for {
+		t := time.NewTimer(wait)
+		select {
+		case <-started:
+			t.Stop()
+			return
+		case <-ended:
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		fmt.Fprintf(w, "[vmm] the container has not started %s after its guest began to boot\n", time.Since(began).Round(time.Second))
+		for _, l := range probe.CPUs() {
+			fmt.Fprintf(w, "[vmm]   %s\n", l)
+		}
+		tail.print(w)
+		wait = bootSlowAgain
+	}
+}
+
 // ring keeps the last lines of the kernel console.
 type ring struct {
 	mu    sync.Mutex

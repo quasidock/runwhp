@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -162,6 +163,14 @@ type vcpu struct {
 		ticks int64
 		kind  uint32
 		gpa   uint64
+	}
+	// live is what Probe.CPUs reads while the guest runs: how many exits
+	// the vCPU has had, and the one it is handling, if it is.
+	live struct {
+		exits  atomic.Uint64
+		exitAt atomic.Int64 // the ticks when it began, or 0
+		kind   atomic.Uint32
+		addr   atomic.Uint64
 	}
 	ioPorts      map[uint16]int
 	mmioCount    int
@@ -678,6 +687,30 @@ func (p *Probe) BootDone() {
 	}
 }
 
+// CPUs describes each vCPU while the guest runs, for a guest that seems
+// stuck: the exits it has had, the processor time it has had, and the exit
+// it is handling, if it is, and for how long.
+func (p *Probe) CPUs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m == nil {
+		return nil
+	}
+	now, perSecond := whp.Ticks(), float64(whp.TicksPerSecond())
+	var out []string
+	for _, v := range p.m.cpus {
+		s := fmt.Sprintf("CPU %d: %d exits", v.index, v.live.exits.Load())
+		if total, _, err := p.m.part.VPRuntime(v.index); err == nil {
+			s += fmt.Sprintf(", %s run", total.Round(time.Millisecond))
+		}
+		if at := v.live.exitAt.Load(); at != 0 {
+			s += fmt.Sprintf(", in a %s exit at %#x for %.1f ms", exitName(v.live.kind.Load()), v.live.addr.Load(), float64(now-at)/perSecond*1e3)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // Usage reports what the guest uses, or false if it is not running.
 func (p *Probe) Usage() (Usage, bool) {
 	p.mu.Lock()
@@ -851,8 +884,20 @@ func (v *vcpu) loop() {
 			// not mapped yet.
 			reason = exitMemFault
 		}
+		v.live.kind.Store(reason)
+		switch reason {
+		case whp.ExitMemoryAccess, exitMemFault:
+			v.live.addr.Store(exit.MemGpa())
+		case whp.ExitIoPort:
+			v.live.addr.Store(uint64(exit.IoPort()))
+		default:
+			v.live.addr.Store(0)
+		}
+		v.live.exitAt.Store(began)
 		kind := v.handle(reason, &exit)
 		took := whp.Ticks() - began
+		v.live.exitAt.Store(0)
+		v.live.exits.Add(1)
 		v.exits[kind]++
 		v.exitTicks[kind] += took
 		if took > v.longest.ticks {
@@ -1208,9 +1253,30 @@ func (v *vcpu) dump() {
 		values[0][0], values[1][0], values[2][0], values[3][0], values[4][0], values[5][0], values[6][0], values[7][0], v.on())
 }
 
+// exitName names a kind of exit in the stats.
+func exitName(kind uint32) string {
+	switch kind {
+	case whp.ExitIoPort:
+		return "io"
+	case whp.ExitHalt:
+		return "halt"
+	case whp.ExitCanceled:
+		return "canceled"
+	case whp.ExitMemoryAccess:
+		return "mmio"
+	case exitMmioFast:
+		return "mmio-fast"
+	case exitMemFault:
+		return "memfault"
+	case whp.ExitUnrecoverableException:
+		return "triple-fault"
+	case whp.ExitApicEoi:
+		return "eoi"
+	}
+	return fmt.Sprintf("%#x", kind)
+}
+
 func (m *machine) stats() []string {
-	names := map[uint32]string{whp.ExitIoPort: "io", whp.ExitHalt: "halt", whp.ExitCanceled: "canceled",
-		whp.ExitMemoryAccess: "mmio", exitMmioFast: "mmio-fast", exitMemFault: "memfault", whp.ExitUnrecoverableException: "triple-fault", whp.ExitApicEoi: "eoi"}
 	exits, ioPorts, mmioCount := map[uint32]int{}, map[uint16]int{}, 0
 	ticks, ops := map[uint32]int64{}, map[uint16]int{}
 	var perCPU []string
@@ -1234,12 +1300,7 @@ func (m *machine) stats() []string {
 		mmioCount += v.mmioCount
 		perCPU = append(perCPU, fmt.Sprintf("%d=%d", v.index, total))
 	}
-	name := func(reason uint32) string {
-		if n := names[reason]; n != "" {
-			return n
-		}
-		return fmt.Sprintf("%#x", reason)
-	}
+	name := exitName
 	var parts, handling []string
 	perSecond := float64(whp.TicksPerSecond())
 	for reason, n := range exits {

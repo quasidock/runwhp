@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -496,6 +497,21 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		stopPlug := make(chan struct{})
 		defer close(stopPlug)
 		go plug.run(stopPlug)
+	}
+	if !cfg.Debug && !bio.Terminal && bio.Diag != nil {
+		// A container in the background whose guest is slow to start it
+		// logs what the vCPUs are doing, and the console's last lines.
+		started, ended := make(chan struct{}), make(chan struct{})
+		defer close(ended)
+		var once sync.Once
+		next := status.onStarted
+		status.onStarted = func(pid int) {
+			once.Do(func() { close(started) })
+			if next != nil {
+				next(pid)
+			}
+		}
+		go watchBoot(time.Now(), started, ended, handles.probe, tail, bio.Diag)
 	}
 	res, err := prep.Run(ctx, vm.Config{
 		Kernel:      guestFiles.kernel,
