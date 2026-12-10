@@ -19,17 +19,25 @@ import (
 	"github.com/quasidock/runwhp/internal/nettrace"
 	"github.com/quasidock/runwhp/internal/network"
 	"github.com/quasidock/runwhp/internal/virtio"
+	"github.com/quasidock/runwhp/internal/vm"
 )
 
 // guestNetwork is a guest's network: its network devices, each with the
 // stack at the far end of its link and, on a user-defined network, the
 // router that joins it to the other guests there, and what the guest is
-// told of them.
+// told of them. On user-defined networks the guest joins and leaves
+// networks while it runs, as docker network connect and disconnect have it
+// do.
 type guestNetwork struct {
-	// nics are the devices, in the order they are given to the guest.
+	// mu guards the devices and what describes them, which change as the
+	// guest joins and leaves networks.
+	mu sync.Mutex
+	// nics are the devices: on user-defined networks, in their networks'
+	// order, by name.
 	nics []*guestNIC
 	// specs describe them to init; resolv and hostnameAddrs are its
-	// /etc/resolv.conf and the addresses /etc/hosts gives the hostname.
+	// /etc/resolv.conf and the addresses /etc/hosts gives the hostname, as
+	// the guest boots.
 	specs         []guestspec.Network
 	resolv        *guestspec.Resolv
 	hostnameAddrs []string
@@ -39,15 +47,41 @@ type guestNetwork struct {
 	// user-defined networks the first not internal; -1 for none.
 	primary int
 
-	// On user-defined networks: the address leases, the listener peers'
-	// links arrive at, and its connections' goroutines.
+	// On user-defined networks: the address leases, each its device's, the
+	// listener peers' links arrive at, and its connections' goroutines.
 	leases []*network.Lease
 	ln     net.Listener
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	// user is what joining a network takes while the guest runs: set on
+	// user-defined networks, for a guest with devices. pending is the device
+	// of a network being joined, which peers can link to already.
+	user    *userNetworks
+	pending *guestNIC
+	// closed is set once the guest has stopped.
+	closed bool
+
 	// stopTrace ends RUNWHP_TRACE=net's sampling.
 	stopTrace func()
+}
+
+// userNetworks is what a guest on user-defined networks needs to join
+// another as it runs.
+type userNetworks struct {
+	st                 *network.Store
+	id, hostname, pipe string
+	hostGateway        bool
+	publish            []netstack.Port
+	// names answers the guest's DNS, at every network's gateway; next is
+	// where it sends names that are not containers', while the container
+	// has a network that reaches beyond them.
+	names *netswitch.Names
+	next  netstack.Resolver
+	// pub serves the published ports, through the primary device's stack,
+	// while there is one.
+	pub  *netstack.Publisher
+	logf func(string, ...any)
 }
 
 // guestNIC is one network device and what serves it.
@@ -57,6 +91,34 @@ type guestNIC struct {
 	router *netswitch.Router  // nil on the default network
 	sender *netswitch.Sender  // nil on the default network
 	dir    *network.Directory // nil on the default network
+	// name is the interface's name in the guest, and net the ID of its
+	// network, on a user-defined one.
+	name, net string
+	// links ends the links peers made to the device, once it goes.
+	links       context.Context
+	cancelLinks context.CancelFunc
+}
+
+// close closes what serves the device, logging what it did.
+func (nic *guestNIC) close(logf func(string, ...any)) {
+	if nic.cancelLinks != nil {
+		nic.cancelLinks()
+	}
+	if nic.sender != nil {
+		nic.sender.Close()
+		logf("%s", nic.sender.Stats())
+	}
+	if nic.router != nil {
+		nic.router.Close()
+		logf("%s", nic.router.Stats())
+	}
+	if nic.stack != nil {
+		logf("%s", nic.stack.Stats())
+		nic.stack.Close()
+	}
+	if nic.dir != nil {
+		nic.dir.Close()
+	}
 }
 
 // openNetwork sets up the network cfg asks for. With devices false, as
@@ -118,11 +180,18 @@ func (n *guestNetwork) trace(cfg *container.Config) {
 	}
 	nettrace.Logf("container %s %s: %d network devices", cfg.ID, cfg.Hostname, len(n.nics))
 	n.stopTrace = nettrace.Sample(func() []string {
+		n.mu.Lock()
+		nics := slices.Clone(n.nics)
+		n.mu.Unlock()
 		var lines []string
-		for i, nic := range n.nics {
-			lines = append(lines, fmt.Sprintf("eth%d %s", i, nic.dev.TraceStats()), fmt.Sprintf("eth%d %s", i, nic.stack.TraceStats()))
+		for i, nic := range nics {
+			name := nic.name
+			if name == "" {
+				name = fmt.Sprintf("eth%d", i)
+			}
+			lines = append(lines, fmt.Sprintf("%s %s", name, nic.dev.TraceStats()), fmt.Sprintf("%s %s", name, nic.stack.TraceStats()))
 			if nic.sender != nil {
-				lines = append(lines, fmt.Sprintf("eth%d %s; %s", i, nic.sender.TraceStats(), nic.router.Stats()))
+				lines = append(lines, fmt.Sprintf("%s %s; %s", name, nic.sender.TraceStats(), nic.router.Stats()))
 			}
 		}
 		return lines
@@ -224,13 +293,14 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 		return fmt.Errorf("taking links from other containers: %w", err)
 	}
 	n.ln = ln
+	u := &userNetworks{st: st, id: cfg.ID, hostname: cfg.Hostname, pipe: pipe, hostGateway: cfg.HostGateway,
+		publish: cfg.Publish, names: &netswitch.Names{}, next: net.DefaultResolver, logf: logf}
+	n.user = u
 	var reqs []network.Request
 	for _, a := range cfg.Networks {
-		r := network.Request{Network: a.Network, Name: a.Name, Aliases: a.Aliases}
-		if a.IPv4 != "" {
-			if r.IP, err = netip.ParseAddr(a.IPv4); err != nil {
-				return fmt.Errorf("network %s: bad address %q", a.Name, a.IPv4)
-			}
+		r, err := request(a)
+		if err != nil {
+			return err
 		}
 		reqs = append(reqs, r)
 	}
@@ -239,109 +309,39 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 	}
 
 	refuse := st.Subnets()
-	var dirs []netswitch.NameDirectory
-	for _, l := range n.leases {
-		d := st.Directory(l.Net, cfg.ID)
-		d.Refresh()
-		dirs = append(dirs, d)
-		n.nics = append(n.nics, &guestNIC{dir: d})
+	if len(cfg.DNS) > 0 {
+		// As Docker's embedded server asks --dns's servers, from the host,
+		// for names that are not containers'.
+		u.next = netstack.Upstream(dnsUpstream(cfg, refuse, logf), nil)
 	}
-	n.primary = primaryLease(n.leases)
-	names := &netswitch.Names{Networks: dirs, Next: net.DefaultResolver}
-	switch {
-	case n.primary < 0:
-		// As Docker's embedded server forwards nothing for a container
-		// whose networks are all internal.
-		names.Next = nil
-	case len(cfg.DNS) > 0:
-		// As Docker's embedded server asks --dns's servers, from the
-		// host, for names that are not containers'.
-		names.Next = netstack.Upstream(dnsUpstream(cfg, refuse, logf), nil)
-	}
-	if n.primary < 0 && len(cfg.Publish) > 0 {
-		logf("ports not published: the container's networks are all internal")
-	}
-	routers := map[string]*guestNIC{}
 	ifaceNames := interfaceNames(n.leases)
 	for i, l := range n.leases {
-		nic := n.nics[i]
-		var publish []netstack.Port
-		if i == n.primary {
-			publish = cfg.Publish
+		name := ifaceNames[i]
+		if name == "" {
+			name = fmt.Sprintf("eth%d", i)
 		}
-		mtu := l.Net.MTU()
-		nic.dev = &virtio.Net{MAC: l.MAC(), MTU: uint16(min(mtu, 65535)), Timed: nettrace.On}
-		if nic.stack, err = netstack.New(netstack.Config{
-			Output:         nic.dev.Deliver,
-			GuestChecksums: nic.dev.GuestChecksums,
-			Addresses:      l.Net.Addresses(l.IP),
-			Refuse:         refuse,
-			HostGateway:    cfg.HostGateway,
-			Internal:       l.Net.Internal,
-			MTU:            mtu,
-			Publish:        publish,
-			Resolver:       names,
-			Logf:           logf,
-		}); err != nil {
+		nic, spec, err := n.newNIC(l, name, refuse)
+		if err != nil {
 			return err
 		}
-		nic.sender = &netswitch.Sender{
-			Hello:  netswitch.Hello{Network: l.Net.ID, From: cfg.ID, FromIP: l.IP.String()},
-			Dial:   st.Dialer(l.Net.ID),
-			Failed: nic.dir.Failed,
-			Logf:   logf,
-		}
-		nic.router = &netswitch.Router{
-			Self: l.Peer(), Gateway: l.Net.Gateway, GatewayMAC: netswitch.MAC(l.Net.Gateway),
-			Local: nic.stack.Inject, LocalParts: nic.stack.InjectParts, Deliver: nic.dev.DeliverWith, Dir: nic.dir, Links: nic.sender,
-			Isolated: l.Net.Isolated(),
-		}
-		nic.router.Start()
-		nic.dev.RecvParts = nic.router.FromGuestParts
-		routers[l.Net.ID] = nic
-
-		spec := guestspec.Network{
-			MAC:     netswitch.MACString(l.MAC()),
-			Address: netip.PrefixFrom(l.IP, l.Net.Subnet.Bits()).String(),
-			MTU:     mtu,
-			Name:    ifaceNames[i],
-		}
-		if i == n.primary {
-			spec.Gateway = l.Net.Gateway.String()
-		}
+		spec.Name = ifaceNames[i]
+		n.nics = append(n.nics, nic)
 		n.specs = append(n.specs, spec)
 		n.hostnameAddrs = append(n.hostnameAddrs, l.IP.String())
-		internal := ""
-		if l.Net.Internal {
-			internal = ", internal"
-		}
-		logf("network %s: %s, gateway %s%s", l.Net.Name, spec.Address, l.Net.Gateway, internal)
+	}
+	n.primary = primaryLease(n.leases)
+	if n.primary >= 0 {
+		n.specs[n.primary].Gateway = n.leases[n.primary].Net.Gateway.String()
+	} else if len(cfg.Publish) > 0 {
+		logf("ports not published: the container's networks are all internal")
+	}
+	if err := n.retarget(); err != nil {
+		return err
 	}
 	n.resolv = userResolvFor(cfg, n.leases[0].Net.Gateway)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	n.cancel = cancel
-	accept := func(h netswitch.Hello) (*netswitch.Router, netswitch.Peer, error) {
-		nic := routers[h.Network]
-		if nic == nil || h.To != cfg.ID {
-			return nil, netswitch.Peer{}, errors.New("not on that network")
-		}
-		from, err := netswitch.PeerFromHello(h)
-		if err != nil {
-			return nil, netswitch.Peer{}, err
-		}
-		// A link from a guest the directory does not know yet, as one just
-		// booted: look again.
-		p, ok := nic.dir.Lookup(from.IP)
-		if !ok || p.Container != from.Container {
-			nic.dir.Refresh()
-			p, ok = nic.dir.Lookup(from.IP)
-		}
-		if !ok || p.Container != from.Container {
-			return nil, netswitch.Peer{}, fmt.Errorf("%s is not on the network at %s", from.Container, from.IP)
-		}
-		return nic.router, from, nil
-	}
 	n.wg.Add(1)
 	go func() {
 		defer n.wg.Done()
@@ -353,13 +353,399 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 			n.wg.Add(1)
 			go func() {
 				defer n.wg.Done()
+				var stop func() bool
+				accept := func(h netswitch.Hello) (*netswitch.Router, netswitch.Peer, error) {
+					nic, from, err := n.acceptLink(h)
+					if err != nil {
+						return nil, netswitch.Peer{}, err
+					}
+					// The link ends as the device goes.
+					stop = context.AfterFunc(nic.links, func() { c.Close() })
+					return nic.router, from, nil
+				}
 				if err := netswitch.Serve(ctx, c, accept); err != nil {
 					logf("link: %v", err)
+				}
+				if stop != nil {
+					stop()
 				}
 			}()
 		}
 	}()
 	return nil
+}
+
+// request is what the guest asks of a network for attachment a.
+func request(a container.Attachment) (network.Request, error) {
+	r := network.Request{Network: a.Network, Name: a.Name, Aliases: a.Aliases}
+	if a.IPv4 != "" {
+		ip, err := netip.ParseAddr(a.IPv4)
+		if err != nil {
+			return r, fmt.Errorf("network %s: bad address %q", a.Name, a.IPv4)
+		}
+		r.IP = ip
+	}
+	return r, nil
+}
+
+// newNIC makes the device for lease l, whose interface the guest is to
+// call name, with a stack for its gateway, which refuses the subnets in
+// refuse, and a router for its peers; and its spec, but for its gateway.
+func (n *guestNetwork) newNIC(l *network.Lease, name string, refuse []netip.Prefix) (*guestNIC, guestspec.Network, error) {
+	u := n.user
+	d := u.st.Directory(l.Net, u.id)
+	d.Refresh()
+	nic := &guestNIC{dir: d, name: name, net: l.Net.ID}
+	mtu := l.Net.MTU()
+	nic.dev = &virtio.Net{MAC: l.MAC(), MTU: uint16(min(mtu, 65535)), Timed: nettrace.On}
+	stack, err := netstack.New(netstack.Config{
+		Output:         nic.dev.Deliver,
+		GuestChecksums: nic.dev.GuestChecksums,
+		Addresses:      l.Net.Addresses(l.IP),
+		Refuse:         refuse,
+		HostGateway:    u.hostGateway,
+		Internal:       l.Net.Internal,
+		MTU:            mtu,
+		Resolver:       u.names,
+		Logf:           u.logf,
+	})
+	if err != nil {
+		d.Close()
+		return nil, guestspec.Network{}, err
+	}
+	nic.stack = stack
+	nic.sender = &netswitch.Sender{
+		Hello:  netswitch.Hello{Network: l.Net.ID, From: u.id, FromIP: l.IP.String()},
+		Dial:   u.st.Dialer(l.Net.ID),
+		Failed: d.Failed,
+		Logf:   u.logf,
+	}
+	nic.router = &netswitch.Router{
+		Self: l.Peer(), Gateway: l.Net.Gateway, GatewayMAC: netswitch.MAC(l.Net.Gateway),
+		Local: stack.Inject, LocalParts: stack.InjectParts, Deliver: nic.dev.DeliverWith, Dir: d, Links: nic.sender,
+		Isolated: l.Net.Isolated(),
+	}
+	nic.router.Start()
+	nic.dev.RecvParts = nic.router.FromGuestParts
+	nic.links, nic.cancelLinks = context.WithCancel(context.Background())
+	spec := guestspec.Network{
+		MAC:     netswitch.MACString(l.MAC()),
+		Address: netip.PrefixFrom(l.IP, l.Net.Subnet.Bits()).String(),
+		MTU:     mtu,
+		Name:    name,
+	}
+	internal := ""
+	if l.Net.Internal {
+		internal = ", internal"
+	}
+	u.logf("network %s: %s, gateway %s%s", l.Net.Name, spec.Address, l.Net.Gateway, internal)
+	return nic, spec, nil
+}
+
+// acceptLink finds the device a peer's link is for, and checks the peer is
+// on its network.
+func (n *guestNetwork) acceptLink(h netswitch.Hello) (*guestNIC, netswitch.Peer, error) {
+	n.mu.Lock()
+	var nic *guestNIC
+	if i := n.lease(h.Network); i >= 0 {
+		nic = n.nics[i]
+	} else if n.pending != nil && n.pending.net == h.Network {
+		nic = n.pending
+	}
+	n.mu.Unlock()
+	if nic == nil || h.To != n.user.id {
+		return nil, netswitch.Peer{}, errors.New("not on that network")
+	}
+	from, err := netswitch.PeerFromHello(h)
+	if err != nil {
+		return nil, netswitch.Peer{}, err
+	}
+	// A link from a guest the directory does not know yet, as one just
+	// booted: look again.
+	p, ok := nic.dir.Lookup(from.IP)
+	if !ok || p.Container != from.Container {
+		nic.dir.Refresh()
+		p, ok = nic.dir.Lookup(from.IP)
+	}
+	if !ok || p.Container != from.Container {
+		return nil, netswitch.Peer{}, fmt.Errorf("%s is not on the network at %s", from.Container, from.IP)
+	}
+	return nic, from, nil
+}
+
+// lease is the index of the lease, and device, on the network with the ID
+// id, or -1. n.mu is held.
+func (n *guestNetwork) lease(id string) int {
+	return slices.IndexFunc(n.leases, func(l *network.Lease) bool { return l.Net.ID == id })
+}
+
+// retarget has the published ports and the DNS follow the devices: the
+// ports reach the guest through the primary device's stack, and names that
+// are not containers' are asked beyond them only while there is one, as
+// Docker's embedded server forwards nothing for a container whose networks
+// are all internal. n.mu is held, or the guest has not booted.
+func (n *guestNetwork) retarget() error {
+	u := n.user
+	dirs := make([]netswitch.NameDirectory, len(n.nics))
+	for i, nic := range n.nics {
+		dirs[i] = nic.dir
+	}
+	next := u.next
+	if n.primary < 0 {
+		next = nil
+	}
+	u.names.Set(dirs, next)
+	if n.primary < 0 {
+		// Published again, as Docker publishes them, once the container
+		// joins a network that reaches beyond it.
+		u.pub.Close()
+		u.pub = nil
+		return nil
+	}
+	if u.pub == nil && len(u.publish) > 0 {
+		pub, err := netstack.Publish(u.publish, u.logf)
+		if err != nil {
+			return err
+		}
+		u.pub = pub
+	}
+	if u.pub != nil {
+		u.pub.SetTarget(n.nics[n.primary].stack)
+	}
+	return nil
+}
+
+// A devicePlugger puts devices on the running guest's PCI bus and takes
+// them off: a vm.Probe.
+type devicePlugger interface {
+	AddDevice(virtio.Device) (vm.PCIAddress, error)
+	RemoveDevice(vm.PCIAddress) error
+	Address(virtio.Device) (vm.PCIAddress, bool)
+}
+
+// A networkAsker asks init for a change to the guest's networks and waits
+// for its answer.
+type networkAsker func(context.Context, *guestspec.NetworkChange) (*guestspec.NetworkChange, error)
+
+var (
+	// errNoLiveNetworks refuses a change to the networks of a guest that
+	// booted with none, or on the default network.
+	errNoLiveNetworks = errors.New("the container started with no user-defined network; restart it to change its networks")
+	errNetworkStopped = errors.New("the container is being stopped; try again")
+)
+
+// change is what init is told, besides the device, as the guest's networks
+// become after: where the default route now goes, if it moves, and where
+// the embedded DNS server asks, if that moves. n.mu is held.
+func (n *guestNetwork) change(after []*network.Lease) *guestspec.NetworkChange {
+	c := &guestspec.NetworkChange{}
+	var before, now *network.Lease
+	if n.primary >= 0 {
+		before = n.leases[n.primary]
+	}
+	if p := primaryLease(after); p >= 0 {
+		now = after[p]
+	}
+	switch {
+	case now == before:
+	case now == nil:
+		c.Route = &guestspec.Route{}
+	default:
+		c.Route = &guestspec.Route{MAC: netswitch.MACString(now.MAC()), Gateway: now.Net.Gateway.String()}
+	}
+	if len(after) > 0 && (len(n.leases) == 0 || after[0] != n.leases[0]) {
+		c.Embedded = after[0].Net.Gateway.String()
+	}
+	return c
+}
+
+// connect joins the running guest to the network a is for, as docker
+// network connect does: it leases an address there, puts a device for it on
+// the guest's bus and has init bring up its interface, named as Docker
+// names it, the lowest free with the network's prefix. The default route
+// and the published ports move to it if it now comes first. Should a step
+// fail, what came before it is undone; a device the guest may still hold
+// is left on its bus, unused.
+func (n *guestNetwork) connect(ctx context.Context, a container.Attachment, plug devicePlugger, ask networkAsker) error {
+	r, err := request(a)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	u := n.user
+	switch {
+	case n.closed:
+		n.mu.Unlock()
+		return errNetworkStopped
+	case u == nil:
+		n.mu.Unlock()
+		return errNoLiveNetworks
+	}
+	ls, err := u.st.Join(u.id, u.hostname, u.pipe, []network.Request{r})
+	if err != nil {
+		n.mu.Unlock()
+		return err
+	}
+	l := ls[0]
+	used := make([]string, len(n.nics))
+	for i, nic := range n.nics {
+		used[i] = nic.name
+	}
+	nic, spec, err := n.newNIC(l, nextInterface(l.Net.IfacePrefix(), used), u.st.Subnets())
+	if err != nil {
+		n.mu.Unlock()
+		l.Release()
+		return err
+	}
+	n.pending = nic
+	after := insertLease(n.leases, l)
+	change := n.change(after)
+	n.mu.Unlock()
+
+	undo := func(err error) error {
+		n.mu.Lock()
+		n.pending = nil
+		n.mu.Unlock()
+		nic.close(u.logf)
+		l.Release()
+		return err
+	}
+	addr, err := plug.AddDevice(nic.dev)
+	if err != nil {
+		return undo(fmt.Errorf("adding a network device for network %s: %w", a.Name, err))
+	}
+	spec.PCI = addr.String()
+	change.Add = &spec
+	reply, err := ask(ctx, change)
+	if err == nil && reply.Error != "" {
+		err = errors.New(reply.Error)
+	}
+	if err != nil {
+		if reply != nil && !reply.Present {
+			if err := plug.RemoveDevice(addr); err != nil {
+				u.logf("network %s: removing the device at %s: %v", a.Name, addr, err)
+			}
+		} else {
+			// The guest's driver may hold it: it stays, unused.
+			u.logf("network %s: the device at %s stays on the guest's bus, unused", a.Name, addr)
+		}
+		return undo(fmt.Errorf("connecting to network %s: %w", a.Name, err))
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.pending = nil
+	if n.closed {
+		nic.close(u.logf)
+		l.Release()
+		return errNetworkStopped
+	}
+	if reply.Name != "" {
+		nic.name = reply.Name
+	}
+	i := slices.Index(after, l)
+	n.leases = after
+	n.nics = slices.Insert(n.nics, i, nic)
+	n.specs = slices.Insert(n.specs, i, spec)
+	n.hostnameAddrs = slices.Insert(n.hostnameAddrs, i, l.IP.String())
+	n.settle()
+	return nil
+}
+
+// disconnect takes the running guest off the network with the ID id,
+// called name, as docker network disconnect does: init moves the default
+// route off its interface, if it is there, and has the kernel let go of
+// its device, which then leaves the bus, and the lease is given back.
+// Should init fail, nothing changes.
+func (n *guestNetwork) disconnect(ctx context.Context, id, name string, plug devicePlugger, ask networkAsker) error {
+	n.mu.Lock()
+	u := n.user
+	switch {
+	case n.closed:
+		n.mu.Unlock()
+		return errNetworkStopped
+	case u == nil:
+		n.mu.Unlock()
+		return errNoLiveNetworks
+	}
+	i := n.lease(id)
+	if i < 0 {
+		n.mu.Unlock()
+		return fmt.Errorf("container %s is not connected to network %s", u.id, name)
+	}
+	nic, l, spec := n.nics[i], n.leases[i], n.specs[i]
+	change := n.change(slices.Delete(slices.Clone(n.leases), i, i+1))
+	n.mu.Unlock()
+
+	addr, ok := plug.Address(nic.dev)
+	if !ok {
+		return fmt.Errorf("disconnecting from network %s: its device is not on the guest's bus", name)
+	}
+	spec.PCI = addr.String()
+	change.Remove = &spec
+	reply, err := ask(ctx, change)
+	if err == nil && reply.Error != "" {
+		if reply.Present {
+			err = errors.New(reply.Error)
+		} else {
+			u.logf("network %s: %s", name, reply.Error)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("disconnecting from network %s: %w", name, err)
+	}
+	if err := plug.RemoveDevice(addr); err != nil {
+		u.logf("network %s: removing the device at %s: %v", name, addr, err)
+	}
+
+	n.mu.Lock()
+	if n.closed {
+		// close closes the device and gives the lease back.
+		n.mu.Unlock()
+		return nil
+	}
+	if i = slices.Index(n.nics, nic); i >= 0 {
+		n.leases = slices.Delete(n.leases, i, i+1)
+		n.nics = slices.Delete(n.nics, i, i+1)
+		n.specs = slices.Delete(n.specs, i, i+1)
+		n.hostnameAddrs = slices.Delete(n.hostnameAddrs, i, i+1)
+	}
+	n.settle()
+	n.mu.Unlock()
+	nic.close(u.logf)
+	l.Release()
+	return nil
+}
+
+// settle finds the primary device again after a change, and has the specs,
+// the ports and the DNS follow it. n.mu is held.
+func (n *guestNetwork) settle() {
+	n.primary = primaryLease(n.leases)
+	for i := range n.specs {
+		n.specs[i].Gateway = ""
+		if i == n.primary {
+			n.specs[i].Gateway = n.leases[i].Net.Gateway.String()
+		}
+	}
+	if err := n.retarget(); err != nil {
+		n.user.logf("ports not published: %v", err)
+	}
+}
+
+// insertLease is ls with l among them, in their networks' order, by name.
+func insertLease(ls []*network.Lease, l *network.Lease) []*network.Lease {
+	i, _ := slices.BinarySearchFunc(ls, l, func(a, b *network.Lease) int { return strings.Compare(a.Net.Name, b.Net.Name) })
+	return slices.Insert(slices.Clone(ls), i, l)
+}
+
+// nextInterface is the name Docker gives the interface of a network a
+// running container joins: the lowest with prefix that is free.
+func nextInterface(prefix string, used []string) string {
+	for i := 0; ; i++ {
+		if name := fmt.Sprintf("%s%d", prefix, i); !slices.Contains(used, name) {
+			return name
+		}
+	}
 }
 
 // interfaceNames are the names of a container's interfaces on its
@@ -391,8 +777,10 @@ func primaryLease(ls []*network.Lease) int {
 	return -1
 }
 
-// devices are the network devices, for the VM.
+// devices are the network devices the guest boots with, for the VM.
 func (n *guestNetwork) devices() []virtio.Device {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	var ds []virtio.Device
 	for _, nic := range n.nics {
 		ds = append(ds, nic.dev)
@@ -400,18 +788,31 @@ func (n *guestNetwork) devices() []virtio.Device {
 	return ds
 }
 
-// published is what the primary device's stack publishes on the host, as
-// bound; the others publish nothing.
+// published is what the container publishes on the host, as bound: on
+// user-defined networks, while one reaches beyond its containers; on the
+// default network, through its device's stack.
 func (n *guestNetwork) published() []netstack.Port {
-	if n == nil || n.primary < 0 || n.primary >= len(n.nics) || n.nics[n.primary].stack == nil {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.user != nil {
+		return n.user.pub.Ports()
+	}
+	if n.primary < 0 || n.primary >= len(n.nics) || n.nics[n.primary].stack == nil {
 		return nil
 	}
 	return n.nics[n.primary].stack.Published()
 }
 
 // close stops taking links, closes the links and the stacks, logging what
-// they did, and gives the leases back, once the guest has stopped.
+// they did, and gives the leases back, once the guest has stopped. A change
+// under way finds it closed, and makes no more.
 func (n *guestNetwork) close(logf func(string, ...any)) {
+	n.mu.Lock()
+	n.closed = true
+	n.mu.Unlock()
 	if n.ln != nil {
 		n.ln.Close()
 	}
@@ -422,22 +823,11 @@ func (n *guestNetwork) close(logf func(string, ...any)) {
 	if n.stopTrace != nil {
 		n.stopTrace()
 	}
+	if n.user != nil {
+		n.user.pub.Close()
+	}
 	for _, nic := range n.nics {
-		if nic.sender != nil {
-			nic.sender.Close()
-			logf("%s", nic.sender.Stats())
-		}
-		if nic.router != nil {
-			nic.router.Close()
-			logf("%s", nic.router.Stats())
-		}
-		if nic.stack != nil {
-			logf("%s", nic.stack.Stats())
-			nic.stack.Close()
-		}
-		if nic.dir != nil {
-			nic.dir.Close()
-		}
+		nic.close(logf)
 	}
 	for _, l := range n.leases {
 		l.Release()
@@ -449,6 +839,8 @@ func (n *guestNetwork) traffic() (rx, tx uint64) {
 	if n == nil {
 		return 0, 0
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	for _, nic := range n.nics {
 		rx += nic.dev.RxBytes.Load()
 		tx += nic.dev.TxBytes.Load()
