@@ -28,8 +28,10 @@ const (
 	// memory.high; it plugs a quarter of what is plugged, if that is more.
 	growMin = 256 << 20
 	// idleReports is how many reports in a row, of more than half the
-	// guest's memory available, make the host unplug what is not used.
+	// guest's memory available and its use not growing by more than
+	// growingBy, make the host unplug what is not used.
 	idleReports = 3
+	growingBy   = 32 << 20
 )
 
 // Layout is how a guest of a container's memory boots: on Base, with up to
@@ -104,6 +106,11 @@ type Policy struct {
 
 	lastHigh uint64
 	idle     int
+	// lastUsed is what the guest used at the last report, once there has
+	// been one: a guest whose use grows is not idle, however much it has
+	// available.
+	lastUsed uint64
+	reported bool
 	// pressed is set when the container crossed memory.high while a plug
 	// was on its way: the host plugs more once that plug is in, rather
 	// than wait for the container to cross it again, as a fast writer
@@ -119,6 +126,9 @@ func (p *Policy) Next(r Report, plugged, requested uint64) (uint64, bool) {
 	}
 	crossed := r.High > p.lastHigh
 	p.lastHigh = r.High
+	used := r.MemTotal - min(r.MemAvailable, r.MemTotal)
+	growing := p.reported && used > p.lastUsed+growingBy
+	p.lastUsed, p.reported = used, true
 	switch {
 	case crossed:
 		p.idle = 0
@@ -133,7 +143,7 @@ func (p *Policy) Next(r Report, plugged, requested uint64) (uint64, bool) {
 			return 0, false
 		}
 		return p.grow(plugged, requested), true
-	case r.MemAvailable*2 > r.MemTotal:
+	case r.MemAvailable*2 > r.MemTotal && !growing:
 		p.pressed = false
 		if p.idle++; p.idle < idleReports {
 			return 0, false

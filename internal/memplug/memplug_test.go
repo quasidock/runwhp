@@ -167,6 +167,26 @@ func TestPolicyShrinks(t *testing.T) {
 	}
 }
 
+// A guest with half its memory available is not idle while its use grows,
+// as a writer starved of the host's processors makes it: TestMemoryPluggedStress
+// lost a fill as the guest gave back what it was filling.
+func TestPolicyKeepsGrowingGuest(t *testing.T) {
+	p := &Policy{Base: Base, Cap: 3840 * mib}
+	for i, avail := range []uint64{800, 750, 700, 650, 600, 550} {
+		if got, ok := p.Next(Report{MemTotal: 1000 * mib, MemAvailable: avail * mib}, 768*mib, 768*mib); ok {
+			t.Fatalf("report %d, %d MiB used: shrank to %d MiB", i, 1000-avail, got/mib)
+		}
+	}
+	// Once its use stops growing, it is idle.
+	var ok bool
+	for range idleReports {
+		_, ok = p.Next(Report{MemTotal: 1000 * mib, MemAvailable: 540 * mib}, 768*mib, 768*mib)
+	}
+	if !ok {
+		t.Error("did not shrink once use stopped growing")
+	}
+}
+
 func TestPolicyCapLowered(t *testing.T) {
 	p := &Policy{Base: Base, Cap: 512 * mib}
 	if got, ok := p.Next(Report{MemTotal: 1500 * mib, MemAvailable: 100 * mib}, 1024*mib, 1024*mib); !ok || got != 512*mib {
