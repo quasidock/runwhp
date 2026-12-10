@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quasidock/runwhp/internal/boot"
@@ -273,36 +274,78 @@ func (w *eventWriter) get() (guestspec.Status, bool) {
 	return w.status, w.ok
 }
 
-// bootSlow is how long after its boot began a guest that has not started
-// the container has watchBoot log it, and bootSlowAgain how often after.
+// bootSlow is how long after its boot began a container not yet started
+// has bootWatch log where runwhp is, bootSlowAgain how often after, and
+// bootSlowTimes how many times at most.
 var (
 	bootSlow      = 30 * time.Second
 	bootSlowAgain = 2 * time.Minute
+	bootSlowTimes = 3
 )
 
-// watchBoot writes to w what the guest's vCPUs are doing and the console's
-// last lines while init has not started the container, until started or
-// ended is closed: a boot that stalls is rare, and leaves nothing else
-// behind in a container run without --debug.
-func watchBoot(began time.Time, started, ended <-chan struct{}, probe *vm.Probe, tail *ring, w io.Writer) {
+// bootWatch logs where a container's runwhp is while the container has not
+// started: every goroutine's stack, what the guest's vCPUs are doing once
+// there is a guest, and the console's last lines. A boot that stalls is
+// rare, and leaves nothing else behind in a container run without --debug.
+type bootWatch struct {
+	w       io.Writer
+	began   time.Time
+	started chan struct{}
+	ended   chan struct{}
+	once    sync.Once
+	probe   atomic.Pointer[vm.Probe]
+	tail    atomic.Pointer[ring]
+}
+
+// newBootWatch starts watching a boot that began now, writing to w.
+func newBootWatch(w io.Writer) *bootWatch {
+	b := &bootWatch{w: w, began: time.Now(), started: make(chan struct{}), ended: make(chan struct{})}
+	go b.run()
+	return b
+}
+
+// markStarted says the container has started.
+func (b *bootWatch) markStarted() { b.once.Do(func() { close(b.started) }) }
+
+// end stops watching, the boot having failed or the guest ended.
+func (b *bootWatch) end() { close(b.ended) }
+
+func (b *bootWatch) run() {
 	wait := bootSlow
-	for {
+	for range bootSlowTimes {
 		t := time.NewTimer(wait)
 		select {
-		case <-started:
+		case <-b.started:
 			t.Stop()
 			return
-		case <-ended:
+		case <-b.ended:
 			t.Stop()
 			return
 		case <-t.C:
 		}
-		fmt.Fprintf(w, "[vmm] the container has not started %s after its guest began to boot\n", time.Since(began).Round(time.Second))
-		for _, l := range probe.CPUs() {
-			fmt.Fprintf(w, "[vmm]   %s\n", l)
-		}
-		tail.print(w)
+		b.log()
 		wait = bootSlowAgain
+	}
+}
+
+func (b *bootWatch) log() {
+	fmt.Fprintf(b.w, "[vmm] the container has not started %s after its boot began\n", time.Since(b.began).Round(time.Second))
+	if p := b.probe.Load(); p != nil {
+		for _, l := range p.CPUs() {
+			fmt.Fprintf(b.w, "[vmm]   %s\n", l)
+		}
+	}
+	if t := b.tail.Load(); t != nil {
+		t.print(b.w)
+	}
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) || len(buf) >= 16<<20 {
+			fmt.Fprintf(b.w, "[vmm] runwhp's goroutines:\n%s\n", buf[:n])
+			return
+		}
+		buf = make([]byte, 2*len(buf))
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -186,6 +185,14 @@ type guestOpts struct {
 // container's storage needs.
 func bootContainer(ctx context.Context, root string, cfg *container.Config, layer *PendingLayer, opts guestOpts, policy image.Policy, proxy *SignalProxy, bio BootIO, hooks bootHooks, logf func(string, ...any), start time.Time) (int, error) {
 	const fail = guestspec.ExitRuntime
+
+	// A container in the background that is slow to start logs where
+	// runwhp is.
+	var watch *bootWatch
+	if !cfg.Debug && !bio.Terminal && bio.Diag != nil {
+		watch = newBootWatch(bio.Diag)
+		defer watch.end()
+	}
 
 	shape := shapeOf(cfg, opts)
 	early := opts.early
@@ -499,20 +506,16 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		defer close(stopPlug)
 		go plug.run(stopPlug)
 	}
-	if !cfg.Debug && !bio.Terminal && bio.Diag != nil {
-		// A container in the background whose guest is slow to start it
-		// logs what the vCPUs are doing, and the console's last lines.
-		started, ended := make(chan struct{}), make(chan struct{})
-		defer close(ended)
-		var once sync.Once
+	if watch != nil {
+		watch.probe.Store(handles.probe)
+		watch.tail.Store(tail)
 		next := status.onStarted
 		status.onStarted = func(pid int) {
-			once.Do(func() { close(started) })
+			watch.markStarted()
 			if next != nil {
 				next(pid)
 			}
 		}
-		go watchBoot(time.Now(), started, ended, handles.probe, tail, bio.Diag)
 	}
 	res, err := prep.Run(ctx, vm.Config{
 		Kernel:      guestFiles.kernel,

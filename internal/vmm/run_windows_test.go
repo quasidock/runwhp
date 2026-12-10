@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -238,38 +239,52 @@ func TestClockPeriod(t *testing.T) {
 	}
 }
 
-// A guest slow to start its container has its vCPUs and console logged,
-// again and again until it starts or ends; one that starts in time, not.
-func TestWatchBoot(t *testing.T) {
-	slow, again := bootSlow, bootSlowAgain
-	bootSlow, bootSlowAgain = 20*time.Millisecond, 20*time.Millisecond
-	defer func() { bootSlow, bootSlowAgain = slow, again }()
-	tail := &ring{max: 4}
-	tail.add("smp: Bringing up secondary CPUs ...")
-	watch := func(started, ended chan struct{}, after func()) string {
-		var b bytes.Buffer
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			watchBoot(time.Now(), started, ended, &vm.Probe{}, tail, &b)
-		}()
-		after()
-		<-done
+// A container slow to start has runwhp's goroutines, the vCPUs and the
+// console logged, a few times until it starts or its boot ends; one that
+// starts in time, not.
+func TestBootWatch(t *testing.T) {
+	slow, again, times := bootSlow, bootSlowAgain, bootSlowTimes
+	bootSlow, bootSlowAgain, bootSlowTimes = 20*time.Millisecond, 20*time.Millisecond, 3
+	defer func() { bootSlow, bootSlowAgain, bootSlowTimes = slow, again, times }()
+	var mu sync.Mutex
+	var b bytes.Buffer
+	w := writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return b.Write(p)
+	})
+	read := func() string {
+		mu.Lock()
+		defer mu.Unlock()
 		return b.String()
 	}
-	started, ended := make(chan struct{}), make(chan struct{})
-	out := watch(started, ended, func() {
-		time.Sleep(90 * time.Millisecond)
-		close(ended)
-	})
-	if n := strings.Count(out, "has not started"); n < 2 {
-		t.Errorf("logged %d times in 90 ms, want 2 or more:\n%s", n, out)
+
+	watch := newBootWatch(w)
+	tail := &ring{max: 4}
+	tail.add("smp: Bringing up secondary CPUs ...")
+	watch.tail.Store(tail)
+	watch.probe.Store(&vm.Probe{})
+	time.Sleep(200 * time.Millisecond)
+	watch.end()
+	out := read()
+	if n := strings.Count(out, "has not started"); n != 3 {
+		t.Errorf("logged %d times, want 3:\n%s", n, out)
 	}
-	if !strings.Contains(out, "Bringing up secondary CPUs") {
-		t.Errorf("no console lines:\n%s", out)
+	if !strings.Contains(out, "Bringing up secondary CPUs") || !strings.Contains(out, "TestBootWatch") {
+		t.Errorf("no console lines or goroutines:\n%s", out)
 	}
-	started, ended = make(chan struct{}), make(chan struct{})
-	if out := watch(started, ended, func() { close(started) }); out != "" {
-		t.Errorf("a guest that started logged:\n%s", out)
+
+	b.Reset()
+	watch = newBootWatch(w)
+	watch.markStarted()
+	watch.markStarted()
+	time.Sleep(60 * time.Millisecond)
+	watch.end()
+	if out := read(); out != "" {
+		t.Errorf("a container that started logged:\n%s", out)
 	}
 }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

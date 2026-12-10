@@ -61,8 +61,13 @@ func TestMemoryPluggedStress(t *testing.T) {
 			// SYSLOG lets the test read the kernel's log after a kill.
 			args := append(append([]string{"run", "-d"}, debug...), "--name", names[i], "--cap-add", "SYSLOG", "--cpus", cpus, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "600")
 			if r := cli(t, args...); r.code != 0 {
-				log := strings.Split(strings.TrimSpace(diagLogAll(t, names[i])), "\n")
-				t.Fatalf("round %d: starting a container: %+v\nrunwhp.log ends:\n%s", round, r, strings.Join(log[max(0, len(log)-80):], "\n"))
+				// runwhp logs its goroutines into it: kept whole.
+				all := diagLogAll(t, names[i])
+				kept := filepath.Join(hangDir, names[i]+"-runwhp.log")
+				os.MkdirAll(hangDir, 0o755)
+				os.WriteFile(kept, []byte(all), 0o644)
+				log := strings.Split(strings.TrimSpace(all), "\n")
+				t.Fatalf("round %d: starting a container: %+v\nrunwhp.log, kept in %s, begins:\n%s", round, r, kept, strings.Join(log[:min(len(log), 120)], "\n"))
 			}
 		}
 		var mu sync.Mutex
