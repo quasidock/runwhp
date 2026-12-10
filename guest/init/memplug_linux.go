@@ -62,7 +62,7 @@ func wakeGrowth() {
 // members', and reports the guest's memory until stop is closed. It does
 // nothing in a guest that does not grow.
 func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
-	if growLimit.Load() == 0 || pod == nil || mem == nil {
+	if growLimit.Load() == 0 || pod == nil || mem == nil || asMember {
 		return
 	}
 	g := pod

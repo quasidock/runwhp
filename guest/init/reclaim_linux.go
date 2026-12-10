@@ -59,6 +59,16 @@ func openMemFiles() *memFiles {
 	if m.compact, err = os.OpenFile("/proc/sys/vm/compact_memory", os.O_WRONLY, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		logf("opening compact_memory: %v", err)
 	}
+	if asMember {
+		// The hierarchy is the guest's, mounted already; the guest's page
+		// cache is init's to reclaim. RCU is the guest's too: mountLayers
+		// may have expedited it.
+		if storage.rcuExpedited >= 0 {
+			syscall.Write(storage.rcuExpedited, []byte("0"))
+		}
+		makeContainerCgroup()
+		return m
+	}
 	if err := os.MkdirAll(cgroupDir, 0o755); err != nil {
 		logf("making %s: %v", cgroupDir, err)
 		return m

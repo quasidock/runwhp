@@ -27,8 +27,12 @@ var storage = struct {
 	rcuExpedited int
 }{shares: -1, delegated: -1, rw: -1, rcuExpedited: -1}
 
-// FIFREEZE, which x/sys/unix lacks: _IOWR('X', 119, int).
-const fifreeze = 0xc0045877
+// FIFREEZE and FITHAW, which x/sys/unix lacks: _IOWR('X', 119, int) and
+// _IOWR('X', 120, int).
+const (
+	fifreeze = 0xc0045877
+	fithaw   = 0xc0045878
+)
 
 // openRCUExpedited opens /sys/kernel/rcu_expedited, once, while the
 // initramfs's sysfs is reachable: for stopStorage, and for init's own
@@ -58,7 +62,7 @@ func openRCUExpedited() {
 // shared memory mappings, whose dirty pages syncfs writes back, and on
 // delegated bind mounts, whose cached writes it writes back too.
 func stopStorage() {
-	if storage.rcuExpedited >= 0 {
+	if storage.rcuExpedited >= 0 && !asMember {
 		// A freeze waits for an RCU grace period at each of its three
 		// levels, and the balloon's driver for one as the kernel shuts it
 		// down, at ten milliseconds or more apiece in an idle guest.
@@ -98,5 +102,14 @@ func freeze(fd int, what string, i int) {
 			logf("freezing %s: %v; syncing it instead", what, err)
 		}
 		unix.Syncfs(fd)
+		return
+	}
+	if asMember && err == nil {
+		// A member init exits rather than resetting the machine, and its
+		// mounts go with its mount namespace: a file system left frozen
+		// would hold the unmount, and the member's end, for good.
+		if err := unix.IoctlSetInt(fd, fithaw, 0); err != nil {
+			logf("thawing %s: %v", what, err)
+		}
 	}
 }

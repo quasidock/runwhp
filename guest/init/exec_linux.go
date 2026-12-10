@@ -140,7 +140,9 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	reclaimed := make(chan struct{})
 	go func() {
 		defer close(reclaimed)
-		mem.reclaimLoop(spec.Reclaim, stopReclaim)
+		if !asMember { // the guest's page cache is init's
+			mem.reclaimLoop(spec.Reclaim, stopReclaim)
+		}
 	}()
 
 	status := guestspec.Status{Exit: exitCode(<-done)}

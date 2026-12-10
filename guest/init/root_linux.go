@@ -82,7 +82,7 @@ func waitDisks(serials []string) (map[string]string, error) {
 func mountRoot(spec *guestspec.Spec) error {
 	var serials []string
 	if spec.Scratch {
-		serials = append(serials, guestspec.ScratchSerial)
+		serials = append(serials, serial(guestspec.ScratchSerial))
 	}
 	layers, devices, err := waitLayers(spec, serials)
 	if err != nil {
@@ -106,7 +106,7 @@ func mountRoot(spec *guestspec.Spec) error {
 	}
 	opts := "lowerdir=" + strings.Join(lower, ":") + ",upperdir=/rw/upper,workdir=/rw/work"
 	if spec.Scratch {
-		dev := devices[guestspec.ScratchSerial]
+		dev := devices[serial(guestspec.ScratchSerial)]
 		replay := spec.KeepLayer && needsRecovery(dev)
 		if err := syscall.Mount(dev, "/rw", "ext4", 0, scratchMountOpts); err != nil {
 			return fmt.Errorf("mounting the scratch disk (%s): %w", dev, err)
@@ -183,11 +183,11 @@ func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]str
 	serials := others
 	if spec.LayerDisk {
 		if spec.Layers > 0 {
-			serials = append(serials, guestspec.LayersSerial)
+			serials = append(serials, serial(guestspec.LayersSerial))
 		}
 	} else {
 		for i := range spec.Layers {
-			serials = append(serials, guestspec.LayerSerial(i))
+			serials = append(serials, serial(guestspec.LayerSerial(i)))
 		}
 	}
 	devices, err := waitDisks(serials)
@@ -197,14 +197,14 @@ func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]str
 	layers := make([]string, spec.Layers)
 	if !spec.LayerDisk {
 		for i := range layers {
-			layers[i] = devices[guestspec.LayerSerial(i)]
+			layers[i] = devices[serial(guestspec.LayerSerial(i))]
 		}
 		return layers, devices, nil
 	}
 	if spec.Layers == 0 {
 		return layers, devices, nil
 	}
-	disk := filepath.Base(devices[guestspec.LayersSerial])
+	disk := filepath.Base(devices[serial(guestspec.LayersSerial)])
 	for i := range layers {
 		layers[i] = fmt.Sprintf("/dev/%s%d", disk, i+1)
 	}
@@ -349,6 +349,18 @@ func prepareRoot(spec *guestspec.Spec) error {
 		}
 	}
 
+	if asMember {
+		// The host container's hostname, in a UTS namespace of the
+		// member's own; its network, and its files of etcDir, which
+		// bindEtc binds, are the host container's.
+		if spec.Hostname != "" {
+			if err := syscall.Sethostname([]byte(spec.Hostname)); err != nil {
+				return fmt.Errorf("setting hostname: %w", err)
+			}
+		}
+		stamp("kernel file systems mounted")
+		return containerSysctls(spec)
+	}
 	if err := os.MkdirAll(etcDir, 0o755); err != nil {
 		return err
 	}

@@ -37,7 +37,7 @@ func prepareVolumes(spec *guestspec.Spec) error {
 		var serials []string
 		for i := range spec.Volumes {
 			if !shared[i] {
-				serials = append(serials, guestspec.VolumeSerial(i))
+				serials = append(serials, serial(guestspec.VolumeSerial(i)))
 			}
 		}
 		devices, err := waitDisks(serials)
@@ -63,7 +63,7 @@ func prepareVolumes(spec *guestspec.Spec) error {
 				}
 				defer syscall.Flock(fd, syscall.LOCK_UN)
 			} else {
-				dev := devices[guestspec.VolumeSerial(i)]
+				dev := devices[serial(guestspec.VolumeSerial(i))]
 				replay := needsRecovery(dev)
 				if err := syscall.Mount(dev, dir, "ext4", 0, volumeMountOpts); err != nil {
 					return fmt.Errorf("mounting volume disk %d (%s): %w", i, dev, err)
@@ -169,7 +169,7 @@ func prepareVolumes(spec *guestspec.Spec) error {
 // mountSharedVolume mounts volume i, served by the volume's own guest, at
 // dir, and returns a descriptor of it, which stopStorage syncs.
 func mountSharedVolume(i int, dir string) (int, error) {
-	if err := mountVirtiofs(guestspec.VolumeFSTag(i), dir); err != nil {
+	if err := mountVirtiofs(fsTag(guestspec.VolumeFSTag(i)), dir); err != nil {
 		return -1, fmt.Errorf("mounting shared volume %d: %w", i, err)
 	}
 	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)

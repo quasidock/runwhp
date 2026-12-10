@@ -50,7 +50,7 @@ type execSession struct {
 func startExecServer(spec *guestspec.Spec) *execServer {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err == nil {
-		err = unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: guestspec.ExecPort})
+		err = unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: port(guestspec.ExecPort)})
 		if err == nil {
 			err = unix.Listen(fd, 16)
 		}

@@ -40,7 +40,7 @@ type rootServer struct {
 func startRootServer(spec *guestspec.Spec, user passwd.User) {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err == nil {
-		err = unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: guestspec.RootPort})
+		err = unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: port(guestspec.RootPort)})
 		if err == nil {
 			err = unix.Listen(fd, 16)
 		}

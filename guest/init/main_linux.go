@@ -28,13 +28,16 @@ import (
 var (
 	console *os.File // the kernel console, for init's own diagnostics
 	debug   bool
+	// logPrefix starts init's lines on the console; a member init's name
+	// the member.
+	logPrefix = "runwhp-init: "
 )
 
 // logf writes to the kernel console, which the host keeps and shows when
 // something goes wrong (or always, with --debug).
 func logf(format string, a ...any) {
 	if console != nil {
-		fmt.Fprintf(console, "runwhp-init: "+format+"\n", a...)
+		fmt.Fprintf(console, logPrefix+format+"\n", a...)
 	}
 }
 
@@ -57,6 +60,9 @@ func fail(code int, format string, a ...any) *failure {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == memberArg {
+		memberMain()
+	}
 	if os.Getpid() != 1 {
 		fmt.Fprintln(os.Stderr, "runwhp-init must run as PID 1 inside a runwhp guest")
 		os.Exit(1)
@@ -145,27 +151,34 @@ func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, e
 	default:
 		return none, fmt.Errorf("init cannot serve %q", spec.Serve)
 	}
+	return runContainer(&spec, ports, ctl)
+}
 
-	if err := mountRoot(&spec); err != nil {
+// runContainer mounts the container's root, prepares it and runs its
+// process, with its streams on ports: init's own container's, or a
+// member's.
+func runContainer(spec *guestspec.Spec, ports map[string]*os.File, ctl *controller) (guestspec.Status, error) {
+	var none guestspec.Status
+	if err := mountRoot(spec); err != nil {
 		return none, err
 	}
 	stamp("root mounted")
 	debugf("root filesystem mounted from %d layers", spec.Layers)
-	if err := prepareRoot(&spec); err != nil {
+	if err := prepareRoot(spec); err != nil {
 		return none, err
 	}
 	stamp("root prepared")
-	user, err := resolveUser(&spec)
+	user, err := resolveUser(spec)
 	if err != nil {
 		return none, err
 	}
-	if err := mountAll(&spec, user); err != nil {
+	if err := mountAll(spec, user); err != nil {
 		return none, err
 	}
 	stamp("mounts made")
 	// After the other mounts, so that a volume on /etc gets runwhp's
 	// files too, and a mount of the user's own /etc/hosts, say, wins.
-	if err := bindEtc(&spec); err != nil {
+	if err := bindEtc(spec); err != nil {
 		return none, err
 	}
 	// Before the container's root covers the initramfs, where init mounts
@@ -173,11 +186,14 @@ func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, e
 	mem := openMemFiles()
 	ctl.mem.Store(mem)
 	stamp("cgroups made")
-	bindCgroup(&spec)
-	// And sysfs and runwhp's hosts file, for networks the container joins
-	// and leaves as it runs.
-	openHotplug(&spec)
-	if err := confinePaths(&spec); err != nil {
+	bindCgroup(spec)
+	if !asMember {
+		// And sysfs and runwhp's hosts file, for networks the container
+		// joins and leaves as it runs, and the initramfs's root, for its
+		// members.
+		openHotplug(spec)
+	}
+	if err := confinePaths(spec); err != nil {
 		return none, err
 	}
 	if err := enterRoot(); err != nil {
@@ -186,15 +202,15 @@ func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, e
 	stamp("root entered")
 	// Before the process starts, so that a created container can be copied
 	// into.
-	startRootServer(&spec, user)
+	startRootServer(spec, user)
 	// Before the process starts too, so that only init can claim to replay
 	// the host's changes.
-	startWatchServer(&spec)
+	startWatchServer(spec)
 	// And the breakers, so that the shared volumes' servers let the
 	// container cache what they give it.
-	startBreakers(&spec)
+	startBreakers(spec)
 	stamp("servers started")
-	status, err := runProcess(&spec, user, ports, ctl, mem)
+	status, err := runProcess(spec, user, ports, ctl, mem)
 	if err != nil || !spec.StepEnd {
 		return status, err
 	}

@@ -48,14 +48,14 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 		}
 	}
 	if binds {
-		fd, err := mountShares(guestspec.FSTag, sharesDir, owner)
+		fd, err := mountShares(fsTag(guestspec.FSTag), sharesDir, owner)
 		if err != nil {
 			return err
 		}
 		storage.shares = fd
 	}
 	if delegated {
-		fd, err := mountShares(guestspec.FSTagDelegated, delegatedDir, owner)
+		fd, err := mountShares(fsTag(guestspec.FSTagDelegated), delegatedDir, owner)
 		if err != nil {
 			return err
 		}

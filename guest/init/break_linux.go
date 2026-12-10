@@ -70,7 +70,7 @@ func startBreakers(spec *guestspec.Spec) {
 	}
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err == nil {
-		err = unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: guestspec.BreakPort})
+		err = unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: port(guestspec.BreakPort)})
 		if err == nil {
 			err = unix.Listen(fd, 4)
 		}
