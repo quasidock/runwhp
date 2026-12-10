@@ -75,7 +75,11 @@ func changeNetwork(c *guestspec.NetworkChange) guestspec.NetworkChange {
 	case c.Add != nil:
 		reply.Name, reply.Present, err = h.add(c.Add)
 		if err == nil {
-			err = h.route(c.Route)
+			if err = h.route(c.Route); err != nil {
+				// The host gives the address up: so does the guest.
+				h.linkDown(reply.Name)
+				reply.Name, reply.Present = "", h.release(c.Add.PCI)
+			}
 		}
 	case c.Remove != nil:
 		// The route first, so that it never names an interface that is
