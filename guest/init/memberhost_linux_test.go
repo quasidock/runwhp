@@ -148,3 +148,29 @@ func TestGrowTotal(t *testing.T) {
 		t.Errorf("after setMemory: %d", growTotal())
 	}
 }
+
+func TestRemoveCgroupAt(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "m1", "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(dir, "m1", "c"), 0o755)
+	os.Mkdir(filepath.Join(dir, "m2"), 0o755)
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := removeCgroupAt(int(d.Fd()), "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "m1")); !os.IsNotExist(err) {
+		t.Errorf("m1 is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "m2")); err != nil {
+		t.Errorf("m2 went too: %v", err)
+	}
+	if err := removeCgroupAt(int(d.Fd()), "m3"); err != nil {
+		t.Errorf("one already gone: %v", err)
+	}
+}

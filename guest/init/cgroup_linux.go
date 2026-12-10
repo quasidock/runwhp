@@ -88,6 +88,44 @@ func makeContainerCgroup() {
 	pod, cgroup = p, g
 }
 
+// removeChild removes the cgroup name below g, and those below it,
+// which have no processes. One already gone is removed.
+func (g *containerCgroup) removeChild(name string) error {
+	if g == nil || g.dir == nil {
+		return nil
+	}
+	return removeCgroupAt(int(g.dir.Fd()), name)
+}
+
+func removeCgroupAt(dirfd int, name string) error {
+	fd, err := syscall.Openat(dirfd, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err == syscall.ENOENT {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	d := os.NewFile(uintptr(fd), name)
+	entries, err := d.ReadDir(-1)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				if err = removeCgroupAt(fd, e.Name()); err != nil {
+					break
+				}
+			}
+		}
+	}
+	d.Close()
+	if err != nil {
+		return err
+	}
+	if err := unix.Unlinkat(dirfd, name, unix.AT_REMOVEDIR); err != nil && err != unix.ENOENT {
+		return err
+	}
+	return nil
+}
+
 // openCgroup makes the cgroup dir, if missing, and opens it.
 func openCgroup(dir string) (*containerCgroup, error) {
 	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {

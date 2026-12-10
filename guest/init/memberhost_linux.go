@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -234,6 +235,11 @@ func (c *controller) reapMember(mb *member, h *hotplug, link *os.File, done <-ch
 	present := h.releaseAll(mb.pci)
 	h.mu.Unlock()
 	debugf("member %d: unmounted in %d µs, %d devices let go of in %d µs", mb.index, unmounted.Sub(start).Microseconds(), len(mb.pci), time.Since(unmounted).Microseconds())
+	// A member that comes later at its index gets a cgroup of its own,
+	// with neither this one's limits, freezing nor counts.
+	if !poll(hotplugWait, func() bool { return pod.removeChild("m"+strconv.Itoa(mb.index)) == nil }) {
+		logf("member %d: its cgroup is still there %v after it ended: %v", mb.index, hotplugWait, pod.removeChild("m"+strconv.Itoa(mb.index)))
+	}
 	members.remove(mb)
 	wakeGrowth()
 	c.send(guestspec.Event{Member: &guestspec.Member{Index: mb.index, Ended: true, Present: present}})

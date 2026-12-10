@@ -134,6 +134,8 @@ func TestNetworkContainerCommands(t *testing.T) {
 		t.Fatalf("kill: %+v", r)
 	}
 	expect(t, cli(t, "wait", b), "137\n", 0)
+	// The next takes its place with a cgroup of its own, without its limit.
+	expect(t, run(t, "--network", "container:"+a, alpine, "cat", "/sys/fs/cgroup/memory.max"), "max\n", 0)
 	// The host runs on.
 	expect(t, execIn(t, a, "echo", "still"), "still\n", 0)
 }
