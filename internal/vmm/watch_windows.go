@@ -28,7 +28,7 @@ const watchPendingMax = 1 << 17
 // guestWatch carries the changes made elsewhere to a container's files to
 // its init, a batch at a time, once init listens on guestspec.WatchPort.
 type guestWatch struct {
-	vsock *virtio.Vsock
+	vsock guestVsock
 	logf  func(string, ...any)
 	ready chan struct{} // closed once init listens, as the guest has said it is ready or started
 	once  sync.Once
@@ -42,7 +42,7 @@ type guestWatch struct {
 	skipped  int
 }
 
-func newGuestWatch(vsock *virtio.Vsock, logf func(string, ...any)) *guestWatch {
+func newGuestWatch(vsock guestVsock, logf func(string, ...any)) *guestWatch {
 	return &guestWatch{vsock: vsock, logf: logf, ready: make(chan struct{}), wake: make(chan struct{}, 1)}
 }
 

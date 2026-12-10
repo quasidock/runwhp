@@ -248,44 +248,11 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		network.close(logf)
 	}()
 
-	spec := guestspec.Spec{
-		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
-		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: storage.layerCount, LayerDisk: storage.layerDisk, Scratch: lr.file != nil, KeepLayer: keep,
-		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
-		Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs,
-		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
-		WaitStart: hooks.waitStart, StepEnd: hooks.stepEnded != nil && opts.serve == "", Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
-		Privileged: cfg.Privileged, Caps: cfg.Caps(), NoNewPrivileges: cfg.NoNewPrivileges,
-		Seccomp: cfg.Seccomp(), Devices: cfg.Devices(),
-		MaskedPaths: cfg.MaskedPaths, ReadonlyPaths: cfg.ReadonlyPaths,
-		ReadOnly: cfg.ReadOnly, ShmSize: cfg.ShmSize, Sysctls: cfg.Sysctls, Rlimits: container.Rlimits(cfg.Ulimits),
-	}
-	l := cfg.Limits(cfg.CPUs)
+	var growTo uint64
 	if guestFiles.plug.size > 0 {
-		l.Memory = shape.Memory
+		growTo = shape.Memory
 	}
-	if opts.serve == "" && l != (guestspec.Limits{}) {
-		spec.Limits = &l
-	}
-	if opts.serve == "" {
-		spec.Reclaim = reclaimPolicy(logf)
-		spec.ClockSync = clockPeriod(logf) > 0
-		spec.Watch = (len(storage.watched) > 0 || len(storage.forwarders) > 0) && watchEnabled()
-		spec.VolumeCache = len(storage.forwarders) > 0
-		if hasSockets(cfg.Mounts) {
-			spec.SocketToken = socketToken()
-		}
-	}
-	if opts.serve == guestspec.ServeVolume {
-		// A volume's server runs as long as containers use the volume:
-		// it gives back the cache they leave behind, and its clock sets
-		// the times of what they write.
-		spec.Reclaim = reclaimPolicy(logf)
-		spec.ClockSync = clockPeriod(logf) > 0
-		spec.ServeSpin = int(volumeSpin() / time.Microsecond)
-		spec.ServeCache = int(envMillis("RUNWHP_VOLUME_CACHE_MS", volumeCache) / time.Millisecond)
-		spec.ServeCacheMargin = int(envMillis("RUNWHP_VOLUME_MARGIN_MS", volumeCacheMargin) / time.Millisecond)
-	}
+	spec := containerSpec(cfg, storage, lr.file != nil, keep, network, hooks, opts, growTo, logf)
 	if cfg.TTY {
 		if bio.Terminal {
 			spec.Rows, spec.Cols, _ = TerminalSize(os.Stdout)
@@ -351,76 +318,16 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	// The vsock device carries runwhp exec's connections to init.
 	vsock := &virtio.Vsock{CID: guestspec.GuestCID, Logf: logf, TraceTx: fuse.Tracing && opts.serve == guestspec.ServeVolume}
 	defer func() { logf("%s", vsock.Stats()) }()
+	stopServices, err := startServices(ctx, guestVsock{Vsock: vsock}, &spec, storage, status, logf)
+	if err != nil {
+		return fail, err
+	}
 	if spec.SocketToken != "" {
-		// Sockets in the container reach the host's pipes through it too,
-		// in connections init opens.
-		if err := newPipeForwarder(spec.SocketToken, spec.Mounts, logf).listen(vsock); err != nil {
-			return fail, err
-		}
-		// The machine drains its devices as it stops; this ends the
-		// listener too if it never ran.
+		// The machine drains its devices as it stops; this ends the pipe
+		// forwarder's listener too if it never ran.
 		defer vsock.Drain(context.Background())
 	}
-	if spec.Watch {
-		// Host changes to the shares, and other containers' to the shared
-		// volumes, reach init once it listens, which it does before it
-		// says it is ready or started.
-		w := newGuestWatch(vsock, logf)
-		for i, f := range storage.forwarders {
-			f.SetNotify(func(note []byte) { w.postVolume(i, note) })
-		}
-		ready, started := status.onReady, status.onStarted
-		status.onReady = func() {
-			w.listening()
-			if ready != nil {
-				ready()
-			}
-		}
-		status.onStarted = func(pid int) {
-			w.listening()
-			if started != nil {
-				started(pid)
-			}
-		}
-		wctx, wcancel := context.WithCancel(ctx)
-		wdone := make(chan struct{})
-		go func() {
-			defer close(wdone)
-			w.run(wctx, storage.watched)
-		}()
-		defer func() {
-			wcancel()
-			<-wdone
-		}()
-	}
-	if spec.VolumeCache {
-		// The shared volumes' servers' recalls reach init once it
-		// listens, which it does before it says it is ready or started.
-		r := newBreakRelay(vsock, storage.forwarders, logf)
-		ready, started := status.onReady, status.onStarted
-		status.onReady = func() {
-			r.listening()
-			if ready != nil {
-				ready()
-			}
-		}
-		status.onStarted = func(pid int) {
-			r.listening()
-			if started != nil {
-				started(pid)
-			}
-		}
-		rctx, rcancel := context.WithCancel(ctx)
-		rdone := make(chan struct{})
-		go func() {
-			defer close(rdone)
-			r.run(rctx)
-		}()
-		defer func() {
-			rcancel()
-			<-rdone
-		}()
-	}
+	defer stopServices()
 	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker, logf: logf, plug: plug, cpus: cfg.CPUs, directVolumes: storage.direct}
 	// Init says when it has nothing left to do: what the container wrote
 	// has reached the host, and the rest is the kernel's reset.
@@ -564,6 +471,154 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		return st.Exit, errors.New(st.Error)
 	}
 	return st.Exit, nil
+}
+
+// containerSpec is the guest spec of the container cfg configures, with
+// storage, a writable layer if scratch, kept if keep, and network's
+// interfaces, or none if network is nil; growTo, if set, is its memory in
+// a guest that grows. The terminal's size is the caller's.
+func containerSpec(cfg *container.Config, storage *containerStorage, scratch, keep bool, network *guestNetwork, hooks bootHooks, opts guestOpts, growTo uint64, logf func(string, ...any)) guestspec.Spec {
+	spec := guestspec.Spec{
+		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
+		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: storage.layerCount, LayerDisk: storage.layerDisk, Scratch: scratch, KeepLayer: keep,
+		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
+		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
+		WaitStart: hooks.waitStart, StepEnd: hooks.stepEnded != nil && opts.serve == "", Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
+		Privileged: cfg.Privileged, Caps: cfg.Caps(), NoNewPrivileges: cfg.NoNewPrivileges,
+		Seccomp: cfg.Seccomp(), Devices: cfg.Devices(),
+		MaskedPaths: cfg.MaskedPaths, ReadonlyPaths: cfg.ReadonlyPaths,
+		ReadOnly: cfg.ReadOnly, ShmSize: cfg.ShmSize, Sysctls: cfg.Sysctls, Rlimits: container.Rlimits(cfg.Ulimits),
+	}
+	if network != nil {
+		spec.Networks, spec.Resolv, spec.HostnameAddrs = network.specs, network.resolv, network.hostnameAddrs
+	}
+	l := cfg.Limits(cfg.CPUs)
+	if growTo > 0 {
+		l.Memory = growTo
+	}
+	if opts.serve == "" && l != (guestspec.Limits{}) {
+		spec.Limits = &l
+	}
+	if opts.serve == "" {
+		spec.Reclaim = reclaimPolicy(logf)
+		spec.ClockSync = clockPeriod(logf) > 0
+		spec.Watch = (len(storage.watched) > 0 || len(storage.forwarders) > 0) && watchEnabled()
+		spec.VolumeCache = len(storage.forwarders) > 0
+		if hasSockets(cfg.Mounts) {
+			spec.SocketToken = socketToken()
+		}
+	}
+	if opts.serve == guestspec.ServeVolume {
+		// A volume's server runs as long as containers use the volume:
+		// it gives back the cache they leave behind, and its clock sets
+		// the times of what they write.
+		spec.Reclaim = reclaimPolicy(logf)
+		spec.ClockSync = clockPeriod(logf) > 0
+		spec.ServeSpin = int(volumeSpin() / time.Microsecond)
+		spec.ServeCache = int(envMillis("RUNWHP_VOLUME_CACHE_MS", volumeCache) / time.Millisecond)
+		spec.ServeCacheMargin = int(envMillis("RUNWHP_VOLUME_MARGIN_MS", volumeCacheMargin) / time.Millisecond)
+	}
+	return spec
+}
+
+// startServices starts the host's side of what a container's init serves
+// it with, on gv, as spec asks: the pipes its sockets reach, the host's
+// changes to its shares and other containers' to its shared volumes, and
+// the recalls of its shared volumes' servers. Those that wait for init to
+// listen start once status reports it ready or started. stop ends them.
+func startServices(ctx context.Context, gv guestVsock, spec *guestspec.Spec, storage *containerStorage, status *eventWriter, logf func(string, ...any)) (stop func(), err error) {
+	var stops []func()
+	stop = func() {
+		for i := len(stops) - 1; i >= 0; i-- {
+			stops[i]()
+		}
+	}
+	if spec.SocketToken != "" {
+		// Sockets in the container reach the host's pipes through it too,
+		// in connections init opens.
+		l, err := newPipeForwarder(spec.SocketToken, spec.Mounts, logf).listen(gv)
+		if err != nil {
+			return stop, err
+		}
+		stops = append(stops, func() { l.Close() })
+	}
+	if spec.Watch {
+		// Host changes to the shares, and other containers' to the shared
+		// volumes, reach init once it listens, which it does before it
+		// says it is ready or started.
+		w := newGuestWatch(gv, logf)
+		for i, f := range storage.forwarders {
+			f.SetNotify(func(note []byte) { w.postVolume(i, note) })
+		}
+		ready, started := status.onReady, status.onStarted
+		status.onReady = func() {
+			w.listening()
+			if ready != nil {
+				ready()
+			}
+		}
+		status.onStarted = func(pid int) {
+			w.listening()
+			if started != nil {
+				started(pid)
+			}
+		}
+		wctx, wcancel := context.WithCancel(ctx)
+		wdone := make(chan struct{})
+		go func() {
+			defer close(wdone)
+			w.run(wctx, storage.watched)
+		}()
+		stops = append(stops, func() {
+			wcancel()
+			<-wdone
+		})
+	}
+	if spec.VolumeCache {
+		// The shared volumes' servers' recalls reach init once it
+		// listens, which it does before it says it is ready or started.
+		r := newBreakRelay(gv, storage.forwarders, logf)
+		ready, started := status.onReady, status.onStarted
+		status.onReady = func() {
+			r.listening()
+			if ready != nil {
+				ready()
+			}
+		}
+		status.onStarted = func(pid int) {
+			r.listening()
+			if started != nil {
+				started(pid)
+			}
+		}
+		rctx, rcancel := context.WithCancel(ctx)
+		rdone := make(chan struct{})
+		go func() {
+			defer close(rdone)
+			r.run(rctx)
+		}()
+		stops = append(stops, func() {
+			rcancel()
+			<-rdone
+		})
+	}
+	return stop, nil
+}
+
+// guestVsock is a guest's vsock device as one of its containers has it:
+// the guest's own container's ports are init's, and member k's are
+// guestspec.MemberPort(k, p).
+type guestVsock struct {
+	*virtio.Vsock
+	member int
+}
+
+func (g guestVsock) Dial(ctx context.Context, port uint32) (*virtio.VsockConn, error) {
+	return g.Vsock.Dial(ctx, guestspec.MemberPort(g.member, port))
+}
+
+func (g guestVsock) Listen(port uint32) (*virtio.VsockListener, error) {
+	return g.Vsock.Listen(guestspec.MemberPort(g.member, port))
 }
 
 // maxQueues is the most queues a device gets: with more vCPUs, some share one.
@@ -785,6 +840,23 @@ func (s *containerStorage) setScratch(f *disk.File, size int64, flush bool) {
 }
 
 // devices lists the storage's devices in the guest's order.
+// renameFor names the storage's disks and file systems as member k's, as
+// its member init looks them up; k 0, the guest's own container, keeps
+// their names.
+func (s *containerStorage) renameFor(k int) {
+	if k == 0 {
+		return
+	}
+	for _, d := range s.devices() {
+		switch d := d.(type) {
+		case *virtio.Blk:
+			d.Serial = guestspec.MemberSerial(k, d.Serial)
+		case *virtio.Fs:
+			d.Tag = guestspec.MemberFSTag(k, d.Tag)
+		}
+	}
+}
+
 func (s *containerStorage) devices() []virtio.Device {
 	out := append(append([]virtio.Device(nil), s.fs...), s.layers...)
 	if s.scratch != nil {

@@ -40,7 +40,7 @@ func envMillis(name string, def time.Duration) time.Duration {
 // breakRelay passes the recalls the shared volumes' servers send to the
 // guest's init, on guestspec.BreakPort, and init's answers back.
 type breakRelay struct {
-	vsock *virtio.Vsock
+	vsock guestVsock
 	fwds  map[int]*fuse.Forwarder
 	logf  func(string, ...any)
 	ready chan struct{}
@@ -48,7 +48,7 @@ type breakRelay struct {
 	queue chan guestspec.BreakRelay
 }
 
-func newBreakRelay(vsock *virtio.Vsock, fwds map[int]*fuse.Forwarder, logf func(string, ...any)) *breakRelay {
+func newBreakRelay(vsock guestVsock, fwds map[int]*fuse.Forwarder, logf func(string, ...any)) *breakRelay {
 	r := &breakRelay{vsock: vsock, fwds: fwds, logf: logf, ready: make(chan struct{}),
 		queue: make(chan guestspec.BreakRelay, 1024)}
 	for i, f := range fwds {

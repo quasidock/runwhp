@@ -73,11 +73,11 @@ func newPipeForwarder(token string, mounts []guestspec.Mount, logf func(string, 
 }
 
 // listen takes the guest's connections to PipePort on vsock until the
-// device is drained.
-func (f *pipeForwarder) listen(v *virtio.Vsock) error {
+// device is drained or the listener closed.
+func (f *pipeForwarder) listen(v guestVsock) (*virtio.VsockListener, error) {
 	l, err := v.Listen(guestspec.PipePort)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	go func() {
 		for {
@@ -88,7 +88,7 @@ func (f *pipeForwarder) listen(v *virtio.Vsock) error {
 			go f.serve(c)
 		}
 	}()
-	return nil
+	return l, nil
 }
 
 // serve reads a connection's hello, connects to its mount's pipe, answers,
