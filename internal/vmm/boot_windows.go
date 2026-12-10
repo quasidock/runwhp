@@ -478,6 +478,21 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	cmdline, memory := guestCmdline(cfg.Debug, guestFiles.own), shape.Memory
 	if plug != nil {
 		cmdline, memory = cmdline+hotplugCmdline, plug.base
+		if !cfg.Debug && !bio.Terminal && bio.Diag != nil {
+			// A container in the background logs an OOM kill in its guest
+			// without --debug, with what led to it and the kernel's report,
+			// as that is rare and hard to make happen again.
+			plug.onOOM = func(line string, history []string) {
+				// The kernel's report reaches the console a moment after
+				// init's.
+				time.Sleep(200 * time.Millisecond)
+				fmt.Fprintf(bio.Diag, "[vmm] %s\n", line)
+				for _, h := range history {
+					fmt.Fprintf(bio.Diag, "[vmm]   %s\n", h)
+				}
+				tail.print(bio.Diag)
+			}
+		}
 		stopPlug := make(chan struct{})
 		defer close(stopPlug)
 		go plug.run(stopPlug)

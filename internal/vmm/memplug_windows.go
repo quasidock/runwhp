@@ -3,7 +3,9 @@
 package vmm
 
 import (
+	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -61,6 +63,28 @@ type memPlug struct {
 	// and from what it had plugged then; zero once it has it all.
 	asked     time.Time
 	askedFrom uint64
+	// history is what the host last did and saw, kept for onOOM; lastHigh
+	// the crossings of the last report.
+	history  []string
+	lastHigh uint64
+
+	// onOOM, if set before run, is told of an OOM kill in the guest, with
+	// the history, for a log that is kept without --debug.
+	onOOM func(line string, history []string)
+}
+
+// historyLen is how many of memPlug's notes onOOM is told.
+const historyLen = 16
+
+// note logs what the host did or saw, and keeps it in the history. m.mu is
+// held.
+func (m *memPlug) note(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	m.logf("%s", line)
+	if len(m.history) == historyLen {
+		m.history = m.history[1:]
+	}
+	m.history = append(m.history, time.Now().Format("15:04:05.000")+" "+line)
 }
 
 func newMemPlug(p hotplug, limit uint64, logf func(string, ...any)) *memPlug {
@@ -109,7 +133,7 @@ func (m *memPlug) run(stop <-chan struct{}) {
 			m.mu.Lock()
 			plugged, requested := m.dev.Plugged.Load(), m.dev.Requested.Load()
 			if !m.asked.IsZero() && plugged >= requested && plugged > m.askedFrom {
-				m.logf("memory: %d MiB plugged past %d MiB, %d MiB of it in %d ms",
+				m.note("memory: %d MiB plugged past %d MiB, %d MiB of it in %d ms",
 					plugged>>20, m.base>>20, (plugged-m.askedFrom)>>20, time.Since(m.asked).Milliseconds())
 				m.asked = time.Time{}
 			}
@@ -118,25 +142,33 @@ func (m *memPlug) run(stop <-chan struct{}) {
 				if got > plugged {
 					m.asked, m.askedFrom = time.Now(), plugged
 				}
-				m.logf("memory: memory.high crossed while %d MiB were plugged: %d MiB requested past %d MiB",
+				m.note("memory: memory.high crossed while %d MiB were plugged: %d MiB requested past %d MiB",
 					plugged>>20, got>>20, m.base>>20)
 			}
 			m.mu.Unlock()
 		case r := <-m.reports:
-			if r.OOM != "" {
-				m.logf("memory: an OOM kill in the guest, %d MiB plugged of %d requested: %s",
-					m.dev.Plugged.Load()>>20, m.dev.Requested.Load()>>20, r.OOM)
-			}
 			m.mu.Lock()
 			plugged, requested := m.dev.Plugged.Load(), m.dev.Requested.Load()
+			if r.OOM != "" {
+				line := fmt.Sprintf("memory: an OOM kill in the guest, %d MiB plugged of %d requested: %s",
+					plugged>>20, requested>>20, r.OOM)
+				m.logf("%s", line)
+				if m.onOOM != nil {
+					go m.onOOM(line, slices.Clone(m.history))
+				}
+			}
 			if want, ok := m.policy.Next(memplug.Report{MemTotal: r.MemTotal, MemAvailable: r.MemAvailable, High: r.High}, plugged, requested); ok {
 				got := m.dev.SetRequested(want)
 				if got > plugged {
 					m.asked, m.askedFrom = time.Now(), plugged
 				}
-				m.logf("memory: %d MiB, %d available, memory.high crossed %d times: %d MiB requested past %d MiB",
+				m.note("memory: %d MiB, %d available, memory.high crossed %d times: %d MiB requested past %d MiB",
 					r.MemTotal>>20, r.MemAvailable>>20, r.High, got>>20, m.base>>20)
+			} else if r.High > m.lastHigh {
+				m.note("memory: %d MiB, %d available, memory.high crossed %d times, %d MiB plugged of %d requested: no more asked",
+					r.MemTotal>>20, r.MemAvailable>>20, r.High, plugged>>20, requested>>20)
 			}
+			m.lastHigh = r.High
 			m.mu.Unlock()
 		}
 	}

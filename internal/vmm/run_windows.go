@@ -275,11 +275,14 @@ func (w *eventWriter) get() (guestspec.Status, bool) {
 
 // ring keeps the last lines of the kernel console.
 type ring struct {
+	mu    sync.Mutex
 	max   int
 	lines []string
 }
 
 func (r *ring) add(line string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if len(r.lines) == r.max {
 		r.lines = r.lines[1:]
 	}
@@ -287,6 +290,8 @@ func (r *ring) add(line string) {
 }
 
 func (r *ring) print(w io.Writer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if len(r.lines) == 0 {
 		return
 	}
