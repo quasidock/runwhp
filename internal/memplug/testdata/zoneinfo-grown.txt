@@ -1,0 +1,202 @@
+Node 0, zone      DMA
+  per-node stats
+      nr_inactive_anon 2118
+      nr_active_anon 358405
+      nr_inactive_file 1211
+      nr_active_file 758
+      nr_unevictable 0
+      nr_slab_reclaimable 983
+      nr_slab_unreclaimable 1541
+      nr_isolated_anon 0
+      nr_isolated_file 0
+      workingset_nodes 0
+      workingset_refault_anon 0
+      workingset_refault_file 3252
+      workingset_activate_anon 0
+      workingset_activate_file 277
+      workingset_restore_anon 0
+      workingset_restore_file 201
+      workingset_nodereclaim 0
+      nr_anon_pages 1117
+      nr_mapped    1228
+      nr_file_pages 361379
+      nr_dirty     0
+      nr_writeback 0
+      nr_shmem     359410
+      nr_shmem_hugepages 0
+      nr_shmem_pmdmapped 0
+      nr_file_hugepages 0
+      nr_file_pmdmapped 0
+      nr_anon_transparent_hugepages 0
+      nr_vmscan_write 0
+      nr_vmscan_immediate_reclaim 0
+      nr_dirtied   29
+      nr_written   29
+      nr_throttled_written 0
+      nr_kernel_misc_reclaimable 0
+      nr_foll_pin_acquired 0
+      nr_foll_pin_released 0
+      nr_kernel_stack 912
+      nr_page_table_pages 136
+      nr_sec_page_table_pages 0
+      pgdemote_kswapd 0
+      pgdemote_direct 0
+      pgdemote_khugepaged 0
+      pgdemote_proactive 0
+      nr_balloon_pages 0
+      nr_kernel_file_pages 0
+  pages free     3840
+        boost    0
+        min      19
+        low      23
+        high     27
+        promo    31
+        spanned  4095
+        present  3998
+        managed  3840
+        cma      0
+        protection: (0, 219, 603, 2395)
+      nr_free_pages 3840
+      nr_free_pages_blocks 3072
+      nr_zone_inactive_anon 0
+      nr_zone_active_anon 0
+      nr_zone_inactive_file 0
+      nr_zone_active_file 0
+      nr_zone_unevictable 0
+      nr_zone_write_pending 0
+      nr_mlock     0
+      nr_free_cma  0
+  pagesets
+    cpu: 0
+              count:    0
+              high:     0
+              batch:    1
+              high_min: 11
+              high_max: 240
+  vm stats threshold: 4
+    cpu: 1
+              count:    0
+              high:     0
+              batch:    1
+              high_min: 11
+              high_max: 240
+  vm stats threshold: 4
+  node_unreclaimable:  0
+  start_pfn:           1
+Node 0, zone    DMA32
+  pages free     7993
+        boost    0
+        min      280
+        low      350
+        high     420
+        promo    490
+        spanned  61440
+        present  61440
+        managed  56125
+        cma      0
+        protection: (0, 0, 384, 2176)
+      nr_free_pages 7993
+      nr_free_pages_blocks 6144
+      nr_zone_inactive_anon 1603
+      nr_zone_active_anon 37097
+      nr_zone_inactive_file 1028
+      nr_zone_active_file 592
+      nr_zone_unevictable 0
+      nr_zone_write_pending 0
+      nr_mlock     0
+      nr_free_cma  0
+  pagesets
+    cpu: 0
+              count:    261
+              high:     925
+              batch:    15
+              high_min: 175
+              high_max: 3507
+  vm stats threshold: 8
+    cpu: 1
+              count:    175
+              high:     175
+              batch:    15
+              high_min: 175
+              high_max: 3507
+  vm stats threshold: 8
+  node_unreclaimable:  0
+  start_pfn:           4096
+Node 0, zone   Normal
+  pages free     67863
+        boost    0
+        min      491
+        low      613
+        high     735
+        promo    857
+        spanned  294912
+        present  98304
+        managed  98304
+        cma      0
+        protection: (0, 0, 0, 14336)
+      nr_free_pages 67863
+      nr_free_pages_blocks 62464
+      nr_zone_inactive_anon 8
+      nr_zone_active_anon 24395
+      nr_zone_inactive_file 0
+      nr_zone_active_file 0
+      nr_zone_unevictable 0
+      nr_zone_write_pending 0
+      nr_mlock     0
+      nr_free_cma  0
+  pagesets
+    cpu: 0
+              count:    313
+              high:     387
+              batch:    31
+              high_min: 306
+              high_max: 6144
+  vm stats threshold: 12
+    cpu: 1
+              count:    37
+              high:     322
+              batch:    31
+              high_min: 306
+              high_max: 6144
+  vm stats threshold: 12
+  node_unreclaimable:  0
+  start_pfn:           1245184
+Node 0, zone  Movable
+  pages free     159700
+        boost    0
+        min      128
+        low      701
+        high     1274
+        promo    1847
+        spanned  557056
+        present  458752
+        managed  458752
+        cma      0
+        protection: (0, 0, 0, 0)
+      nr_free_pages 159700
+      nr_free_pages_blocks 158720
+      nr_zone_inactive_anon 507
+      nr_zone_active_anon 296913
+      nr_zone_inactive_file 183
+      nr_zone_active_file 166
+      nr_zone_unevictable 0
+      nr_zone_write_pending 0
+      nr_mlock     0
+      nr_free_cma  0
+  pagesets
+    cpu: 0
+              count:    1265
+              high:     23716
+              batch:    63
+              high_min: 350
+              high_max: 28672
+  vm stats threshold: 20
+    cpu: 1
+              count:    9
+              high:     350
+              batch:    63
+              high_min: 350
+              high_max: 28672
+  vm stats threshold: 20
+  node_unreclaimable:  0
+  start_pfn:           1048576

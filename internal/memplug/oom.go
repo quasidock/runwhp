@@ -65,6 +65,39 @@ func OOMSummary(global bool, zoneinfo, meminfo []byte) string {
 	return b.String()
 }
 
+// Reserve is what the kernel keeps back, by /proc/zoneinfo, from the pages
+// a container's processes and tmpfs use: in each zone, its high watermark
+// and the most it protects from allocations that could have been made
+// above it, as the kernel's totalreserve_pages counts them.
+func Reserve(zoneinfo []byte) uint64 {
+	const page = 4096
+	var total, high, protect uint64
+	inZone := false
+	flush := func() {
+		total += high + protect
+		high, protect = 0, 0
+	}
+	for _, line := range strings.Split(string(zoneinfo), "\n") {
+		f := strings.Fields(line)
+		switch {
+		case len(f) >= 4 && f[0] == "Node" && f[2] == "zone":
+			flush()
+			inZone = true
+		case !inZone || len(f) < 2:
+		case f[0] == "high": // the watermark; a per-CPU list's is "high:"
+			high, _ = strconv.ParseUint(f[1], 10, 64)
+		case f[0] == "protection:":
+			for _, v := range strings.FieldsFunc(strings.Join(f[1:], ""), func(r rune) bool { return r == '(' || r == ')' || r == ',' }) {
+				if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+					protect = max(protect, n)
+				}
+			}
+		}
+	}
+	flush()
+	return total * page
+}
+
 // kB is the value, in kB, of name in /proc/meminfo.
 func kB(meminfo []byte, name string) (uint64, bool) {
 	for _, line := range bytes.Split(meminfo, []byte("\n")) {

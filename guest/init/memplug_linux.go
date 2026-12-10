@@ -104,7 +104,9 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 		pressedPoll = 20 * time.Millisecond
 		pressedFor  = 2 * time.Second
 	)
-	var held, limit uint64
+	// reserve is what the kernel keeps back from the container's pages,
+	// which changes as the guest's zones grow.
+	var held, limit, reserve, reserveAt uint64
 	heldSet := false
 	last, lastKills, lastOOMs := counts()
 	var pressed, reported time.Time
@@ -122,8 +124,13 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 		}
 		mi := parseMeminfo(data)
 		total := mi["MemTotal"]
-		if l := growLimit.Load(); l != limit || !heldSet || memplug.High(total, l) != held {
-			limit, held, heldSet = l, memplug.High(total, l), true
+		if total != reserveAt {
+			if zones, err := read(mem.zoneinfo); err == nil {
+				reserve, reserveAt = memplug.Reserve(zones), total
+			}
+		}
+		if l := growLimit.Load(); l != limit || !heldSet || memplug.High(total, reserve, l) != held {
+			limit, held, heldSet = l, memplug.High(total, reserve, l), true
 			v := "max"
 			if held > 0 {
 				v = strconv.FormatUint(held, 10)

@@ -60,15 +60,22 @@ func CapFor(limit uint64) uint64 {
 // container is throttled and more is plugged.
 func Headroom(memTotal uint64) uint64 { return max(128<<20, memTotal/16) }
 
-// High is the container's memory.high in a guest with memTotal bytes, for
-// a container of limit bytes: 0 for none, once the guest has as much as it
+// High is the container's memory.high in a guest with memTotal bytes, of
+// which the kernel keeps reserve from the container's pages, for a
+// container of limit bytes: 0 for none, once the guest has as much as it
 // can.
-func High(memTotal, limit uint64) uint64 {
+//
+// The reserve grows as the guest does: memory plugged goes to the Movable
+// zone, where a tmpfs or anonymous page is allocated first, and each zone
+// under it keeps back from such pages a part of what is above it, 1/32 of
+// it in Normal by default. Unless memory.high is held under it too, the
+// container fills the guest before it crosses memory.high.
+func High(memTotal, reserve, limit uint64) uint64 {
 	h := Headroom(memTotal)
-	if memTotal+h >= limit || memTotal <= h {
+	if memTotal+h >= limit || memTotal <= h+reserve {
 		return 0
 	}
-	return memTotal - h
+	return memTotal - h - reserve
 }
 
 // Report is what init reports of the guest's memory: MemTotal and

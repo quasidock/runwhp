@@ -1,6 +1,9 @@
 package memplug
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestCounter(t *testing.T) {
 	events := []byte("low 0\nhigh 4127\nmax 0\noom 0\noom_kill 1\noom_group_kill 0\n")
@@ -46,5 +49,24 @@ Node 0, zone  Movable
 	}
 	if got := OOMSummary(false, nil, nil); got != "the container reached its limit" {
 		t.Errorf("cgroup's, nothing else: %q", got)
+	}
+}
+
+// TestReserve reads what the kernel keeps back in a guest of a 4 GiB
+// container grown to 2410 MiB: each zone's high watermark and largest
+// protection, in pages, DMA's 27 and 2395, DMA32's 420 and 2176, Normal's
+// 735 and 14336, and Movable's 1274; the per-CPU lists' "high:" are not
+// watermarks.
+func TestReserve(t *testing.T) {
+	zones, err := os.ReadFile("testdata/zoneinfo-grown.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := uint64(27+2395+420+2176+735+14336+1274) * 4096
+	if got := Reserve(zones); got != want {
+		t.Errorf("Reserve = %d pages, want %d", got/4096, want/4096)
+	}
+	if got := Reserve(nil); got != 0 {
+		t.Errorf("Reserve of nothing = %d", got)
 	}
 }

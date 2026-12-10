@@ -34,9 +34,16 @@ func TestHigh(t *testing.T) {
 		{limit - 200*mib, 0},                             // all it can have, but for what the kernel keeps
 		{limit - 600*mib, 7252*mib - (limit-600*mib)/16}, // not yet
 	} {
-		if got := High(c.total, limit); got != c.want {
+		if got := High(c.total, 0, limit); got != c.want {
 			t.Errorf("High(%d MiB) = %d MiB, want %d MiB", c.total/mib, got/mib, c.want/mib)
 		}
+	}
+	// What the kernel keeps back is kept under memory.high too.
+	if got := High(1898*mib, 58*mib, limit); got != (1898-128-58)*mib {
+		t.Errorf("High with a reserve = %d MiB, want %d MiB", got/mib, 1898-128-58)
+	}
+	if got := High(200*mib, 80*mib, limit); got != 0 {
+		t.Errorf("High of a guest under its headroom and reserve = %d MiB, want none", got/mib)
 	}
 }
 
