@@ -58,7 +58,8 @@ func TestMemoryPluggedStress(t *testing.T) {
 		names := make([]string, k)
 		for i := range names {
 			names[i] = newName(t)
-			args := append(append([]string{"run", "-d"}, debug...), "--name", names[i], "--cpus", cpus, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "600")
+			// SYSLOG lets the test read the kernel's log after a kill.
+			args := append(append([]string{"run", "-d"}, debug...), "--name", names[i], "--cap-add", "SYSLOG", "--cpus", cpus, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "600")
 			if r := cli(t, args...); r.code != 0 {
 				log := strings.Split(strings.TrimSpace(diagLogAll(t, names[i])), "\n")
 				t.Fatalf("round %d: starting a container: %+v\nrunwhp.log ends:\n%s", round, r, strings.Join(log[max(0, len(log)-80):], "\n"))
@@ -110,7 +111,10 @@ func oomEvidence(t *testing.T, name string) string {
 		time.Sleep(100 * time.Millisecond)
 	}
 	lines := strings.Split(strings.TrimSpace(log), "\n")
-	return "no OOM report; runwhp.log ends:\n" + strings.Join(lines[max(0, len(lines)-40):], "\n")
+	guest := cli(t, "exec", name, "sh", "-c", "cat /sys/fs/cgroup/memory.events; dmesg | tail -n 80")
+	return "no OOM report; runwhp.log ends:\n" + strings.Join(lines[max(0, len(lines)-40):], "\n") +
+		"\nstate: " + strings.TrimSpace(cli(t, "state", name).stdout) +
+		fmt.Sprintf("\nthe guest's memory.events and kernel log (%d):\n%s%s", guest.code, guest.stdout, guest.stderr)
 }
 
 // diagLogAll is the whole of the container's runwhp.log.

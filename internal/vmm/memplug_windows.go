@@ -108,7 +108,8 @@ func newMemPlug(p hotplug, limit uint64, logf func(string, ...any)) *memPlug {
 }
 
 // deliver is eventWriter's onMemory. A report not yet looked at gives way
-// to a newer one: the counts in it only grow.
+// to a newer one: the counts in it only grow. An OOM kill the older one
+// reported is carried on, as init reports a kill only once.
 func (m *memPlug) deliver(r *guestspec.MemoryReport) {
 	for {
 		select {
@@ -117,7 +118,12 @@ func (m *memPlug) deliver(r *guestspec.MemoryReport) {
 		default:
 		}
 		select {
-		case <-m.reports:
+		case old := <-m.reports:
+			if old.OOM != "" && r.OOM == "" {
+				c := *r
+				c.OOM = old.OOM
+				r = &c
+			}
 		default:
 		}
 	}
