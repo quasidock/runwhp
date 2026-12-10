@@ -210,12 +210,15 @@ func joinContainer(ctx context.Context, root string, cfg *container.Config, jo j
 		return 130, ctx.Err()
 	}
 	st, ok := status.get()
-	if !ok {
+	if ev.Reason != "" || !ok {
+		// It was killed with its host's container, as Docker's would be
+		// with SIGKILL, whatever its init said as it went.
 		if ev.Reason != "" {
 			logf("%s", ev.Reason)
 		}
-		// It was killed with its host's guest, as Docker's would be with
-		// SIGKILL.
+		if ok && st.Error != "" {
+			logf("as it ended: %s", st.Error)
+		}
 		return guestspec.ExitSignalBase + 9, nil
 	}
 	if st.Error != "" {

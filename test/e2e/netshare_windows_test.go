@@ -180,7 +180,7 @@ func TestNetworkContainerStopsWithHost(t *testing.T) {
 	}
 	s := waitStatus(t, always, "stopped", 15*time.Second)
 	if exitCodeOf(s) != 137 || !strings.Contains(s.Error, "joining network namespace of container: No such container: ") {
-		t.Errorf("its host removed: %+v", s)
+		t.Errorf("its host removed: exit code %d, %+v\nrunwhp.log:\n%s", exitCodeOf(s), s, diagLogAll(t, always))
 	}
 }
 
