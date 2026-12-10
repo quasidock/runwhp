@@ -113,6 +113,14 @@ func (m *memPlug) run(stop <-chan struct{}) {
 					plugged>>20, m.base>>20, (plugged-m.askedFrom)>>20, time.Since(m.asked).Milliseconds())
 				m.asked = time.Time{}
 			}
+			if want, ok := m.policy.Plugged(plugged, requested); ok {
+				got := m.dev.SetRequested(want)
+				if got > plugged {
+					m.asked, m.askedFrom = time.Now(), plugged
+				}
+				m.logf("memory: memory.high crossed while %d MiB were plugged: %d MiB requested past %d MiB",
+					plugged>>20, got>>20, m.base>>20)
+			}
 			m.mu.Unlock()
 		case r := <-m.reports:
 			if r.OOM != "" {

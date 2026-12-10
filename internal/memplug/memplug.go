@@ -86,6 +86,11 @@ type Policy struct {
 
 	lastHigh uint64
 	idle     int
+	// pressed is set when the container crossed memory.high while a plug
+	// was on its way: the host plugs more once that plug is in, rather
+	// than wait for the container to cross it again, as a fast writer
+	// fills what the plug brings before it can.
+	pressed bool
 }
 
 // Next is how much to request after report r, given what the device has
@@ -99,14 +104,19 @@ func (p *Policy) Next(r Report, plugged, requested uint64) (uint64, bool) {
 	switch {
 	case crossed:
 		p.idle = 0
-		// Grow unless what the guest holds could mostly be reclaimed, a
-		// plug is still on its way, or there is no more to plug.
-		if r.MemAvailable >= 2*Headroom(r.MemTotal) || plugged < requested || requested >= p.Cap {
+		// Grow unless what the guest holds could mostly be reclaimed, or
+		// there is no more to plug; once a plug still on its way is in.
+		p.pressed = false
+		if r.MemAvailable >= 2*Headroom(r.MemTotal) || requested >= p.Cap {
 			return 0, false
 		}
-		grow := roundUp(max(growMin, plugged/4), Step)
-		return min(p.Cap, requested+grow), true
+		if plugged < requested {
+			p.pressed = true
+			return 0, false
+		}
+		return p.grow(plugged, requested), true
 	case r.MemAvailable*2 > r.MemTotal:
+		p.pressed = false
 		if p.idle++; p.idle < idleReports {
 			return 0, false
 		}
@@ -124,6 +134,26 @@ func (p *Policy) Next(r Report, plugged, requested uint64) (uint64, bool) {
 		p.idle = 0
 	}
 	return 0, false
+}
+
+// Plugged is how much to request once the guest has plugged what was
+// requested, or false to leave the request as it is: more at once if the
+// container crossed memory.high while that plug was on its way.
+func (p *Policy) Plugged(plugged, requested uint64) (uint64, bool) {
+	if !p.pressed || plugged < requested {
+		return 0, false
+	}
+	p.pressed = false
+	if requested >= p.Cap {
+		return 0, false
+	}
+	return p.grow(plugged, requested), true
+}
+
+// grow is the request after a crossing: at least growMin more, or a
+// quarter of what is plugged, rounded up to a step, up to the cap.
+func (p *Policy) grow(plugged, requested uint64) uint64 {
+	return min(p.Cap, requested+roundUp(max(growMin, plugged/4), Step))
 }
 
 func roundUp(n, to uint64) uint64 { return (n + to - 1) &^ (to - 1) }

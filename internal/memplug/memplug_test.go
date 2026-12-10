@@ -40,6 +40,46 @@ func TestHigh(t *testing.T) {
 	}
 }
 
+// A crossing while a plug is on its way grows the guest as soon as that
+// plug is in, rather than once the container crosses again: a writer fast
+// enough fills what the plug brings first, and is killed before it can.
+func TestPolicyGrowsAfterPendingPlug(t *testing.T) {
+	p := &Policy{Base: Base, Cap: 3840 * mib}
+	if got, ok := p.Next(Report{MemTotal: 220 * mib, MemAvailable: 40 * mib, High: 1}, 0, 0); !ok || got != 256*mib {
+		t.Fatalf("first crossing: %d MiB, %v", got/mib, ok)
+	}
+	if _, ok := p.Plugged(256*mib, 256*mib); ok {
+		t.Error("grew after a plug with no crossing meanwhile")
+	}
+	if got, ok := p.Next(Report{MemTotal: 476 * mib, MemAvailable: 40 * mib, High: 2}, 256*mib, 256*mib); !ok || got != 512*mib {
+		t.Fatalf("second crossing: %d MiB, %v", got/mib, ok)
+	}
+	// Crossed again while the plug to 512 MiB is half in: nothing yet.
+	if _, ok := p.Next(Report{MemTotal: 600 * mib, MemAvailable: 40 * mib, High: 3}, 384*mib, 512*mib); ok {
+		t.Error("grew while a plug was pending")
+	}
+	if _, ok := p.Plugged(448*mib, 512*mib); ok {
+		t.Error("grew before the plug was in")
+	}
+	// In: a quarter of 512 MiB is 128, less than 256 MiB.
+	if got, ok := p.Plugged(512*mib, 512*mib); !ok || got != 768*mib {
+		t.Fatalf("plug in: %d MiB, %v", got/mib, ok)
+	}
+	if _, ok := p.Plugged(768*mib, 768*mib); ok {
+		t.Error("grew twice for one crossing")
+	}
+	// A crossing pending when the container frees memory: nothing more.
+	if _, ok := p.Next(Report{MemTotal: 1000 * mib, MemAvailable: 40 * mib, High: 4}, 512*mib, 768*mib); ok {
+		t.Error("grew while a plug was pending")
+	}
+	if _, ok := p.Next(Report{MemTotal: 1000 * mib, MemAvailable: 700 * mib, High: 4}, 768*mib, 768*mib); ok {
+		t.Error("shrank on the first idle report")
+	}
+	if _, ok := p.Plugged(768*mib, 768*mib); ok {
+		t.Error("grew for a crossing the container has since left behind")
+	}
+}
+
 func TestPolicyGrows(t *testing.T) {
 	p := &Policy{Base: Base, Cap: 1024 * mib}
 	// Crossing memory.high with little available plugs at least 256 MiB.
