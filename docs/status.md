@@ -1,5 +1,18 @@
 # Status
 
+- **Iteration 43** (2026-12-10): networking, round 2. `network connect`
+  and `disconnect`, runwhp's, the docker CLI's and Compose's, change a
+  running container's networks at once, paused or not, as Docker 29's do,
+  where they refused before: in 95 ms from the CLI, at 1 vCPU as at 16,
+  16-18 ms of it in the container's runwhp. The guest finds the new
+  network device as init rescans its PCI bus, with no change to the
+  kernel, so WSL's kernel does it too. The interface is named, the
+  default route, published ports and DNS follow, and `/etc/hosts` is
+  edited, as Docker does them. `run` costs what it did. A container filling
+  memory fast in a guest that grows, which was killed now and then under
+  load, is not: four causes were found in runwhp's log and fixed, and
+  none of 60 fills under load was killed. See
+  [Iteration 43 results](#iteration-43-results).
 - **Iteration 42** (2026-12-10): networking parity. A port published
   without an address listens on `127.0.0.1` and `::1`, one host port for
   both, so a client that tries `localhost` as `::1` first no longer waits
@@ -4263,3 +4276,99 @@ port's or a network's:
   [gaps](gaps.md); the test now prints why the next time.
 - `TestKernelFetch`: GitHub's CDN reset the connection as runwhp read the
   kernel. A download cut short is now tried again, up to three times.
+
+## Iteration 43 results
+
+Iteration 43 took on two parts the user chose: `network connect` and
+`disconnect` on a running container, and, as a side part, the memory
+growth kill iteration 42 left open. `--network container:NAME` and IPv6
+inside containers were left out, and stay refused.
+
+- **What Docker does.** Before any code, Docker 29 in WSL was asked how
+  a running container joins and leaves networks, and runwhp follows what
+  it answered: an interface joined live gets the lowest `eth` free; the
+  default route and the published ports go through the first network, by
+  name, that is not internal, chosen again on each change, and with none
+  left the container has neither; `/etc/hosts` gains and loses the line
+  naming the container; `resolv.conf` stays; a paused container changes
+  as a running one; the errors are Docker's.
+- **A device while the guest runs.** runwhp's PCI bus takes a device as
+  function 0 of an empty slot, and gives it up. Linux finds such a device
+  when init writes `/sys/bus/pci/rescan`, which needs no PCI hotplug in
+  the kernel, and assigns its BAR itself, wherever it finds room, so the
+  bus finds each function's registers by where its BAR now is, through
+  a view the vCPUs read without a lock. To leave, init writes the
+  device's `remove`, which unbinds its driver, and only then does runwhp
+  take it off the bus, as the next rescan would find it again. All of
+  configuration space is mapped at boot; a boot costs what it did.
+- **Init's part.** For a network joined, init rescans, waits for the
+  interface with the network's MAC, checks it is the device at the
+  address runwhp gave, names and configures it, and moves the default
+  route if runwhp says to; for one left, it checks the device, moves the
+  route off it, and lets go of the device. It edits the hosts file and
+  has the embedded DNS server ask the new first network's gateway. It
+  opened sysfs and the hosts file before entering the container's root,
+  whose `/sys` is read-only. A device that fails to come up is let go
+  of again.
+- **runwhp's part.** A guest's network leases the address, makes the
+  device with its stack and router, puts it on the bus and asks init,
+  holding its lock only to prepare and to commit. A step that fails
+  undoes those before it; a device init may still hold, as when it did
+  not answer, stays on the bus, unused, rather than be taken from under
+  its driver. The published ports are now served by a `Publisher` of
+  the guest's, which carries each connection to the primary network's
+  stack, whichever that is, and the DNS names follow the networks.
+  Changes are made one at a time, with updates of resources, and
+  recorded once made.
+- **The CLI's wait.** `network connect` on a running container first
+  tried to lock it, and waited 200 ms for a runwhp that was ending before
+  it asked the one running it. It now asks at once.
+- **The memory growth kill.** A reproducer, `TestMemoryPluggedStress`,
+  fills 2 GiB in containers of 4 GiB at 16 vCPUs beside guests keeping
+  16 vCPUs busy. It killed 2 of its first 20 fills, and none of 93 with
+  `--debug`, whose console output slows the guests, so runwhp learned to
+  log a kill without it: the guest's report, the host's last notes on
+  its memory, and the console's tail. Each kill it caught was the
+  guest's own OOM killer, and each had its own reason. A crossing of
+  `memory.high` while a plug was on its way was dropped. The kernel
+  keeps back from the container's pages part of each zone under the one
+  memory is plugged into, which grows with it, 58 MiB at 1.9 GiB, and
+  `memory.high` was not held under it. A writer whose pages cannot be
+  reclaimed goes about 3 % past `memory.high` before the kernel holds it,
+  as its source says, which the fixed 128 MiB of headroom did not leave
+  room for; it is now 64 MiB and a tenth of the guest. And a writer
+  starved of the host's processors made its guest look idle for 30 s,
+  so the host took memory back under it while init held `memory.high`
+  for what the guest had had: the host now tells init, which follows the
+  guest's memory down, and a guest whose use grows is not idle. One
+  report of a kill was lost to the report after it, which no longer
+  happens. With all of it, none of 60 fills was killed.
+- **A stall.** Twice under that load, a 16-vCPU container took over
+  10 minutes to start: once, with `--debug`, a vCPU waited on the others
+  for an IPI, and fast MMIO exits took 316 ms on average; once, without,
+  its runwhp had not got as far as the guest. It was not seen in the last
+  60 starts. A container in the background that has not started 30 s
+  after its boot began now logs every goroutine's stack, what each vCPU
+  is doing, and the console's last lines.
+
+| | Iteration 42 | Iteration 43 |
+| --- | --- | --- |
+| `network connect` to a running container, 1 vCPU | refused | 94.5 ms |
+| the same, 16 vCPUs | refused | 95.8 ms |
+| `network disconnect`, 1 vCPU | refused | 95.2 ms |
+| the same, 16 vCPUs | refused | 107.6 ms |
+| of a connect or disconnect, in the container's runwhp, 1 / 16 vCPUs | | 16 / 18 ms |
+| `run --rm -m 512m alpine:3.20 true` | 165.8 ms | 166.3 ms |
+| `TestMemoryPluggedStress`, 2 fills beside 2 busy guests, killed | 2 of 20 | 0 of 60 |
+
+Medians of 25 (`out/bench/i43.sh`), of 100 for `run`, the builds
+interleaved; connect and disconnect from the CLI's start to its end, the
+container's runwhp's part from its `--debug` log. The target, 300 ms
+from the request to the interface being up, was met at both; `run` is
+0.5 ms slower, within the 1.5 ms allowed, and shorter runs of the bench
+put it 0.6-2.0 ms slower, about as far apart as two runs of one build.
+
+The matrix ran three times, and all three passed whole: 296 tests in each
+configuration besides nerdctl's six, with 2 skipped, and 290 on WSL's
+kernel, with 8 skipped. `TestMemoryPlugged` at 16 vCPUs, which failed twice in nine of
+iteration 42's matrices, passed in each.

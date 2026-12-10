@@ -1506,3 +1506,65 @@
 - **Docker 29 pairs a random port's IPv4 and IPv6 bindings,** binding the
   second on the port the first got and trying again when it is taken;
   `docker port` lists both, and Docker Compose's `port` the first.
+
+- **Linux finds a PCI device added while it runs without PCI hotplug in
+  its kernel:** a write to `/sys/bus/pci/rescan` finds a function written
+  into an empty slot, assigns its BARs, gives it MSI-X vectors and probes
+  its driver, about 2.5 ms from the scan to the driver, on runwhp's 6.18
+  as on WSL's 6.6; a write to a device's `remove` unbinds its driver and
+  takes it away. Only function 0 of an empty slot will do, as Linux reads
+  a slot's multifunction bit once.
+- **Linux assigns a BAR it finds on a rescan itself,** in the first free
+  gap of the host bridge's window, rather than keep the address the
+  device was given, as it keeps those it finds as it boots: a function
+  given `0xd0040000` was moved to `0xd0020000` on 6.18 and to
+  `0xd001c000` on 6.6. A VMM must find a function's registers by where
+  its BAR is.
+- **A removed function that is still in configuration space is found
+  again by the next rescan,** at the same address: the VMM must take it
+  off the bus before anything rescans.
+- **A virtio interface's sysfs `device` link names the virtio device,**
+  `virtio7`, not the PCI function it is on; its class link,
+  `../../devices/pci0000:00/0000:00:03.0/virtio7/net/eth1`, runs through
+  both. A device's sysfs directory can outlast the write to its `remove`
+  a little.
+- **Mapping all of configuration space at boot costs nothing:** 1 MiB
+  of 0xff, committed and mapped, took a boot 166.8 ms against 166.2 for
+  the boot slots alone, 30 runs each, as the guest's reads of empty slots
+  no longer exit.
+- **Docker 29 renumbers nothing as a running container joins and leaves
+  networks:** an interface joined live gets the lowest `eth` free, so a
+  network left and joined again gets its name back, and `eth0` comes back
+  once all are gone. The default route goes through the first network,
+  by name, that is not internal, chosen again on each change; published
+  ports keep answering through it, and with no network left `docker port`
+  is empty. `/etc/hosts` gains a line on a connect and loses it on a
+  disconnect; `resolv.conf` stays. A paused container is connected and
+  disconnected as a running one.
+- **virtio-mem does not use `memmap_on_memory`:** Linux 6.18's driver adds
+  its memory with `MHP_MERGE_RESOURCE | MHP_NID_IS_MGID` alone, so a
+  block's `struct page`s come from the guest's other memory whatever the
+  boot parameter says.
+- **`--debug` hides the memory-growth kill it was turned on to catch:** a
+  reproducer that killed 2 of 20 fills killed none of 93 with `--debug`,
+  whose console output goes to the host through a UART, an exit a byte.
+- **A guest that grows keeps back more than it plugs:** memory virtio-mem
+  plugs goes to the Movable zone, and each zone under it keeps back from
+  pages that could have come from Movable part of what is above it, its
+  `protection` in `/proc/zoneinfo`: Normal 1/32 of it, DMA32 and DMA
+  1/256. A guest booted on 256 MiB kept back 58 MiB at 1.9 GiB, and 83
+  MiB at 2.4 GiB, with its high watermarks, which `MemAvailable` already
+  leaves out, but a `memory.high` held under `MemTotal` did not.
+- **`memory.high` lets a writer well past it:** Linux 6.18 delays a task
+  over `memory.high` by 64·f² seconds each time it returns to user space,
+  f being how far over it the cgroup is, and not at all while that is
+  under 10 ms, f under 1.25 %; a writer whose pages cannot be reclaimed,
+  as tmpfs's cannot without swap, goes about 3 % over before it is held.
+- **A writer starved of the host's processors looks idle:** under two
+  guests keeping 16 vCPUs busy each, a fill in a third 16-vCPU guest wrote
+  about 130 MiB in 32 s, so its guest had half its memory available in
+  three reports in a row, and runwhp took memory back under it.
+- **A CLI that waits for a lock it knows is held pays for it:** `network
+  connect` on a running container took 300 ms, 200 of them waiting for
+  the container's lock, which its runwhp holds while it runs, before
+  asking that runwhp; the change itself took 16-18 ms.

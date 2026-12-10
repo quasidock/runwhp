@@ -237,17 +237,31 @@
   loss.
 - At 16 vCPUs, under the e2e matrix's load, a container filling 2 GiB
   of tmpfs in a guest that boots on 256 MiB was killed twice in nine
-  matrices, the guest at 2408 MiB, as if memory was plugged too late: the
-  writer outran `memory.high`'s headroom. It happened once in 37 runs of
-  the test outside the matrix, alone or beside others, in none of 33
-  fills by hand, four writers at once among them, and in none of
-  iteration 41's twenty matrices, before iteration 42 added tests to
-  the mix. A guest's kernel log cannot be read from a container, so the test
-  now prints the guest's and the container's OOM counts and its memory
-  when it happens. One suspect is unproven: a memory block's `struct
-  page`s are allocated from the guest's own memory as it comes online,
-  which a full guest may not have; `memory_hotplug.memmap_on_memory=1`,
-  which the kernel has, would put them in the block, and is not on.
+  of iteration 42's matrices. Iteration 43's reproducer,
+  `TestMemoryPluggedStress`, killed 2 of its first 20 fills beside two
+  guests keeping 16 vCPUs busy, and none of 93 with `--debug`, whose
+  console output slows the guests. Logged without `--debug`, each kill
+  was the guest's own OOM killer, for one of four reasons, now fixed: a
+  crossing of `memory.high` while a plug was on its way was dropped; the
+  kernel keeps back from the container's pages part of each zone under
+  the one memory is plugged into, 58 MiB at 1.9 GiB, which `memory.high`
+  was not held under; a writer goes about 3 % past `memory.high` before
+  the kernel holds it, more than the 128 MiB of headroom left; and a
+  writer starved of the host's processors let the guest seem idle, so
+  the host unplugged under it, and init, which read the guest's memory
+  every 10 s, left `memory.high` over what it then had. Since, none of 60
+  fills was killed. A container whose fill outruns the plugs can still
+  be throttled for a while, and one that is idle for 30 s and then fills
+  memory faster than the guest grows waits for it. The `memmap_on_memory`
+  suspect is gone: virtio-mem does not use it.
+- Twice under that load, a 16-vCPU container took 10 minutes and more to
+  start, until the test gave up on it. The first time, with `--debug`,
+  one vCPU waited for the others to answer an IPI, and fast MMIO exits
+  took 316 ms on average, as if one took minutes; the second time, without
+  it, the container's runwhp had not got as far as the guest. It was not
+  seen again in 60 starts so loaded. A container in the background that
+  has not started 30 s after its boot began now logs every goroutine's
+  stack, what each vCPU is doing, and the console's last lines.
 - A `--rm` container whose runwhp died is removed, with its anonymous
   volumes, only when something lists the containers.
 - A runwhp did not end once, in iteration 36's e2e matrix: `run --rm
@@ -263,9 +277,17 @@
   after 10 minutes and leave a minidump of it in `out/e2e-hangs`, and
   runwhp logs what Windows answers as it deletes the partition and frees
   the guest's memory.
-- `network connect` and `disconnect` refuse a running container: its VM
-  cannot take or give up a network device while it runs. A created
-  container's VM is booted again for them.
+- A running container joins and leaves networks only if it started on a
+  user-defined network: one that started off every network, after a
+  `network disconnect` while it was stopped, is refused until it is
+  restarted. Each network joined while a container runs takes a PCI slot
+  of its own, of the 31 a guest has, where those it boots with share
+  slots eight to one. `--sysctl`s naming an interface are not applied to
+  an interface joined while the container runs. A device init may still
+  hold after a change failed, as when it did not answer, stays on the
+  guest's bus, unused, until the container stops. A random host port is
+  bound anew, perhaps elsewhere, when a container that had no network
+  beyond its containers joins one again.
 - `network create` takes no `--ipv6`, no driver but `bridge` and no IPAM
   driver but `default`. Of the bridge's options it honours the MTU,
   `host_binding_ipv4`, `enable_icc` and `container_iface_prefix`, and

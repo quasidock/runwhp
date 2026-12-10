@@ -784,8 +784,8 @@ other, by name, alias or address, as on a Docker network:
 | `network inspect NETWORK...` | Describe networks as JSON, in the shape of `docker network inspect`, with the containers running on them |
 | `network rm NETWORK...` | Remove networks no container is running on |
 | `network prune [-f]` | Remove every network no container is running on; `system prune` does too |
-| `network connect [--alias NAME]... [--ip ADDRESS] NETWORK CONTAINER` | Put a container that is not running on a network |
-| `network disconnect NETWORK CONTAINER` | Take a container that is not running off a network |
+| `network connect [--alias NAME]... [--ip ADDRESS] NETWORK CONTAINER` | Put a container on a network, at once if it runs |
+| `network disconnect NETWORK CONTAINER` | Take a container off a network, at once if it runs |
 
 `run` and `create` take `--network NAME` more than once, Docker's long
 form `--network name=NAME,alias=ALIAS,ip=ADDRESS`, and `--network-alias`
@@ -855,13 +855,25 @@ their own addresses. 200 MB crosses in about 0.15 s, and a ping takes
 about 1 ms, the time to wake two guests rather than one; see
 [Iteration 36 results](docs/status.md#iteration-36-results).
 
-**Connecting.** A VM cannot take a new network device while it runs, so
-`network connect` and `disconnect` refuse a running container. A stopped
-one is changed for its next start; a created one, whose VM already waits
-to start, is booted again at once, in about 0.4 s; one waiting to start
-again under its restart policy starts so. Off its last network, a
-container has loopback alone, as with Docker. A container keeps the names
-of its networks: one that was removed fails its start, as with Docker.
+**Connecting.** `network connect` and `disconnect`, runwhp's, Docker's
+and Compose's, change a running container's networks at once, paused or
+not, as with Docker, in about 95 ms from the CLI. runwhp puts a network
+device on the guest's PCI bus, and init has the kernel find it by
+rescanning the bus, which needs no PCI hotplug in the kernel, so WSL's
+kernel does it too; to leave, init has the kernel let go of the device
+before runwhp takes it away. The new interface is named as Docker names
+it, the lowest `eth` free, and `/etc/hosts` names the container at its
+new address. The default route, the embedded DNS server's upstream and
+the published ports follow the container's first network, by name, that
+is not internal, as they do with Docker: off every such network the
+container has neither route nor ports, and gets them back as it joins
+one. A stopped container is changed for its next start, when its
+interfaces are named in its networks' order again; a created one, whose
+VM already waits to start, is booted again at once, in about 0.4 s; one
+waiting to start again under its restart policy starts so. Off its last
+network, a container has loopback alone, as with Docker. A container
+keeps the names of its networks: one that was removed fails its start,
+as with Docker.
 
 ### Host files
 
