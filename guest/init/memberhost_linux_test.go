@@ -9,6 +9,7 @@ import (
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -98,6 +99,62 @@ func TestMemberDevices(t *testing.T) {
 		if isPartitionOf(c.name, c.disk) != c.want {
 			t.Errorf("isPartitionOf(%s, %s)", c.name, c.disk)
 		}
+	}
+}
+
+// A rescan waits for the devices the kernel let go of to have left the
+// bus, as the host says, or for unplugWait.
+func TestRescanWaitsForUnplugged(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "bus/pci"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rescan := filepath.Join(dir, "bus/pci/rescan")
+	if err := os.WriteFile(rescan, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &hotplug{sys: openPath(t, dir), root: -1}
+	rescanned := func() bool {
+		b, _ := os.ReadFile(rescan)
+		return string(b) == "1"
+	}
+
+	left("0000:00:02.0")
+	left("0000:00:03.0")
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		unplugged([]string{"0000:00:02.0"})
+		time.Sleep(50 * time.Millisecond)
+		unplugged([]string{"0000:00:03.0"})
+	}()
+	start := time.Now()
+	if err := h.rescan(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 100*time.Millisecond || d >= unplugWait {
+		t.Errorf("rescanned after %v, not once both had left", d)
+	}
+	if !rescanned() {
+		t.Error("did not rescan")
+	}
+
+	// The host never says: the rescan goes ahead after unplugWait.
+	defer func(w time.Duration) { unplugWait = w }(unplugWait)
+	unplugWait = 100 * time.Millisecond
+	os.WriteFile(rescan, nil, 0o644)
+	left("0000:00:04.0")
+	start = time.Now()
+	if err := h.rescan(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < unplugWait {
+		t.Errorf("rescanned after %v, before unplugWait", d)
+	}
+	leaving.Lock()
+	n := len(leaving.addrs)
+	leaving.Unlock()
+	if n != 0 || !rescanned() {
+		t.Errorf("after unplugWait: %d still leaving, rescanned %v", n, rescanned())
 	}
 }
 

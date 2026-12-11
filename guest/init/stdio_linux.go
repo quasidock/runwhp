@@ -470,6 +470,10 @@ func (c *controller) listen(port *os.File) {
 				c.send(guestspec.Event{Network: &reply})
 			}()
 		}
+		if len(m.Unplugged) > 0 {
+			// Before any later change or member, which may rescan.
+			unplugged(m.Unplugged)
+		}
 		if mm := m.Member; mm != nil {
 			// Its devices take a while to appear, and it to start.
 			go c.member(mm)

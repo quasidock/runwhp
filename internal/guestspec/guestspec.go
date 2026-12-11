@@ -488,6 +488,10 @@ type Control struct {
 	// with an Event whose Member has the same Seq, and says when a member
 	// has ended in an Event of its own.
 	Member *Member `json:"member,omitempty"`
+	// Unplugged says the host has taken the devices at these PCI addresses
+	// off the bus, which init's kernel let go of: init rescans the bus only
+	// once those it let go of have left it.
+	Unplugged []string `json:"unplugged,omitempty"`
 }
 
 // Freeze asks init to freeze or thaw the container's processes, and is

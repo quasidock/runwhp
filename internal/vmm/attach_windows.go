@@ -461,7 +461,7 @@ func (s *Supervisor) Control(m guestspec.Control) {
 	if m.Signal > 0 && m.Signal <= 64 {
 		out.Signal, out.Group = m.Signal, m.Group
 	}
-	if b := s.current(); out != (guestspec.Control{}) && b != nil && b.proxy.listening() {
+	if b := s.current(); (out.Rows > 0 || out.Signal > 0) && b != nil && b.proxy.listening() {
 		b.proxy.queue.send(out)
 	}
 }

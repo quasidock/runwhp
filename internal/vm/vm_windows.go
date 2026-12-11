@@ -575,6 +575,17 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 type Probe struct {
 	mu sync.Mutex
 	m  *machine
+	// removed, set with OnRemoved, is told of each device RemoveDevice
+	// takes off the bus.
+	removed func(PCIAddress)
+}
+
+// OnRemoved has f told of each device RemoveDevice takes off the bus, as
+// soon as the guest can no longer find it there. f must not block.
+func (p *Probe) OnRemoved(f func(PCIAddress)) {
+	p.mu.Lock()
+	p.removed = f
+	p.mu.Unlock()
 }
 
 // Usage is what a guest has used of the host.
@@ -664,6 +675,9 @@ func (p *Probe) RemoveDevice(a PCIAddress) error {
 	m.devMu.Unlock()
 	if err != nil {
 		return err
+	}
+	if p.removed != nil {
+		p.removed(a)
 	}
 	t := f.Transport()
 	if d, ok := t.Device().(drainer); ok {

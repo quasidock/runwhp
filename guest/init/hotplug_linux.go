@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -66,6 +67,66 @@ func openHotplug(spec *guestspec.Spec) {
 // hotplugWait is how long a device takes at most to appear, as its driver
 // probes it, and to go.
 const hotplugWait = 5 * time.Second
+
+// A device the kernel let go of stays on the bus until the host takes it
+// off, which it does once init has said so. A rescan meanwhile, for another
+// change or member, would have the kernel find it again, bind a driver to
+// it and move other devices' registers: so a rescan first waits for the
+// host to have taken off what the kernel let go of, which it says with
+// Control.Unplugged, for at most unplugWait, a variable for tests.
+var unplugWait = 2 * time.Second
+
+// leaving are the devices the kernel let go of that the host has not yet
+// said are off the bus, by address.
+var leaving = struct {
+	sync.Mutex
+	addrs   map[string]bool
+	changed chan struct{} // closed, and replaced, as addrs shrinks
+}{addrs: map[string]bool{}, changed: make(chan struct{})}
+
+// left notes that the device at bdf, which the kernel let go of, is to
+// leave the bus.
+func left(bdf string) {
+	leaving.Lock()
+	leaving.addrs[bdf] = true
+	leaving.Unlock()
+}
+
+// unplugged notes that the host has taken the devices at addrs off the bus.
+func unplugged(addrs []string) {
+	leaving.Lock()
+	defer leaving.Unlock()
+	for _, a := range addrs {
+		delete(leaving.addrs, a)
+	}
+	close(leaving.changed)
+	leaving.changed = make(chan struct{})
+}
+
+// rescan has the kernel look for new devices on the bus, once those it let
+// go of have left it.
+func (h *hotplug) rescan() error {
+	deadline := time.After(unplugWait)
+	for {
+		leaving.Lock()
+		n, changed := len(leaving.addrs), leaving.changed
+		if n == 0 {
+			leaving.Unlock()
+			break
+		}
+		leaving.Unlock()
+		select {
+		case <-changed:
+			continue
+		case <-deadline:
+		}
+		leaving.Lock()
+		logf("the host has not taken the devices at %v off the bus after %v: rescanning", slices.Sorted(maps.Keys(leaving.addrs)), unplugWait)
+		clear(leaving.addrs)
+		leaving.Unlock()
+	}
+	return h.write("bus/pci/rescan")
+}
 
 // changeNetwork makes the change c asks for, and answers it.
 func changeNetwork(c *guestspec.NetworkChange) guestspec.NetworkChange {
@@ -129,7 +190,7 @@ func (h *hotplug) add(n *guestspec.Network) (name string, present bool, err erro
 	}
 	iface, ok := byMAC(mac)
 	if !ok {
-		if err := h.write("bus/pci/rescan"); err != nil {
+		if err := h.rescan(); err != nil {
 			return "", false, fmt.Errorf("the guest's kernel cannot rescan its PCI bus: %w", err)
 		}
 		found := poll(hotplugWait, func() bool {
@@ -279,7 +340,11 @@ func (h *hotplug) release(bdf string) (present bool) {
 		logf("removing %s: %v", bdf, err)
 		return h.exists(bdf)
 	}
-	return !poll(hotplugWait, func() bool { return !h.exists(bdf) })
+	if !poll(hotplugWait, func() bool { return !h.exists(bdf) }) {
+		return true
+	}
+	left(bdf)
+	return false
 }
 
 // exists reports whether the kernel has a device at bdf.

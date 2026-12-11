@@ -358,6 +358,12 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	// Init says when it has nothing left to do: what the container wrote
 	// has reached the host, and the rest is the kernel's reset.
 	status.onFinal = func() { handles.probe.Stop("init is done") }
+	// Init rescans the bus only once what its kernel let go of has left it.
+	handles.probe.OnRemoved(func(a vm.PCIAddress) {
+		if !proxy.queue.send(guestspec.Control{Unplugged: []string{a.String()}}) {
+			logf("telling init the device at %s left the bus: its control queue is full", a)
+		}
+	})
 	booted := false
 	status.onBooted = func() {
 		handles.probe.BootDone()

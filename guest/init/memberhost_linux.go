@@ -291,7 +291,7 @@ func (h *hotplug) find(pci []string) error {
 	if bound() {
 		return nil
 	}
-	if err := h.write("bus/pci/rescan"); err != nil {
+	if err := h.rescan(); err != nil {
 		return fmt.Errorf("the guest's kernel cannot rescan its PCI bus: %w", err)
 	}
 	if !poll(hotplugWait, bound) {
