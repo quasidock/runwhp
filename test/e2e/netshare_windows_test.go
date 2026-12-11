@@ -207,6 +207,10 @@ func TestNetworkContainerRefusals(t *testing.T) {
 	if r := cli(t, "start", b); r.code == 0 || !strings.Contains(r.stderr, "cannot join network namespace of a non running container") {
 		t.Errorf("start with its host stopped: %+v", r)
 	}
+	// It stays created, with why, as Docker's does.
+	if s := stateOf(t, b); s.Status != "created" || !strings.Contains(s.Error, "cannot join network namespace of a non running container") {
+		t.Errorf("after its start failed: %+v", s)
+	}
 	n := newNetwork(t)
 	if r := cli(t, "network", "connect", n, b); r.code == 0 || !strings.Contains(r.stderr, "container sharing network namespace with another container or host cannot be connected to any other network") {
 		t.Errorf("network connect: %+v", r)

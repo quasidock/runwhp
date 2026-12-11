@@ -82,6 +82,10 @@ func TestParkStart(t *testing.T) {
 	if st := s.status(); st != container.Created {
 		t.Errorf("after a start that failed: %s", st)
 	}
+	// As Docker's daemon records a start that failed.
+	if c, err := s.store.Get(s.rec.ID); err != nil || c.State.ExitCode != 128 || c.State.Error != "volume data is in use by container db: restart it" {
+		t.Errorf("recorded after a start that failed: %+v, %v", c.State, err)
+	}
 	if b := s.current(); b.toStart {
 		t.Error("a later boot counts as the start's")
 	}
@@ -94,6 +98,44 @@ func TestParkStart(t *testing.T) {
 	}()
 	if rep := s.Start(); !rep.OK || rep.Status != container.Running {
 		t.Errorf("start, free: %+v", rep)
+	}
+	s.mu.Lock()
+	st := s.state
+	s.mu.Unlock()
+	if st.ExitCode != 0 || st.Error != "" {
+		t.Errorf("running, it keeps the failed start's exit code or error: %+v", st)
+	}
+}
+
+// TestHostDownEnds ends the boots of a member whose host does not run, as
+// Docker's daemon ends a start that failed: one that ran before keeps how it
+// last ended, and one that never ran gets 128; both get why.
+func TestHostDownEnds(t *testing.T) {
+	down := hostDown{container.HostNotRunning("web", "exited")}
+	for _, c := range []struct {
+		name     string
+		code     int
+		finished time.Time
+		want     int
+	}{
+		{"ran before", 137, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 137},
+		{"never ran", 0, time.Time{}, 128},
+	} {
+		s := testSupervisor(t, "no")
+		s.state.ExitCode, s.state.FinishedAt = c.code, c.finished
+		b := s.beginBoot(&SignalProxy{stop: func() {}, queue: newControlQueue(), logf: t.Logf})
+		if restart, _ := s.endBoot(b, 125, down); restart {
+			t.Errorf("%s: restarted", c.name)
+		}
+		s.mu.Lock()
+		st := s.state
+		s.mu.Unlock()
+		if st.ExitCode != c.want || st.Error != down.Error() || st.Status != container.Stopped {
+			t.Errorf("%s: %+v, want exit %d and %q", c.name, st, c.want, down.Error())
+		}
+		if !c.finished.IsZero() && !st.FinishedAt.Equal(c.finished) {
+			t.Errorf("%s: finished at %v, want %v as before", c.name, st.FinishedAt, c.finished)
+		}
 	}
 }
 

@@ -364,6 +364,9 @@ func (s *Supervisor) started(b *vmBoot, pid int) {
 	now := time.Now()
 	s.updateLater(func(st *container.State) {
 		st.Status, st.GuestPid, st.StartedAt = container.Running, pid, now.UTC()
+		// As Docker's daemon has a running container, with no exit code or
+		// error of a start that failed before.
+		st.ExitCode, st.Error = 0, ""
 		b.startedAt, s.armed = now, true
 	})
 	close(b.running)
@@ -386,11 +389,19 @@ func (s *Supervisor) endBoot(b *vmBoot, code int, err error) (restart bool, dela
 		// A member stopped as it waited for its host never ran: it ends as
 		// it last ended.
 		waited := errors.Is(err, errWaitStopped)
-		if !waited {
+		// A member whose host does not run did not start, and keeps how it
+		// last ended, as Docker's does.
+		down := isHostDown(err)
+		if !waited && !down {
 			st.FinishedAt, st.ExitCode, st.Error = now.UTC(), code, ""
 		}
 		switch {
 		case waited:
+		case down:
+			failedStart(st, err)
+			if st.FinishedAt.IsZero() {
+				st.FinishedAt = now.UTC()
+			}
 		case b.hardStopped != "":
 			st.ExitCode, st.Error = guestspec.ExitSignalBase+guestspec.SIGKILL, b.hardStopped
 		case errors.Is(err, context.Canceled):
@@ -713,11 +724,17 @@ func (s *Supervisor) unpark(toStart bool) (*vmBoot, container.Reply) {
 	b.toStart = b.toStart || toStart
 	s.bootAgain(b)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if b = s.cur; b.parked != nil && s.state.Status == container.Created {
-		return b, container.Reply{Error: b.parked.Error(), ExitCode: guestspec.ExitRuntime}
+	b = s.cur
+	held := b.parked
+	if held == nil || s.state.Status != container.Created {
+		s.mu.Unlock()
+		return b, container.Reply{OK: true}
 	}
-	return b, container.Reply{OK: true}
+	s.mu.Unlock()
+	if toStart {
+		s.update(func(st *container.State) { failedStart(st, held) })
+	}
+	return b, container.Reply{Error: held.Error(), ExitCode: guestspec.ExitRuntime}
 }
 
 // heldElsewhere reports whether err says that a container could not boot for
@@ -744,6 +761,20 @@ func (s *Supervisor) park(b *vmBoot, err error) bool {
 		b.vm = nil
 	})
 	return true
+}
+
+// exitUnknown is the exit code Docker's daemon gives a container that
+// could not be started and had none.
+const exitUnknown = 128
+
+// failedStart records in st that a start failed with err, as Docker's
+// daemon records one: why, and exitUnknown for an exit code if it had
+// none.
+func failedStart(st *container.State, err error) {
+	st.Error = err.Error()
+	if st.ExitCode == 0 {
+		st.ExitCode = exitUnknown
+	}
 }
 
 // nextBoot returns the boot that took the place of b, a created container's
