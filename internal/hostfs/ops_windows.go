@@ -400,6 +400,9 @@ func (fs *FS) unlink(parent uint64, name string, dir bool) error {
 	if err != nil {
 		return errno(err)
 	}
+	// Windows may note the removal in the file's change time, which a stat
+	// by name racing it would see: the file is the guest's until it is gone.
+	defer fs.mineFile(st.key, strings.ToLower(string(target)))()
 	isDir := st.isDir() && !st.isLink()
 	switch {
 	case dir && !isDir:
@@ -472,6 +475,9 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 	if err != nil {
 		return errno(err)
 	}
+	// ReFS notes a rename in the file's change time, which a stat by name
+	// racing it sees: the file is the guest's until it has moved.
+	defer fs.mineFile(st.key, strings.ToLower(string(src)))()
 	if st.isDir() {
 		fs.drainCloses() // Windows will not move a directory with a file in it open
 	}

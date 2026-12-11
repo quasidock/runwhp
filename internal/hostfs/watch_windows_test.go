@@ -4,6 +4,7 @@ package hostfs
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,6 +151,45 @@ func TestWatchOwnChanges(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	os.WriteFile(filepath.Join(dir, "both"), []byte("host"), 0o644)
 	expect(t, c, guestspec.WatchModify, "both")
+}
+
+// The guest writes to a file, then moves it and removes it, as an editor
+// saving through a temporary name does, many times: a record of the write
+// statted as the move or the removal runs sees the change time either sets,
+// on ReFS, which is the guest's too.
+func TestWatchOwnMoveRace(t *testing.T) {
+	dir := testDir(t)
+	fs := newFS(t, Share{Path: dir})
+	share := walk(t, fs, "0")
+	c := watching(t, fs)
+	for i := range 300 {
+		name, sub := fmt.Sprintf("mine%d", i), fmt.Sprintf("dd%d", i)
+		e, fh, err := fs.Create(ctx, share.Node, name, fuse.OWronly, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fs.Write(ctx, e.Node, fh, 0, []byte("x\n"))
+		fs.Release(e.Node, fh)
+		if fh, err = fs.Open(ctx, e.Node, fuse.OWronly|fuse.OAppend); err != nil {
+			t.Fatal(err)
+		}
+		fs.Write(ctx, e.Node, fh, 2, []byte("y\n"))
+		fs.Release(e.Node, fh)
+		d, err := fs.Mkdir(ctx, share.Node, sub, 0o755)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fs.Rename(ctx, share.Node, name, d.Node, "m", 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := fs.Unlink(ctx, d.Node, "m"); err != nil {
+			t.Fatal(err)
+		}
+		if err := fs.Rmdir(ctx, share.Node, sub); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quiet(t, c, 2500*time.Millisecond, "the guest's own changes")
 }
 
 func TestWatchFileShare(t *testing.T) {
