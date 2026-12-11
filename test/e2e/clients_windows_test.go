@@ -392,6 +392,24 @@ func TestDevcontainerCLI(t *testing.T) {
     volumes: ["..:/workspace"]
 `,
 		}
+		// VS Code's templates with a database put the dev container in the
+		// database's network, so that it reaches it on localhost.
+		cases["compose-sidecar"] = map[string]string{
+			".devcontainer/devcontainer.json": `{"dockerComposeFile": "compose.yaml", "service": "dev", "workspaceFolder": "/workspace"}`,
+			// A name of its own, as the compose case's project is the
+			// workspace folder's, which every case's is named alike.
+			".devcontainer/compose.yaml": `name: e2esidecar
+services:
+  dev:
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    volumes: ["..:/workspace"]
+    network_mode: service:db
+  db:
+    image: alpine:3.20
+    command: ["sh", "-c", "echo db-here > /s; exec nc -lk -p 5432 -e cat /s"]
+`,
+		}
 	}
 	// docker-outside-of-docker binds Docker's socket into the container,
 	// which reaches the API: the dev container's docker, as its own user
@@ -464,6 +482,9 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 		if name == "compose" {
 			d.run(ws, nil, d.docker, "compose", "-p", strings.ToLower(filepath.Base(ws))+"_devcontainer", "down", "-t", "0")
 		}
+		if name == "compose-sidecar" {
+			d.run(ws, nil, d.docker, "compose", "-p", "e2esidecar", "down", "-t", "0")
+		}
 	})
 	// The CLI renames a file of one fixed name in the temp directory, which
 	// another running at once may have open.
@@ -488,6 +509,14 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 			"; echo from-the-container > written; chmod 700 .devcontainer/devcontainer.json")
 	if user, ok := outcome["remoteUser"].(string); ex.code != 0 || !ok || !strings.Contains(ex.stdout, "Linux") || !strings.Contains(ex.stdout, user+"\n") {
 		t.Errorf("devcontainer exec: %+v", ex)
+	}
+	if name == "compose-sidecar" {
+		// The dev container reaches the database on localhost.
+		ex := d.run(ws, temp, node, js, "exec", "--workspace-folder", ws, "--docker-path", d.docker,
+			"sh", "-c", "for i in $(seq 50); do nc localhost 5432 </dev/null && break; sleep 0.2; done")
+		if ex.code != 0 || !strings.Contains(ex.stdout, "db-here\n") {
+			t.Errorf("the database on localhost: %+v", ex)
+		}
 	}
 	if name == "feature" && !strings.Contains(ex.stdout, "from-dockerfile") {
 		t.Errorf("the Dockerfile's image was not used: %q", ex.stdout)

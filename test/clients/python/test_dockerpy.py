@@ -110,6 +110,21 @@ def main():
         net.remove()
         vol.remove()
 
+    # A container in another's network reaches its server on localhost.
+    host = client.containers.run(ALPINE, ["sh", "-c", "echo shared > /s; exec nc -lk -p 80 -e cat /s"], detach=True,
+                                 name="pyhost")
+    try:
+        out = b""
+        deadline = time.time() + 20
+        while time.time() < deadline and out != b"shared\n":
+            out = client.containers.run(ALPINE, ["sh", "-c", "nc localhost 80 </dev/null || true"],
+                                        network_mode="container:" + host.id, remove=True)
+            if out != b"shared\n":
+                time.sleep(0.2)
+        check(out == b"shared\n", "a container in another's network: %r" % out)
+    finally:
+        host.remove(force=True)
+
 
 if __name__ == "__main__":
     try:
