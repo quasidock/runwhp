@@ -1,5 +1,18 @@
 # Status
 
+- **Iteration 45** (2026-12-12): another container's network through
+  the Engine API and Compose. The docker CLI, docker-py, the Docker
+  Compose plugin and the Dev Containers CLI make a container in
+  `container:NAME` mode, with Docker's texts and HTTP statuses, where
+  iteration 44 refused it; runwhp's own compose takes `network_mode:
+  service:NAME` and `container:NAME`, so a compose dev container in its
+  database's network comes up. A web made again makes its sidecar again,
+  and in runwhp's compose the sidecar follows its service through
+  `stop`, `start` and `restart`. A start that cannot join records why,
+  and 128, as Docker's; members joining one container at once no
+  longer fail or hang. The docker CLI's `run --rm` of a member takes
+  264 ms, 24 more than in a container of its own; `run` costs what it
+  did. See [Iteration 45 results](#iteration-45-results).
 - **Iteration 44** (2026-12-10): `--network container:NAME`. `run` and
   `create` give a container another's network, as Docker's do, where
   they refused it: it reaches NAME's servers on `localhost`, and has
@@ -4466,3 +4479,85 @@ each was taken apart:
   access violation in `ntdll.dll` inside `ExitProcess`, then Go's
   exception handler waiting for a lock no thread would let go of. It is
   in [Known gaps](gaps.md).
+
+## Iteration 45 results
+
+Iteration 45 took on what iteration 44 left out: `container:NAME` mode
+through the Engine API, and `network_mode: service:` and `container:` in
+Compose, with a sidecar that follows its service in runwhp's own compose,
+as the user chose.
+
+- **What Docker does.** Docker 29 in WSL was asked, through its API,
+  what it takes with `container:` mode and with which status it refuses
+  the rest, and Docker Compose 5.8 what it does to a sidecar as its
+  service is made again, restarted, stopped and started. The docker CLI,
+  docker-py and Docker Compose, run against runwhp's API, were found to
+  send the mode and nothing else that would conflict with it.
+  [Findings](findings.md) has both.
+- **The Engine API.** A create in `container:` mode goes where `run`'s
+  does, and gets the same refusals, now as 400s; an alias in the mode's
+  endpoint is refused and its other endpoints and MAC ignored, as
+  Docker's daemon does. A start answers 409 while the other container
+  does not run and 500 once it is gone, with Docker's words and without
+  runwhp's prefix; a restart says "Cannot restart container". A
+  container with `AutoRemove` whose start fails is removed, which the
+  docker CLI's `run --rm` waits for. A member without `-m` made through
+  the API or Compose shares its host's memory, as one made by `run`.
+- **A start that cannot join.** A member whose start fails stays
+  Created with the error in its state and 128 for an exit code, or keeps
+  the 137 it ended with, as Docker's; a start that succeeds clears both.
+- **Compose.** `service:NAME` becomes `container:` and the ID of NAME's
+  first container as the sidecar is made, and goes into its config hash,
+  so a NAME made again has its sidecars made again, after they are
+  stopped. A sidecar's `run` joins NAME as well, and with no NAME running
+  both fail with Docker Compose's text. In runwhp's compose, `stop`,
+  `start` and `restart` of NAME take its sidecars too, after it or
+  before, and `restart` goes service by service in dependency order with
+  the dependents that ask for it, as Docker Compose's does; the Docker
+  Compose plugin, which runwhp cannot change, leaves a sidecar stopped
+  after `stop` and `start` of NAME, as it does with Docker.
+- **Members joining at once.** Members joining one container four at a
+  time failed a round in two, and one hung: as a member ended, the guest's
+  kernel let go of its devices, and before the host had taken them off
+  the bus, another's join rescanned it and the kernel found them again,
+  bound them, moved other devices' registers, and held them for good. The
+  host now tells init as each device leaves the bus, and init rescans only
+  once those its kernel let go of have; 480 members joining four and eight
+  at a time all ran. A member's disk also counts as found only once it
+  opens: Linux lists a disk a moment before it can be opened, and a
+  member, whose disks come as its init looks, once found its layer in that
+  moment.
+
+| | Iteration 44 | Iteration 45 |
+| --- | --- | --- |
+| docker CLI `run --rm --network container:A alpine:3.20 true`, against `run --rm` | refused | 263.8 against 239.7 ms |
+| `compose up -d` of web and a sidecar, against web and a service of its own | refused | 338.4 against 298.3 ms |
+| `run --rm -m 512m alpine:3.20 true` | 161.9 ms | 162.5 ms |
+
+Medians of 30 (`out/bench/i45.sh docker`), 10 for compose and 100 for
+`run`, the builds interleaved. The targets, a member's docker CLI run
+within 45 ms of its own and `run` within 1.5 ms of iteration 44's, were
+met.
+
+The matrix ran five times, and its last three passed whole: 307 tests
+in each configuration besides nerdctl's six, with 2 skipped, and 300 on
+WSL's kernel, with 9 skipped. The two before failed:
+
+- `TestBindWatchOwnWrites` at one vCPU, as in iterations 29 to 34: a
+  container watching its own bind mount saw one of its writes twice. On
+  ReFS a rename sets the file's change time, and the watcher, statting
+  the write's record as the guest's rename ran, saw that later time
+  before the rename had marked the file as the guest's. A rename and a
+  removal now mark it from the start; a test that leaked 6 times in 300
+  leaks none in 3000.
+- `TestComposeSidecar`: a member's layer disk, listed but not yet open,
+  as above; and, looking for it, members joining at once.
+- `TestDevcontainerCLI` at one vCPU: apk, downloading the Common
+  Utilities feature's packages from Alpine's CDN, said `IO ERROR`, as in
+  iteration 41. 120 downloads from four guests of one vCPU at once failed
+  none. runwhp's network stack closes a connection that fails without a
+  word unless the VM's debug log is on, so which end failed is not known;
+  nothing was changed for it.
+
+In the third run, every test at 16 vCPUs waited 70 s at once, as in
+iterations 43 and 44, and none failed.

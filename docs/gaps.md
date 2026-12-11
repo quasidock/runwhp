@@ -321,10 +321,10 @@
   - It stops when NAME does, killed, with exit code 137, where Docker's
     goes on with loopback alone; one with a restart policy waits for NAME
     and joins it again, where Docker's is not restarted, and stays on
-    loopback, until it is restarted by hand.
-  - Docker's Engine API, and so the docker CLI and Compose (`container:`
-    and `service:` network modes), refuse it: runwhp's `run` and `create`
-    alone take it.
+    loopback, until it is restarted by hand. So Docker Compose's `stop`
+    and `start` of NAME, which leave such a service alone, leave it
+    stopped; runwhp's compose's `up`, `start` and `stop` of NAME take
+    the services in its network too, where Docker Compose's do not.
   - Its disks and shares take PCI slots of NAME's guest, which has 30
     free: two for its image and its writable layer, and one for each
     bind-mount share and volume. A container that would need more than
@@ -340,8 +340,6 @@
     within NAME's memory rather than adding to it.
   - A chain, `container:B` where B shares A's, records A's ID rather than
     B's.
-  - A container made with `create` while NAME does not run, and started
-    so, stays Created with exit code 125, where Docker's records 128.
   - Its init logs to NAME's guest's console, each line starting
     `runwhp-init m1:`, with its index, so its `--debug` output is in
     NAME's runwhp's log.
@@ -379,7 +377,9 @@
   `wait`, `scale`, `export`, `commit`, `publish` or `alpha`, and no
   animated progress: compose writes Docker Compose's plain progress lines,
   as it does when its output is not a console. `depends_on`'s `restart:
-  true` restarts nothing.
+  true` counts for `restart` alone: `up` making a service again restarts
+  none of the services that depend on it so, but those in its network,
+  which it makes again.
 - A foreground `compose run` of a service with `use_api_socket` gets
   Docker's socket but not the docker CLI's credentials, which `up` and
   `run -d` copy into the container before starting it: a foreground run

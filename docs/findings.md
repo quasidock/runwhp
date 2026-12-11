@@ -1609,3 +1609,35 @@
   time, so `runwhp exec ... | wc -c` in Git Bash read 6 MB/s. A member's
   streams, through its host's runwhp, cost nothing more: `exec` in a member
   and in its host took the same time.
+- **Docker's daemon looks only at the endpoint named as a `container:`
+  mode:** in Docker 29.10, a create's `EndpointsConfig` naming another
+  network, or a MAC address, is taken and ignored, while an alias in the
+  mode's own endpoint is refused with "invalid config for network
+  container:A: invalid endpoint settings:", and `container:` with no name
+  with "invalid container format container:<name|id>". A start answers 409
+  while A does not run, and 500 once A is gone; a restart says "Cannot
+  restart container B: " before why. A start that fails leaves its error
+  in the state, and 128 for an exit code only if there was none, so a B
+  that ran keeps its 137. The docker CLI, docker-py and Docker Compose 5.7
+  send `HostConfig.NetworkMode` and nothing more: no hostname, ports or
+  endpoints. The docker CLI's `run --rm` waits for the container's
+  removal, which Docker's daemon does itself when its start fails.
+- **Docker Compose resolves `network_mode: service:web` as it makes the
+  container:** to `container:` and the ID of web's first container, which
+  goes into the config hash, so a web made again has its sidecar made
+  again. Before it makes web again, it stops the sidecar; `restart web`
+  restarts the sidecar after web, as compose-go has the sidecar depend on
+  web with `restart: true`; `stop web` and `start web` leave the sidecar
+  alone, and `up --no-deps side` without web fails with "cannot share
+  network namespace with service web: container missing".
+- **Linux lists a disk before it can be opened:** `add_partition`, and
+  `add_disk` for the whole disk, add the device's sysfs directory and its
+  devtmpfs node, then register its number; an open between gets ENXIO.
+  A disk hot-plugged while something polls for its node can be found in
+  that moment.
+- **A PCI rescan finds what the kernel let go of, if it is still on the
+  bus:** writing `remove` takes a device out of the kernel only; until
+  the VMM takes it off the bus, `/sys/bus/pci/rescan` finds it again,
+  binds its driver and may move other devices' BARs to fit it.
+- **ReFS sets a file's change time on rename**, which a stat racing the
+  rename sees, by handle or by name.
