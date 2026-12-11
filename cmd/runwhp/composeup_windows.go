@@ -555,6 +555,12 @@ func (c *composeCtx) converge(ctx context.Context, plan *upPlan, o upOptions) er
 	}
 	return graph.InDependencyOrder(ctx, plan.project, func(ctx context.Context, name string, s types.ServiceConfig) error {
 		want := s.GetScale()
+		// A container that shares another service's network is made again
+		// with the container it shares it with, as Docker Compose hashes
+		// that container's ID with the service.
+		if resolved, err := c.sharedNetwork(s); err == nil {
+			s = resolved
+		}
 		hash := compose.ConfigHash(s)
 		have := map[int]*container.Container{}
 		var extra []*container.Container
@@ -588,9 +594,51 @@ func (c *composeCtx) converge(ctx context.Context, plan *upPlan, o upOptions) er
 	}, graph.WithMaxConcurrency(numCPU()))
 }
 
-// labelsFor are the labels Docker Compose gives a service's container.
-func (c *composeCtx) labelsFor(plan *upPlan, name string, number int) map[string]string {
-	s := plan.project.Services[name]
+// sharedNetwork is a service as its container is made: with network_mode
+// service:NAME resolved to container:ID, of NAME's first container, as
+// Docker Compose resolves it. A service whose network is its own, or a
+// container's, is as it is.
+func (c *composeCtx) sharedNetwork(s types.ServiceConfig) (types.ServiceConfig, error) {
+	dep, ok := strings.CutPrefix(s.NetworkMode, types.ServicePrefix)
+	if !ok {
+		return s, nil
+	}
+	cs, err := c.serviceContainers([]string{dep}, false)
+	if err != nil {
+		return s, err
+	}
+	first := firstContainer(cs)
+	if first == nil {
+		return s, fmt.Errorf("cannot share network namespace with service %s: container missing", dep)
+	}
+	s.NetworkMode = types.ContainerPrefix + first.ID
+	return s, nil
+}
+
+// firstContainer is the container of the lowest number among a service's
+// cs, or nil.
+func firstContainer(cs []*container.Container) *container.Container {
+	var first *container.Container
+	for _, ct := range cs {
+		if first == nil || numberOf(ct) < numberOf(first) {
+			first = ct
+		}
+	}
+	return first
+}
+
+// withSharedNetwork has spec, a service's, share the network s, as
+// sharedNetwork resolved it, names.
+func withSharedNetwork(spec *runSpec, s types.ServiceConfig) {
+	if strings.HasPrefix(s.NetworkMode, types.ContainerPrefix) {
+		spec.network.attach = []networkWant{{name: s.NetworkMode}}
+	}
+}
+
+// labelsFor are the labels Docker Compose gives a container of the service
+// s, as sharedNetwork resolved it.
+func (c *composeCtx) labelsFor(plan *upPlan, s types.ServiceConfig, number int) map[string]string {
+	name := s.Name
 	l := map[string]string{
 		compose.LabelProject: c.name, compose.LabelService: name, compose.LabelOneoff: "False",
 		compose.LabelConfigHash: compose.ConfigHash(s), compose.LabelImage: plan.imageIDs[name],
@@ -609,11 +657,19 @@ func (c *composeCtx) labelsFor(plan *upPlan, name string, number int) map[string
 func (c *composeCtx) createReplica(ctx context.Context, plan *upPlan, name string, i int, carried map[string]string, events bool) error {
 	spec := plan.specs[name]
 	spec.carriedVolumes = carried
-	spec.labels = withLabels(spec.labels, c.labelsFor(plan, name, i))
 	cname := compose.ContainerName(c.name, plan.project.Services[name], i)
 	if events {
 		c.event("Container", cname, "Creating")
 	}
+	s, err := c.sharedNetwork(plan.project.Services[name])
+	if err != nil {
+		if events {
+			c.event("Container", cname, "Error "+err.Error())
+		}
+		return err
+	}
+	withSharedNetwork(&spec, s)
+	spec.labels = withLabels(spec.labels, c.labelsFor(plan, s, i))
 	var creds []byte
 	if plan.project.Services[name].UseAPISocket {
 		var err error

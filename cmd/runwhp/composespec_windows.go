@@ -34,6 +34,7 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 	if s.memory, err = parseMemory(memory); err != nil {
 		return s, err
 	}
+	s.memoryDefault = memory == ""
 	if s.nanoCPUs, err = cpuTime(c.NanoCPUs, c.CPUQuota, c.CPUPeriod, numCPU()); err != nil {
 		return s, err
 	}
@@ -92,6 +93,10 @@ func networkOf(c compose.Container) (networkRequest, error) {
 	switch {
 	case c.NoNetwork:
 		r.attach = []networkWant{{name: network.None}}
+	case c.SharedNetwork != "":
+		// service:NAME is the container's to resolve as it is made, by
+		// withSharedNetwork.
+		r.attach = []networkWant{{name: c.SharedNetwork}}
 	case c.DefaultNetwork:
 	default:
 		for _, a := range c.Networks {

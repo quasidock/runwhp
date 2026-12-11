@@ -528,13 +528,19 @@ func (c *composeCtx) cmdRun(args []string) int {
 	var slug [32]byte
 	rand.Read(slug[:])
 	slugHex := hex.EncodeToString(slug[:])
-	l := c.labelsFor(plan, service, 0)
+	shared, err := c.sharedNetwork(s)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	l := c.labelsFor(plan, shared, 0)
 	l[compose.LabelOneoff], l[compose.LabelSlug] = "True", slugHex
 	spec, err := specOf(ct, l)
 	if err != nil {
 		errorf("%v", err)
 		return 1
 	}
+	withSharedNetwork(&spec, shared)
 	spec.env = append(spec.env, env...)
 	for _, lb := range labels {
 		k, v, _ := strings.Cut(lb, "=")

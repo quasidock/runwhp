@@ -46,10 +46,14 @@ type Container struct {
 	// Networks.
 	NoNetwork      bool
 	DefaultNetwork bool
-	Networks       []Attachment
-	Ports          []Port
-	Expose         []string // as --expose takes them
-	ExtraHosts     []string // NAME:IP, as --add-host takes them
+	// SharedNetwork is network_mode service:NAME or container:NAME: the
+	// container shares the network of that service's first container, or
+	// of that container, rather than joining networks.
+	SharedNetwork string
+	Networks      []Attachment
+	Ports         []Port
+	Expose        []string // as --expose takes them
+	ExtraHosts    []string // NAME:IP, as --add-host takes them
 	// DNS, DNSSearch and DNSOptions are dns, dns_search and dns_opt, as
 	// --dns, --dns-search and --dns-option take them.
 	DNS, DNSSearch, DNSOptions []string
@@ -169,8 +173,8 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		c.NoNetwork = true
 	case m == "bridge":
 		c.DefaultNetwork = true
-	case strings.HasPrefix(m, "container:") || strings.HasPrefix(m, "service:"):
-		refuse("network_mode "+m, "a container shares another's network with runwhp run and create only")
+	case strings.HasPrefix(m, types.ContainerPrefix) || strings.HasPrefix(m, types.ServicePrefix):
+		c.SharedNetwork = m
 	default:
 		refuse("network_mode "+m, "every container has a VM, and a network, of its own")
 	}
@@ -401,7 +405,7 @@ func pullPolicy(s types.ServiceConfig, pr *Problems) string {
 // networks fills a container's networks: each with the service's name as
 // an alias, as Docker Compose gives it, and the aliases links ask for.
 func networks(p *types.Project, s types.ServiceConfig, c *Container, pr *Problems) {
-	if c.NoNetwork || c.DefaultNetwork {
+	if c.NoNetwork || c.DefaultNetwork || c.SharedNetwork != "" {
 		return
 	}
 	var linkAliases []string

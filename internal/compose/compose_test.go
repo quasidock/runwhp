@@ -253,6 +253,30 @@ services:
 	}
 }
 
+// TestSharedNetworkMode translates network_mode service: and container:,
+// which joins no network of the project's.
+func TestSharedNetworkMode(t *testing.T) {
+	p, _ := project(t, map[string]string{"compose.yaml": `
+services:
+  web: {image: a}
+  side: {image: a, network_mode: "service:web"}
+  ext: {image: a, network_mode: "container:other"}
+`}, LoadOptions{})
+	var pr Problems
+	for name, want := range map[string]string{"side": "service:web", "ext": "container:other", "web": ""} {
+		c := Translate(p, p.Services[name], &pr)
+		if c.SharedNetwork != want || want != "" && len(c.Networks) != 0 {
+			t.Errorf("%s: %q, networks %+v", name, c.SharedNetwork, c.Networks)
+		}
+	}
+	if err := pr.Err(); err != nil {
+		t.Error(err)
+	}
+	if d := p.Services["side"].DependsOn["web"]; d.Condition != "service_started" || !d.Restart {
+		t.Errorf("side's dependency on web: %+v", d)
+	}
+}
+
 func TestRefused(t *testing.T) {
 	p, _ := project(t, map[string]string{"compose.yaml": `
 services:
@@ -286,9 +310,12 @@ secrets:
 		Translate(p, p.Services[name], &pr)
 	}
 	got := pr.Err().Error()
+	if strings.Contains(got, `"shares"`) {
+		t.Errorf("network_mode service: refused: %s", got)
+	}
 	for _, want := range []string{
 		`service "host": network_mode host is not supported`,
-		`service "shares": network_mode service:host is not supported: a container shares another's network with runwhp run and create only`,
+
 		`service "dev": devices is not supported`,
 		`service "gpu": gpus is not supported`,
 		`service "vf": volumes_from is not supported`,
