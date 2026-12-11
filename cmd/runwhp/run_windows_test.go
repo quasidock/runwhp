@@ -311,7 +311,7 @@ func TestParseNetworkFlags(t *testing.T) {
 		{networkFlags{modes: []string{"container:x"}, expose: []string{"80"}}, "conflicting options: port exposing and the container type network mode"},
 		{networkFlags{modes: []string{"container:x"}, dns: []string{"1.1.1.1"}}, "conflicting options: dns and the network mode"},
 		{networkFlags{modes: []string{"container:x"}, addHosts: []string{"h:1.2.3.4"}}, "conflicting options: custom host-to-IP mapping and the network mode"},
-		{networkFlags{modes: []string{"container:"}}, "name a container"},
+		{networkFlags{modes: []string{"container:"}}, "invalid network mode: invalid container format container:<name|id>"},
 		{networkFlags{modes: []string{"nosuch"}}, "network nosuch not found"},
 		{networkFlags{modes: []string{"front", "bridge"}}, "conflicting options: cannot attach both user-defined and non-user-defined network-modes"},
 		{networkFlags{modes: []string{"none", "front"}}, "conflicting options"},

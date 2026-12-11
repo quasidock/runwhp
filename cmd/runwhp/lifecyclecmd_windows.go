@@ -317,9 +317,30 @@ func startContainerIO(ctx context.Context, store *container.Store, ref string, o
 	}
 	if !rep.OK {
 		printConsole(rep.Console)
-		return fmt.Errorf("container %s: %w", c.Short(), container.ReplyError(rep))
+		return &startFailed{short: c.Short(), err: container.ReplyError(rep)}
 	}
 	return nil
+}
+
+// startFailed is why a container's runwhp did not start it, which names the
+// container for runwhp's own commands; the Engine API gives why alone, as
+// Docker's daemon does.
+type startFailed struct {
+	short string
+	err   error
+}
+
+func (e *startFailed) Error() string { return fmt.Sprintf("container %s: %v", e.short, e.err) }
+func (e *startFailed) Unwrap() error { return e.err }
+
+// apiStartError is err as the Engine API answers a start that failed with
+// it: without the container's name, where its runwhp said why.
+func apiStartError(err error) error {
+	var sf *startFailed
+	if errors.As(err, &sf) {
+		return sf.err
+	}
+	return err
 }
 
 // startAttached is start -a: it boots a stopped container to wait for its

@@ -19,6 +19,9 @@ var (
 	// ErrVolumeInUse: a volume the container needs is another's, which has
 	// its disk.
 	ErrVolumeInUse = errors.New("volume is in use")
+	// ErrHostGone: the container whose network a container shares is no
+	// more. It is an ErrNotRunning too, as such a container does not start.
+	ErrHostGone = fmt.Errorf("the container whose network it shares is gone: %w", ErrNotRunning)
 )
 
 type refusal struct {
@@ -38,7 +41,7 @@ func HostNotRunning(name, status string) error {
 // HostGone refuses to start a container that shares the network of one,
 // with the ID id, that is no more, as Docker words it.
 func HostGone(id string) error {
-	return Refuse(ErrNotRunning, "joining network namespace of container: No such container: %s", id)
+	return Refuse(ErrHostGone, "joining network namespace of container: No such container: %s", id)
 }
 
 // Refuse returns an error that reads as format says and is kind to
@@ -60,8 +63,10 @@ func ReplyError(rep Reply) error {
 	switch {
 	case strings.Contains(msg, ErrRunning.Error()):
 		return Refuse(ErrRunning, "%s", msg)
+	case strings.Contains(msg, "joining network namespace of container: "):
+		return Refuse(ErrHostGone, "%s", msg)
 	case strings.Contains(msg, "is not running"), strings.HasSuffix(msg, ErrNotRunning.Error()),
-		strings.Contains(msg, "of a non running container"), strings.HasPrefix(msg, "joining network namespace of container: "):
+		strings.Contains(msg, "of a non running container"):
 		return Refuse(ErrNotRunning, "%s", msg)
 	case strings.Contains(msg, "is already paused"):
 		return Refuse(ErrPaused, "%s", msg)

@@ -598,7 +598,17 @@ func (s *apiServer) postContainerStart(w http.ResponseWriter, r *http.Request) e
 		return conflict("container %s was run with --rm, and cannot be started again", c.Short())
 	}
 	if err := startContainerIO(r.Context(), s.containers, c.ID, false); err != nil {
-		return err
+		if c.Config.AutoRemove {
+			// Docker's daemon removes a --rm container whose start failed,
+			// which the docker CLI's run --rm waits for.
+			if removed, derr := deleteContainer(s.containers, c.ID, true, true); derr == nil {
+				for _, v := range removed {
+					s.emit(events.VolumeEventType, events.ActionDestroy, v, map[string]string{"driver": "local"})
+				}
+				s.execs.dropContainer(c.ID)
+			}
+		}
+		return apiStartError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -687,11 +697,16 @@ func (s *apiServer) postContainerRestart(w http.ResponseWriter, r *http.Request)
 	if c.Config.AutoRemove {
 		return conflict("container %s was run with --rm, and would be gone once stopped", c.Short())
 	}
+	// Docker's daemon words a restart that fails so, keeping the error's
+	// status.
+	failed := func(err error) error {
+		return fmt.Errorf("Cannot restart container %s: %w", r.PathValue("id"), err)
+	}
 	if err := s.stopEmitting(r, c, timeout, sig); err != nil {
-		return err
+		return failed(err)
 	}
 	if err := startContainerIO(r.Context(), s.containers, c.ID, false); err != nil {
-		return err
+		return failed(apiStartError(err))
 	}
 	if c, err := s.containers.Resolve(c.ID); err == nil {
 		s.emitContainer(c, "restart", nil)

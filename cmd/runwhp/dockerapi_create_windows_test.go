@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -19,6 +20,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	dnetwork "github.com/moby/moby/api/types/network"
 
+	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/network"
 )
@@ -270,7 +272,11 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 		{"cap-add", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NET_ADMIN", "SYS_BOOT"} }, "--cap-add SYS_BOOT"},
 		{"an unknown capability", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NOPE"} }, `unknown capability: "CAP_NOPE"`},
 		{"host network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "host" }, "--network host"},
-		{"container network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "container:x" }, "--network container:x is supported by runwhp run and create only"},
+		{"container network without a name", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "container:" }, "invalid network mode: invalid container format container:<name|id>"},
+		{"container network alias", func(r *dcontainer.CreateRequest) {
+			r.HostConfig.NetworkMode = "container:x"
+			r.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{"container:x": {Aliases: []string{"a"}}}}
+		}, "invalid config for network container:x: invalid endpoint settings:\nnetwork-scoped aliases are only supported for user-defined networks"},
 		{"dns over IPv6", func(r *dcontainer.CreateRequest) {
 			r.HostConfig.DNS = []netip.Addr{netip.MustParseAddr("2606:4700::1111")}
 		}, "IPv4 only"},
@@ -296,6 +302,90 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 		}
 		if httpStatus(err) != http.StatusBadRequest {
 			t.Errorf("%s: status %d", tc.name, httpStatus(err))
+		}
+	}
+}
+
+// TestSpecFromCreateSharedNetwork reads a create request for a container in
+// another's network as Docker's daemon does: the endpoint named as the mode
+// alone counts, and what conflicts with sharing is refused in Docker's words.
+func TestSpecFromCreateSharedNetwork(t *testing.T) {
+	root := t.TempDir()
+	shared := func(r *dcontainer.CreateRequest) {
+		r.HostConfig.NetworkMode = "container:x"
+		r.HostConfig.AutoRemove = false
+	}
+	req := createRun(t)
+	shared(&req)
+	req.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
+		"front":       {Aliases: []string{"a"}},
+		"container:x": {MacAddress: dnetwork.HardwareAddr{2, 0x42, 0xac, 0x11, 0, 9}},
+	}}
+	s, _, err := specFromCreate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.memoryDefault {
+		t.Error("no memory given, and not the default")
+	}
+	n, err := planNetwork(root, s.network)
+	if err != nil || n.mode != "container:x" || n.enabled || len(n.networks) != 0 {
+		t.Errorf("planned %+v, %v", n, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(*dcontainer.CreateRequest)
+		want string
+	}{
+		{"published", func(r *dcontainer.CreateRequest) {
+			r.HostConfig.PortBindings = dnetwork.PortMap{dnetwork.MustParsePort("80/tcp"): {{HostPort: "1234"}}}
+		}, "conflicting options: port publishing and the container type network mode"},
+		{"all published", func(r *dcontainer.CreateRequest) { r.HostConfig.PublishAllPorts = true }, "conflicting options: port publishing and the container type network mode"},
+		{"exposed", func(r *dcontainer.CreateRequest) {
+			r.Config.ExposedPorts = dnetwork.PortSet{dnetwork.MustParsePort("80/tcp"): {}}
+		}, "conflicting options: port exposing and the container type network mode"},
+		{"dns", func(r *dcontainer.CreateRequest) { r.HostConfig.DNS = []netip.Addr{netip.MustParseAddr("1.1.1.1")} }, "conflicting options: dns and the network mode"},
+		{"extra hosts", func(r *dcontainer.CreateRequest) { r.HostConfig.ExtraHosts = []string{"x:1.2.3.4"} }, "conflicting options: custom host-to-IP mapping and the network mode"},
+		{"ip", func(r *dcontainer.CreateRequest) {
+			r.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
+				"container:x": {IPAMConfig: &dnetwork.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.9")}}}}
+		}, "invalid config for network container:x: invalid endpoint settings:\nuser-specified IP address is supported on user-defined networks only"},
+	} {
+		req := createRun(t)
+		shared(&req)
+		tc.edit(&req)
+		s, _, err := specFromCreate(req)
+		if err == nil {
+			_, err = planNetwork(root, s.network)
+		}
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestSharedNetworkStatuses answers a container whose network's container
+// does not run as Docker's daemon does: a conflict while it is stopped, and a
+// server error once it is gone, as its runwhp words them.
+func TestSharedNetworkStatuses(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{container.HostNotRunning("web", "exited"), http.StatusConflict},
+		{container.HostGone("f93d"), http.StatusInternalServerError},
+		{fmt.Errorf("Cannot restart container b: %w", container.HostNotRunning("web", "exited")), http.StatusConflict},
+	} {
+		if got := httpStatus(c.err); got != c.want {
+			t.Errorf("%v: %d, want %d", c.err, got, c.want)
+		}
+		again := container.ReplyError(container.Reply{Error: c.err.Error()})
+		if got := httpStatus(again); got != c.want {
+			t.Errorf("%v, from a reply: %d, want %d", c.err, got, c.want)
+		}
+		if !errors.Is(again, container.ErrNotRunning) {
+			t.Errorf("%v, from a reply: not ErrNotRunning", c.err)
 		}
 	}
 }

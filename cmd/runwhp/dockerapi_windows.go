@@ -763,6 +763,10 @@ func httpStatus(err error) int {
 	switch {
 	case errors.As(err, &ae):
 		return ae.code
+	case errors.Is(err, container.ErrHostGone):
+		// Docker's daemon answers a start whose network's container is gone
+		// with a server error.
+		return http.StatusInternalServerError
 	case errors.Is(err, container.ErrNotFound), errors.Is(err, image.ErrNoSuchImage), errors.Is(err, image.ErrNotPresent),
 		errors.Is(err, network.ErrNotFound), errors.Is(err, volume.ErrNotFound):
 		return http.StatusNotFound

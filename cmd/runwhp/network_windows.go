@@ -311,7 +311,7 @@ func planSharedNetwork(root string, r networkRequest, n networkOptions) (network
 	}
 	ref := strings.TrimPrefix(w.name, container.NetworkContainerPrefix)
 	if ref == "" {
-		return n, fmt.Errorf("invalid network mode %s: name a container", w.name)
+		return n, errors.New("invalid network mode: invalid container format container:<name|id>")
 	}
 	n.hosts, n.hostGateway, n.enabled = nil, false, false
 	store := container.Open(root)

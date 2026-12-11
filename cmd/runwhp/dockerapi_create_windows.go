@@ -109,6 +109,7 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.memory, err = parseMemory(memory); err != nil {
 		return s, nil, badRequest("%v", err)
 	}
+	s.memoryDefault = memory == ""
 	nano := hc.NanoCPUs
 	if nano == 0 && hc.CPUCount > 0 {
 		nano = min(hc.CPUCount, 1e6) * 1e9
@@ -227,15 +228,31 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 	switch {
 	case mode == "host":
 		return networkRequest{}, badRequest("--network host is not supported: each container has a VM, and a network, of its own")
-	case strings.HasPrefix(mode, "container:"):
-		return networkRequest{}, badRequest("--network %s is supported by runwhp run and create only, not through Docker's Engine API", mode)
+	case mode == container.NetworkContainerPrefix:
+		return networkRequest{}, badRequest("invalid network mode: invalid container format container:<name|id>")
 	}
 	var endpoints map[string]*dnetwork.EndpointSettings
 	if nc != nil {
 		endpoints = nc.EndpointsConfig
 	}
+	if strings.HasPrefix(mode, container.NetworkContainerPrefix) {
+		// The container shares another's network: Docker's daemon looks
+		// only at the endpoint named as the mode, and ignores others and a
+		// MAC address.
+		want := "name=" + mode
+		if e := endpoints[mode]; e != nil {
+			if len(e.Aliases) > 0 {
+				return networkRequest{}, badRequest("invalid config for network %s: invalid endpoint settings:\nnetwork-scoped aliases are only supported for user-defined networks", mode)
+			}
+			if e.IPAMConfig != nil && e.IPAMConfig.IPv4Address.IsValid() {
+				want += ",ip=" + e.IPAMConfig.IPv4Address.String()
+			}
+		}
+		f.modes = []string{want}
+		endpoints = nil
+	}
 	names := make([]string, 0, len(endpoints)+1)
-	if mode != "" && mode != "default" {
+	if mode != "" && mode != "default" && len(f.modes) == 0 {
 		names = append(names, mode)
 	}
 	for name := range endpoints {
