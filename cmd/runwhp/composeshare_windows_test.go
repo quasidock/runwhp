@@ -3,6 +3,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -74,6 +75,32 @@ func TestSharedNetwork(t *testing.T) {
 		s := service("side", mode)
 		if got, err := c.sharedNetwork(s); err != nil || compose.ConfigHash(got) != compose.ConfigHash(s) {
 			t.Errorf("%q: %q, %v", mode, got.NetworkMode, err)
+		}
+	}
+}
+
+// TestMembersSelection selects what compose starts, stops and restarts with
+// a service: its members, and theirs; and for restart, what depends on it
+// with restart: true, as Docker Compose's restart selects.
+func TestMembersSelection(t *testing.T) {
+	side, vpn, app, db := service("side", "service:web"), service("vpn", "service:side"), service("app", ""), service("db", "")
+	side.DependsOn = types.DependsOnConfig{"web": {Condition: "service_started", Restart: true}}
+	vpn.DependsOn = types.DependsOnConfig{"side": {Condition: "service_started", Restart: true}}
+	app.DependsOn = types.DependsOnConfig{"web": {Condition: "service_started", Restart: true}, "db": {Condition: "service_started"}}
+	p := &types.Project{Services: types.Services{"web": service("web", ""), "side": side, "vpn": vpn, "app": app, "db": db}}
+	for _, c := range []struct {
+		got, want []string
+	}{
+		{membersOf(p, []string{"web"}), []string{"side", "vpn"}},
+		{membersOf(p, []string{"db"}), nil},
+		{withMembers(p, []string{"web"}), []string{"web", "side", "vpn"}},
+		{withMembers(p, nil), nil},
+		{restartSelection(p, []string{"web"}), []string{"web", "app", "side", "vpn"}},
+		{restartSelection(p, []string{"db"}), []string{"db"}},
+		{membersOf(nil, []string{"web"}), nil},
+	} {
+		if !slices.Equal(c.got, c.want) {
+			t.Errorf("got %q, want %q", c.got, c.want)
 		}
 	}
 }

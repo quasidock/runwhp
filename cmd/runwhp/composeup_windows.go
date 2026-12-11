@@ -171,7 +171,7 @@ type upPlan struct {
 
 func (c *composeCtx) up(ctx context.Context, second <-chan struct{}, o upOptions) int {
 	started := time.Now()
-	plan, err := c.plan(o.services, o.noDeps, o.scale)
+	plan, err := c.plan(withMembers(c.project, o.services), o.noDeps, o.scale)
 	if err != nil {
 		printErr(err)
 		return 1
@@ -562,6 +562,10 @@ func (c *composeCtx) converge(ctx context.Context, plan *upPlan, o upOptions) er
 			s = resolved
 		}
 		hash := compose.ConfigHash(s)
+		again := func(ct *container.Container) bool {
+			return !o.noRecreate && (o.forceRecreate || ct.Config.Labels[compose.LabelConfigHash] != hash ||
+				plan.imageIDs[name] != "" && ct.Config.Labels[compose.LabelImage] != plan.imageIDs[name])
+		}
 		have := map[int]*container.Container{}
 		var extra []*container.Container
 		for _, ct := range byService[name] {
@@ -574,6 +578,16 @@ func (c *composeCtx) converge(ctx context.Context, plan *upPlan, o upOptions) er
 		if err := c.removeAll(ctx, extra, o.timeout); err != nil {
 			return err
 		}
+		for _, ct := range have {
+			if again(ct) {
+				// As Docker Compose does, the containers that share the
+				// service's network stop before it is made again.
+				if err := c.stopMembers(ctx, name, o.timeout); err != nil {
+					return err
+				}
+				break
+			}
+		}
 		g, gctx := errgroup.WithContext(ctx)
 		for i := 1; i <= want; i++ {
 			ct := have[i]
@@ -581,10 +595,7 @@ func (c *composeCtx) converge(ctx context.Context, plan *upPlan, o upOptions) er
 				switch {
 				case ct == nil:
 					return c.createReplica(gctx, plan, name, i, nil, true)
-				case o.noRecreate:
-					return nil
-				case o.forceRecreate || ct.Config.Labels[compose.LabelConfigHash] != hash ||
-					plan.imageIDs[name] != "" && ct.Config.Labels[compose.LabelImage] != plan.imageIDs[name]:
+				case again(ct):
 					return c.recreate(gctx, plan, name, i, ct, o)
 				}
 				return nil
@@ -613,6 +624,97 @@ func (c *composeCtx) sharedNetwork(s types.ServiceConfig) (types.ServiceConfig, 
 	}
 	s.NetworkMode = types.ContainerPrefix + first.ID
 	return s, nil
+}
+
+// membersOf are the services of p that share the network of one of
+// services, as network_mode service: has them, and of those, and so on:
+// each ends with its host's guest.
+func membersOf(p *types.Project, services []string) []string {
+	if p == nil {
+		return nil
+	}
+	in := map[string]bool{}
+	for _, s := range services {
+		in[s] = true
+	}
+	var out []string
+	for more := true; more; {
+		more = false
+		for _, name := range slices.Sorted(maps.Keys(p.Services)) {
+			host, ok := strings.CutPrefix(p.Services[name].NetworkMode, types.ServicePrefix)
+			if ok && in[host] && !in[name] {
+				in[name], more = true, true
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
+// withMembers is services and their members, which runwhp's compose starts
+// and stops with them, as a member ends with its host's guest, where
+// Docker's goes on with loopback alone. No service named is all of them.
+func withMembers(p *types.Project, services []string) []string {
+	if len(services) == 0 {
+		return services
+	}
+	return append(slices.Clone(services), membersOf(p, services)...)
+}
+
+// stopMembers stops the running containers of the services that share the
+// network of the service name.
+func (c *composeCtx) stopMembers(ctx context.Context, name string, timeout int) error {
+	members := membersOf(c.project, []string{name})
+	if len(members) == 0 {
+		return nil
+	}
+	cs, err := c.serviceContainers(members, false)
+	if err != nil {
+		return err
+	}
+	var running []*container.Container
+	for _, ct := range cs {
+		if ct.State.Active() {
+			running = append(running, ct)
+		}
+	}
+	return c.stopServices(ctx, running, timeout, nil)
+}
+
+// restartSelection is what compose restart restarts of services, as Docker
+// Compose selects it: them, and the services that depend on one of them
+// with restart: true, as network_mode service: does, and so on; and their
+// members. No service named is all of them.
+func restartSelection(p *types.Project, services []string) []string {
+	if p == nil || len(services) == 0 {
+		return services
+	}
+	in := map[string]bool{}
+	for _, s := range services {
+		in[s] = true
+	}
+	out := slices.Clone(services)
+	for more := true; more; {
+		more = false
+		for _, name := range slices.Sorted(maps.Keys(p.Services)) {
+			if in[name] {
+				continue
+			}
+			for dep, d := range p.Services[name].DependsOn {
+				if d.Restart && in[dep] {
+					in[name], more = true, true
+					out = append(out, name)
+					break
+				}
+			}
+		}
+	}
+	for _, m := range membersOf(p, out) {
+		if !in[m] {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // firstContainer is the container of the lowest number among a service's
@@ -1202,7 +1304,14 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 		errorf("%v", err)
 		return 1
 	}
-	cs, err := c.serviceContainers(fs.Args(), false)
+	selected := fs.Args()
+	switch cmd {
+	case "start", "stop":
+		selected = withMembers(c.project, selected)
+	case "restart":
+		selected = restartSelection(c.project, selected)
+	}
+	cs, err := c.serviceContainers(selected, false)
 	if err != nil {
 		errorf("%v", err)
 		return 1
@@ -1230,7 +1339,7 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 				return nil
 			})
 		}
-		names := fs.Args()
+		names := selected
 		if len(names) == 0 {
 			names = compose.ServicesOf(c.project, nil)
 		}
@@ -1244,7 +1353,7 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 			return 1
 		}
 	case "restart":
-		return each(func(ct *container.Container) error {
+		restart := func(ct *container.Container) error {
 			c.event("Container", ct.Name, "Restarting")
 			if err := stopContainer(c.store, ct.ID, stopTimeout(*timeout)); err != nil {
 				return err
@@ -1254,7 +1363,27 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 			}
 			c.event("Container", ct.Name, "Started")
 			return nil
-		})
+		}
+		if c.project == nil {
+			return each(restart)
+		}
+		// Service by service, as Docker Compose restarts them, so that a
+		// member starts again once its host runs.
+		byService := map[string][]*container.Container{}
+		for _, ct := range cs {
+			byService[serviceOf(ct)] = append(byService[serviceOf(ct)], ct)
+		}
+		err := graph.InDependencyOrder(ctx, c.project, func(ctx context.Context, name string, _ types.ServiceConfig) error {
+			g, _ := errgroup.WithContext(ctx)
+			for _, ct := range byService[name] {
+				g.Go(func() error { return restart(ct) })
+			}
+			return g.Wait()
+		}, graph.WithMaxConcurrency(numCPU()))
+		if err != nil {
+			errorf("%v", err)
+			return 1
+		}
 	case "kill":
 		sig, err := guestspec.ParseSignal(*signal)
 		if err != nil {
