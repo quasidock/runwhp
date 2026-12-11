@@ -55,7 +55,9 @@ func waitDisks(serials []string) (map[string]string, error) {
 		blocks, _ := filepath.Glob("/sys/block/vd*")
 		for _, b := range blocks {
 			if serial := readTrimmed(b + "/serial"); serial != "" && devices[serial] == "" {
-				devices[serial] = "/dev/" + filepath.Base(b)
+				if dev := "/dev/" + filepath.Base(b); openable(dev) {
+					devices[serial] = dev
+				}
 			}
 		}
 		for _, s := range serials {
@@ -75,6 +77,20 @@ func waitDisks(serials []string) (map[string]string, error) {
 		return nil, fmt.Errorf("disks did not appear: %s missing, found %v", strings.Join(missing, ", "), devices)
 	}
 	return devices, nil
+}
+
+// openable reports whether the block device dev can be opened. Linux adds a
+// disk's, or a partition's, sysfs directory and /dev node a moment before
+// it can be opened, which it refuses with ENXIO meanwhile: a member's
+// disks, added to a guest while their init looks for them, may be found
+// in that moment.
+func openable(dev string) bool {
+	fd, err := syscall.Open(dev, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	syscall.Close(fd)
+	return true
 }
 
 // mountRoot mounts each layer read-only and stacks them under an overlay
@@ -214,8 +230,7 @@ func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]str
 		if _, err := os.Stat(last); err != nil {
 			return false
 		}
-		_, err := os.Stat(layers[spec.Layers-1])
-		return err == nil
+		return openable(layers[spec.Layers-1])
 	}
 	if !poll(5*time.Second, ready) {
 		parts, _ := filepath.Glob(fmt.Sprintf("/sys/block/%s/%s*", disk, disk))
