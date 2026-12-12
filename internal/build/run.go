@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,7 +29,8 @@ const Hostname = "buildkitsandbox"
 const pipesDir = "/dev/pipes"
 
 // dispatchRun runs a RUN step, as BuildKit's dispatchRun.
-func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.RunCommand, onBuild bool) error {
+func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.RunCommand, cmd command) error {
+	onBuild := cmd.onBuild
 	args := c.CmdLine
 	name := c.String()
 	var files []inlineFile
@@ -91,7 +93,7 @@ func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.Run
 	for _, f := range files {
 		key = append(key, "file", f.path, f.data)
 	}
-	mounts, mkey, extraEnv, err := b.runMounts(s, c)
+	mounts, mkey, extraEnv, err := b.runMounts(ctx, s, c, cmd.mounts)
 	if err != nil {
 		return err
 	}
@@ -133,14 +135,18 @@ func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.Run
 
 // runMounts turns a RUN step's --mount flags into the worker's mounts, the
 // parts of its cache key they add, and the environment its secrets give.
-func (b *builder) runMounts(s *stage, c *instructions.RunCommand) ([]Mount, []string, []string, error) {
+func (b *builder) runMounts(ctx context.Context, s *stage, c *instructions.RunCommand, from []fromSource) ([]Mount, []string, []string, error) {
 	var out []Mount
 	var key, env []string
 	sshIndex, sshTarget := 0, ""
-	for _, m := range instructions.GetMounts(c) {
+	for i, m := range instructions.GetMounts(c) {
 		target := m.Target
 		if target != "" && !path.IsAbs(target) {
 			target = path.Join("/", workdirOf(s.img), target)
+		}
+		var src fromSource
+		if i < len(from) {
+			src = from[i]
 		}
 		switch m.Type {
 		case instructions.MountTypeCache:
@@ -151,6 +157,22 @@ func (b *builder) runMounts(s *stage, c *instructions.RunCommand) ([]Mount, []st
 			if id == "" {
 				id = path.Clean(target)
 			}
+			if src != (fromSource{}) {
+				// As BuildKit's: a cache the source fills, with its owner
+				// and mode, which lasts the build.
+				seed, skey, err := b.mountSource(ctx, src, m.Source, true)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				root, err := b.seededRoot()
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				vol := "seeded-" + digestString(id, skey)[:24]
+				out = append(out, Mount{Kind: "cache", Target: target, ID: vol, ReadOnly: m.ReadOnly, Seed: &seed, VolumeRoot: root})
+				key = append(key, "cache", id, target, fmt.Sprint(m.ReadOnly), "from", skey)
+				continue
+			}
 			out = append(out, Mount{Kind: "cache", Target: target, ID: CacheVolume(id), ReadOnly: m.ReadOnly, UID: m.UID, GID: m.GID, Mode: m.Mode})
 			key = append(key, "cache", id, target, fmt.Sprint(m.ReadOnly))
 		case instructions.MountTypeTmpfs:
@@ -160,25 +182,19 @@ func (b *builder) runMounts(s *stage, c *instructions.RunCommand) ([]Mount, []st
 			out = append(out, Mount{Kind: "tmpfs", Target: target})
 			key = append(key, "tmpfs", target)
 		case instructions.MountTypeBind:
-			if !m.ReadOnly {
-				return nil, nil, nil, errors.New("RUN --mount=type=bind,rw is not supported by runwhp build: binds are read-only")
-			}
-			if b.o.Context == nil {
-				return nil, nil, nil, errors.New("RUN --mount=type=bind needs a build context")
-			}
 			if target == "" {
 				return nil, nil, nil, errors.New("mount type bind requires a target")
 			}
-			src, err := b.o.Context.hostPath(m.Source)
+			bm, skey, err := b.mountSource(ctx, src, m.Source, m.ReadOnly)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			sum, err := b.o.Context.hash(path.Clean("/" + m.Source))
-			if err != nil {
-				return nil, nil, nil, err
+			bm.Target = target
+			out = append(out, bm)
+			key = append(key, "bind", m.Source, target, skey)
+			if !m.ReadOnly {
+				key = append(key, "rw")
 			}
-			out = append(out, Mount{Kind: "bind", Target: target, Source: src, ReadOnly: true})
-			key = append(key, "bind", m.Source, target, sum)
 		case instructions.MountTypeSecret:
 			id := m.CacheID
 			if id == "" && target != "" {
@@ -255,6 +271,69 @@ func (b *builder) runMounts(s *stage, c *instructions.RunCommand) ([]Mount, []st
 		env = append(env, "SSH_AUTH_SOCK="+sshTarget)
 	}
 	return out, key, env, nil
+}
+
+// mountSource is a bind of source in src, read-only or taking writes the
+// step throws away, with no target yet; and its part of the step's key. A
+// stage or an image is a layers mount of its layers; a directory, the
+// build's context without from=, a host bind.
+func (b *builder) mountSource(ctx context.Context, src fromSource, source string, readOnly bool) (Mount, string, error) {
+	p := path.Clean("/" + source)
+	switch {
+	case src.stage != nil:
+		return Mount{Kind: "layers", Source: p, Layers: layersOf(src.stage.img), ReadOnly: readOnly}, "stage:" + src.stage.key, nil
+	case src.image != "":
+		id, raw, err := b.w.Image(ctx, src.image)
+		if err != nil {
+			return Mount{}, "", err
+		}
+		var img dockerspec.DockerOCIImage
+		if err := json.Unmarshal(raw, &img); err != nil {
+			return Mount{}, "", err
+		}
+		return Mount{Kind: "layers", Source: p, Layers: layersOf(img), ReadOnly: readOnly}, "image:" + id, nil
+	}
+	c := b.o.Context
+	if src.local != nil {
+		c = src.local
+	}
+	if c == nil {
+		return Mount{}, "", errors.New("RUN --mount=type=bind needs a build context")
+	}
+	host, err := c.hostPath(source)
+	if err != nil {
+		return Mount{}, "", err
+	}
+	sum, err := c.hash(p)
+	if err != nil {
+		return Mount{}, "", err
+	}
+	return Mount{Kind: "bind", Source: host, ReadOnly: readOnly}, sum, nil
+}
+
+// seededRoot is the store of the build's seeded cache volumes, made the
+// first time one is asked for.
+func (b *builder) seededRoot() (string, error) {
+	b.seededMu.Lock()
+	defer b.seededMu.Unlock()
+	if b.seeded == "" {
+		dir, err := os.MkdirTemp(b.o.TempDir, "cachefrom-")
+		if err != nil {
+			return "", err
+		}
+		b.seeded = dir
+	}
+	return b.seeded, nil
+}
+
+// removeSeeded removes the build's seeded cache volumes.
+func (b *builder) removeSeeded() {
+	b.seededMu.Lock()
+	defer b.seededMu.Unlock()
+	if b.seeded != "" {
+		os.RemoveAll(b.seeded)
+		b.seeded = ""
+	}
 }
 
 // derefOr is *p, or def if p is nil.

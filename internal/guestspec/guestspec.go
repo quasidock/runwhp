@@ -114,6 +114,9 @@ type Spec struct {
 	// Hosts are extra /etc/hosts lines, "ADDRESS NAME".
 	Hosts  []string `json:"hosts,omitempty"`
 	Layers int      `json:"layers"`
+	// ExtraLayers are more layers after Layers, numbered on from them,
+	// which are no part of the root: a MountLayers mount's.
+	ExtraLayers int `json:"extraLayers,omitempty"`
 	// LayerDisk says the layers are partitions of one disk, LayersSerial,
 	// rather than a disk each.
 	LayerDisk bool `json:"layerDisk,omitempty"`
@@ -400,6 +403,10 @@ const (
 	// connections reach the host's named pipe Pipe: init listens on it and
 	// carries each connection to the host over vsock; see PipePort.
 	MountSocket = "socket"
+	// MountLayers is Path in the files of the guest's layers Layers,
+	// stacked as an image's are: a RUN --mount from= a stage or an image.
+	// Init finds whether it is a file.
+	MountLayers = "layers"
 )
 
 // Mount is one mount in the container, at Target.
@@ -436,6 +443,15 @@ type Mount struct {
 	// mount was asked for with, as in /var/run/docker.sock, for inspect.
 	Pipe   string `json:"pipe,omitempty"`
 	Source string `json:"source,omitempty"`
+	// Layers are a MountLayers mount's layers, bottom first: their
+	// numbers among the guest's, Layers and then ExtraLayers.
+	Layers []int `json:"layerList,omitempty"`
+	// Path is the absolute path in a MountLayers mount's files it mounts.
+	Path string `json:"path,omitempty"`
+	// Discard keeps what is written to a bind or MountLayers mount in the
+	// guest's memory, and throws it away with the guest: a RUN
+	// --mount=type=bind,rw's. The source is never written.
+	Discard bool `json:"discard,omitempty"`
 }
 
 // MountInit is the owner and mode of a new volume's _data directory.
@@ -443,6 +459,11 @@ type MountInit struct {
 	UID  int    `json:"uid"`
 	GID  int    `json:"gid"`
 	Mode uint32 `json:"mode"`
+	// Seed, if set, fills a new volume with its files before anything
+	// else, and gives _data its root's owner and mode in place of UID, GID
+	// and Mode: a RUN --mount=type=cache,from='s. It is a bind or a
+	// MountLayers mount, of a directory, with no Target.
+	Seed *Mount `json:"seed,omitempty"`
 }
 
 // Control is a message from the host to init.

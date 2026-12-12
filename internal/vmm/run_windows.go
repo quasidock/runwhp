@@ -76,13 +76,17 @@ func CheckDevices(cfg *container.Config, volumes int) error {
 		others += volumes
 		users = append(users, fmt.Sprintf("%d volumes", volumes))
 	}
-	layers := max(len(cfg.Layers), len(cfg.LayerFiles))
-	devices, what := layers, fmt.Sprintf("the image's %d layers", layers)
+	layers := max(len(cfg.Layers), len(cfg.LayerFiles)) + len(cfg.ExtraLayers)
+	whose, has := "the image's", "the image has"
+	if len(cfg.ExtraLayers) > 0 {
+		whose, has = "the step's root's and mounts'", "the step's root and mounts have"
+	}
+	devices, what := layers, fmt.Sprintf("%s %d layers", whose, layers)
 	if layers > 0 && LayerDisk() {
 		if layers > MaxLayers {
-			return fmt.Errorf("the image has %d layers, and a guest takes at most %d", layers, MaxLayers)
+			return fmt.Errorf("%s %d layers, and a guest takes at most %d", has, layers, MaxLayers)
 		}
-		devices, what = 1, "the image's layers"
+		devices, what = 1, whose+" layers"
 	}
 	if n, most := others+devices, vm.MaxDevices(cfg.CPUs); n > most {
 		if len(users) > 0 {

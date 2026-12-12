@@ -367,7 +367,8 @@ RUN --mount=type=cache,target=/root/.cache,uid=1000 --mount=type=tmpfs,target=/t
 		{"RUN --mount=type=ssh,source=x true", "ssh does not support source"},
 		{"RUN --mount=type=secret,id=nope,required true", "secret nope: not found"},
 		{"RUN --mount=type=bind,source=.,target=/x true", "needs a build context"},
-		{"RUN --mount=type=bind,from=x,target=/x true", "from= is not supported"},
+		{"RUN --mount=type=bind,from=$X,target=/x true", "'from' doesn't support variable expansion, define alias stage instead"},
+		{"RUN --mount=type=bind,from=1,target=/x true", "invalid stage index 1"},
 	} {
 		_, err := Build(context.Background(), newFakeWorker(), newMemCache(), Options{Dockerfile: []byte("FROM alpine:3.20\n" + c.line + "\n"), Now: clock()})
 		if err == nil || !strings.Contains(err.Error(), c.want) {

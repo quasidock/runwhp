@@ -109,6 +109,18 @@ func prepareVolumes(spec *guestspec.Spec) error {
 			debugf("filled the volume on %s from the image's", m.Target)
 		case guestspec.MountVolume:
 			data := filepath.Join(volumeDir(m.Volume), guestspec.VolumeData)
+			if seed := seedOf(m); seed != nil && made[m.Volume] {
+				// copyTree gives data the seed's owner and mode.
+				src := layerSources[-1-i]
+				if seed.Kind == guestspec.MountBind {
+					src = shareSource(*seed)
+				}
+				if err := copyTree(src, data); err != nil {
+					return fmt.Errorf("filling volume %s from its from=: %w", m.Name, err)
+				}
+				debugf("filled volume %s from its from=", m.Name)
+				continue
+			}
 			if in := m.Init; in != nil && made[m.Volume] {
 				if err := os.Lchown(data, in.UID, in.GID); err != nil {
 					return err

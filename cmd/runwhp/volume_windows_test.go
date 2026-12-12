@@ -313,7 +313,7 @@ func TestParseMountsSockets(t *testing.T) {
 	var order []string
 	for _, m := range plan.mounts {
 		order = append(order, m.Target)
-		if w, ok := want[m.Target]; ok && m != w {
+		if w, ok := want[m.Target]; ok && !reflect.DeepEqual(m, w) {
 			t.Errorf("mount %+v, want %+v", m, w)
 		}
 	}

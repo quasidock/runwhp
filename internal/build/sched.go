@@ -126,16 +126,15 @@ func (p *pool) close() error {
 	return errors.Join(errs...)
 }
 
-// deps are the stages s waits for: its base, and those it copies from.
+// deps are the stages s waits for: its base, and those it copies or
+// mounts from.
 func (s *stage) deps() []*stage {
 	var out []*stage
 	if s.base != nil {
 		out = append(out, s.base)
 	}
 	for _, c := range s.commands {
-		if c.from != nil {
-			out = append(out, c.from)
-		}
+		out = append(out, c.stages()...)
 	}
 	return out
 }

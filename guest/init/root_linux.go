@@ -110,6 +110,11 @@ func mountRoot(spec *guestspec.Spec) error {
 	if err != nil {
 		return err
 	}
+	// Top first: the mounts' layers, above the root's, are no part of it.
+	lower = lower[spec.ExtraLayers:]
+	if err := prepareLayerMounts(spec); err != nil {
+		return err
+	}
 	if len(lower) == 0 {
 		os.MkdirAll("/layers/empty", 0o755)
 		lower = append(lower, "/layers/empty")
@@ -196,13 +201,14 @@ func mountRoot(spec *guestspec.Spec) error {
 // by serial. With spec.LayerDisk, layer i is partition i+1 of the disk
 // LayersSerial, which Linux lists once it has read the disk's table.
 func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]string, error) {
+	n := spec.Layers + spec.ExtraLayers
 	serials := others
 	if spec.LayerDisk {
-		if spec.Layers > 0 {
+		if n > 0 {
 			serials = append(serials, serial(guestspec.LayersSerial))
 		}
 	} else {
-		for i := range spec.Layers {
+		for i := range n {
 			serials = append(serials, serial(guestspec.LayerSerial(i)))
 		}
 	}
@@ -210,14 +216,14 @@ func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]str
 	if err != nil {
 		return nil, nil, err
 	}
-	layers := make([]string, spec.Layers)
+	layers := make([]string, n)
 	if !spec.LayerDisk {
 		for i := range layers {
 			layers[i] = devices[serial(guestspec.LayerSerial(i))]
 		}
 		return layers, devices, nil
 	}
-	if spec.Layers == 0 {
+	if n == 0 {
 		return layers, devices, nil
 	}
 	disk := filepath.Base(devices[serial(guestspec.LayersSerial)])
@@ -225,16 +231,16 @@ func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]str
 		layers[i] = fmt.Sprintf("/dev/%s%d", disk, i+1)
 	}
 	// Partitions come in order, so the last one there means all are.
-	last := fmt.Sprintf("/sys/block/%s/%s%d", disk, disk, spec.Layers)
+	last := fmt.Sprintf("/sys/block/%s/%s%d", disk, disk, n)
 	ready := func() bool {
 		if _, err := os.Stat(last); err != nil {
 			return false
 		}
-		return openable(layers[spec.Layers-1])
+		return openable(layers[n-1])
 	}
 	if !poll(5*time.Second, ready) {
 		parts, _ := filepath.Glob(fmt.Sprintf("/sys/block/%s/%s*", disk, disk))
-		return nil, nil, fmt.Errorf("the layers' disk %s has %d partitions, not %d", disk, len(parts), spec.Layers)
+		return nil, nil, fmt.Errorf("the layers' disk %s has %d partitions, not %d", disk, len(parts), n)
 	}
 	return layers, devices, nil
 }
@@ -301,9 +307,12 @@ func parallel(n int, f func(int)) {
 	wg.Wait()
 }
 
-// mountLayer mounts layer i's disk, dev, read-only at /layers/<i>.
+// layerDir is where layer i is mounted.
+func layerDir(i int) string { return fmt.Sprintf("/layers/%d", i) }
+
+// mountLayer mounts layer i's disk, dev, read-only at layerDir(i).
 func mountLayer(i int, dev string) (string, error) {
-	dir := fmt.Sprintf("/layers/%d", i)
+	dir := layerDir(i)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

@@ -39,6 +39,9 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 	for _, m := range spec.Mounts {
 		binds = binds || m.Kind == guestspec.MountBind && !m.Delegated
 		delegated = delegated || m.Kind == guestspec.MountBind && m.Delegated
+		if s := seedOf(m); s != nil && s.Kind == guestspec.MountBind {
+			binds = true
+		}
 	}
 	owner := user
 	if binds || delegated {
@@ -83,6 +86,15 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 			if m.Delegated {
 				what = fmt.Sprintf("delegated share %d", m.Share)
 			}
+			if m.Discard {
+				if source, err = discardWrites(source, i, m.File); err != nil {
+					return fmt.Errorf("mount %s: %w", m.Target, err)
+				}
+				m.ReadOnly = false
+			}
+		case guestspec.MountLayers:
+			source, what = layerSources[i], "layers "+fmt.Sprint(m.Layers)
+			m.ReadOnly = m.ReadOnly && !m.Discard
 		case guestspec.MountVolume:
 			source, what = filepath.Join(volumeDir(m.Volume), guestspec.VolumeData), "volume "+m.Name
 		case guestspec.MountAnon:
@@ -235,7 +247,10 @@ func makeMountPoint(p string, file bool) error {
 // symlinks the way the container would see them: an absolute link starts
 // from the container's root, and ".." never climbs above it. The first
 // missing component ends the walk; the rest is kept as given.
-func resolveIn(p string) (string, error) {
+func resolveIn(p string) (string, error) { return resolveUnder(root, p) }
+
+// resolveUnder is resolveIn for the files under base, as their root.
+func resolveUnder(base, p string) (string, error) {
 	resolved := "/"
 	parts := strings.Split(p, "/")
 	for links := 0; len(parts) > 0; {
@@ -249,7 +264,7 @@ func resolveIn(p string) (string, error) {
 			continue
 		}
 		next := path.Join(resolved, part)
-		fi, err := os.Lstat(filepath.Join(root, next))
+		fi, err := os.Lstat(filepath.Join(base, next))
 		if os.IsNotExist(err) {
 			resolved = path.Join(append([]string{next}, parts...)...)
 			break
@@ -264,7 +279,7 @@ func resolveIn(p string) (string, error) {
 		if links++; links > 40 {
 			return "", syscall.ELOOP
 		}
-		target, err := os.Readlink(filepath.Join(root, next))
+		target, err := os.Readlink(filepath.Join(base, next))
 		if err != nil {
 			return "", err
 		}
@@ -273,5 +288,5 @@ func resolveIn(p string) (string, error) {
 		}
 		parts = append(strings.Split(target, "/"), parts...)
 	}
-	return filepath.Join(root, resolved), nil
+	return filepath.Join(base, resolved), nil
 }

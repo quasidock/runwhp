@@ -165,19 +165,31 @@ type Process struct {
 
 // Mount is one of a RUN step's mounts.
 type Mount struct {
-	// Kind is "cache", "tmpfs", "bind", "secret" or "ssh".
+	// Kind is "cache", "tmpfs", "bind", "layers", "secret" or "ssh".
 	Kind   string
 	Target string
-	// Source is a bind's or a secret's file or directory on the host, or
-	// an ssh mount's agent's named pipe.
+	// Source is a bind's or a secret's file or directory on the host, an
+	// ssh mount's agent's named pipe, or the absolute path in a layers
+	// mount's files it mounts.
 	Source string
+	// Layers are a layers mount's, by diff ID, bottom first: a stage's or
+	// an image's, for a bind from= one.
+	Layers []string
 	// ID is a cache mount's volume.
-	ID       string
+	ID string
+	// ReadOnly is false for a bind or layers mount that takes writes,
+	// which the step's guest throws away.
 	ReadOnly bool
 	// UID, GID and Mode set a new cache volume's owner and mode, a
 	// secret's, or an ssh mount's socket's.
 	UID, GID *uint64
 	Mode     *uint64
+	// Seed, if set, is a bind or layers mount, of a directory, whose files
+	// fill a new cache volume, with its owner and mode: a cache from='s.
+	Seed *Mount
+	// VolumeRoot, if set, is the store a cache's volume is in, in place
+	// of the build cache's: a seeded one's, which lasts the build.
+	VolumeRoot string
 }
 
 // ExitError is a RUN step's command exiting with a code other than 0.
@@ -229,6 +241,10 @@ type builder struct {
 	// caches holds a *sync.Mutex for each cache volume, by ID: a step
 	// that mounts it holds it.
 	caches sync.Map
+	// seeded is the store of cache volumes from= seeds, made when first
+	// needed and removed with the build, under seededMu.
+	seeded   string
+	seededMu sync.Mutex
 }
 
 // stage is one stage's state as the build goes.
@@ -265,7 +281,32 @@ type command struct {
 	from      *stage
 	fromImage string   // an image COPY --from names
 	fromLocal *Context // a directory's named context COPY --from names
-	onBuild   bool
+	// mounts are where each of a RUN's mounts takes its files from=, in
+	// GetMounts' order; empty for one without.
+	mounts  []fromSource
+	onBuild bool
+}
+
+// fromSource is what a --from or from= names: a stage, an image, or a
+// directory's named context.
+type fromSource struct {
+	stage *stage
+	image string
+	local *Context
+}
+
+// stages are the stages cmd takes files from.
+func (cmd command) stages() []*stage {
+	var out []*stage
+	if cmd.from != nil {
+		out = append(out, cmd.from)
+	}
+	for _, m := range cmd.mounts {
+		if m.stage != nil {
+			out = append(out, m.stage)
+		}
+	}
+	return out
 }
 
 // pendingDir is a WORKDIR still to make, as the user that set it.
@@ -315,6 +356,7 @@ func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, erro
 	if err := b.resolve(ctx, target); err != nil {
 		return nil, b.located(err)
 	}
+	defer b.removeSeeded() // once the workers are done with them
 	b.pool = newPool(w, o.Workers)
 	defer b.pool.close()
 	if err := b.dispatchAll(ctx); err != nil {
@@ -507,34 +549,56 @@ func (b *builder) command(ic instructions.Command, s *stage) (command, error) {
 		if strings.Contains(c.From, "$") {
 			return cmd, errors.New("variable expansion is not supported for --from, define a new stage with FROM using ARG from global scope as a workaround")
 		}
-		if nc, ok := b.named(c.From); ok {
-			if nc.Dir != nil {
-				cmd.fromLocal = nc.Dir
-			} else {
-				cmd.fromImage = nc.Image
-			}
-		} else if n, err := strconv.Atoi(c.From); err == nil {
-			if n < 0 || n >= len(b.stages) || b.stages[n].index >= s.index {
-				return cmd, fmt.Errorf("invalid stage index %d", n)
-			}
-			cmd.from = b.stages[n]
-		} else if from, ok := b.stageNamed(c.From); ok {
-			if from.index >= s.index {
-				return cmd, fmt.Errorf("cannot copy from stage %q, it needs to be defined before current stage %q", c.From, s.inst.Name)
-			}
-			cmd.from = from
-		} else {
-			cmd.fromImage = c.From
+		src, err := b.fromOf(c.From, s, "copy")
+		if err != nil {
+			return cmd, err
 		}
+		cmd.from, cmd.fromImage, cmd.fromLocal = src.stage, src.image, src.local
 	}
 	if c, ok := ic.(*instructions.RunCommand); ok {
-		for _, m := range instructions.GetMounts(c) {
-			if m.From != "" {
-				return cmd, errors.New("RUN --mount with from= is not supported by runwhp build")
+		mounts := instructions.GetMounts(c)
+		for i, m := range mounts {
+			if m.From == "" {
+				continue
 			}
+			if strings.Contains(m.From, "$") {
+				return cmd, errors.New("'from' doesn't support variable expansion, define alias stage instead")
+			}
+			src, err := b.fromOf(m.From, s, "mount")
+			if err != nil {
+				return cmd, err
+			}
+			if cmd.mounts == nil {
+				cmd.mounts = make([]fromSource, len(mounts))
+			}
+			cmd.mounts[i] = src
 		}
 	}
 	return cmd, nil
+}
+
+// fromOf is what a --from or from= of a command of stage s names: a named
+// context, a stage by index or name, defined before s, or an image.
+func (b *builder) fromOf(from string, s *stage, verb string) (fromSource, error) {
+	if nc, ok := b.named(from); ok {
+		if nc.Dir != nil {
+			return fromSource{local: nc.Dir}, nil
+		}
+		return fromSource{image: nc.Image}, nil
+	}
+	if n, err := strconv.Atoi(from); err == nil {
+		if n < 0 || n >= len(b.stages) || b.stages[n].index >= s.index {
+			return fromSource{}, fmt.Errorf("invalid stage index %d", n)
+		}
+		return fromSource{stage: b.stages[n]}, nil
+	}
+	if st, ok := b.stageNamed(from); ok {
+		if st.index >= s.index {
+			return fromSource{}, fmt.Errorf("cannot %s from stage %q, it needs to be defined before current stage %q", verb, from, s.inst.Name)
+		}
+		return fromSource{stage: st}, nil
+	}
+	return fromSource{image: from}, nil
 }
 
 // stageNamed finds a stage by its name, case-insensitive, as BuildKit does.
@@ -557,8 +621,8 @@ func (b *builder) mark(s *stage) {
 		b.mark(s.base)
 	}
 	for _, c := range s.commands {
-		if c.from != nil {
-			b.mark(c.from)
+		for _, from := range c.stages() {
+			b.mark(from)
 		}
 	}
 }
@@ -640,7 +704,7 @@ func (b *builder) onBuild(s *stage, triggers []string) (bool, error) {
 			return false, err
 		}
 		cmd.onBuild = true
-		newDeps = newDeps || cmd.from != nil
+		newDeps = newDeps || len(cmd.stages()) > 0
 		cmds = append(cmds, cmd)
 	}
 	s.commands = append(cmds, s.commands...)
@@ -909,7 +973,7 @@ func (b *builder) dispatch(ctx context.Context, s *stage, cmd command) error {
 	case *instructions.WorkdirCommand:
 		return b.dispatchWorkdir(s, c)
 	case *instructions.RunCommand:
-		return b.dispatchRun(ctx, s, c, cmd.onBuild)
+		return b.dispatchRun(ctx, s, c, cmd)
 	case *instructions.CopyCommand:
 		return b.dispatchCopy(ctx, s, copyCmd{
 			params: c.SourcesAndDest, from: cmd.from, fromImage: cmd.fromImage, fromLocal: cmd.fromLocal, chown: c.Chown, chmod: c.Chmod,

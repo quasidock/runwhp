@@ -46,6 +46,10 @@ type Config struct {
 	// containerd snapshot's.
 	Layers     []string `json:"layers,omitempty"`
 	LayerFiles []string `json:"layerFiles,omitempty"`
+	// ExtraLayers are more layers by diff ID, after Layers on the same
+	// disk, which are no part of the root: what a build step's mounts
+	// from= a stage or an image take.
+	ExtraLayers []string `json:"extraLayers,omitempty"`
 	// RWPath is the writable layer, when it is not the container's own
 	// rw.ext4: a containerd snapshot's, kept with it rather than with the
 	// container.

@@ -267,7 +267,17 @@ func (v *VM) process(cfg *container.Config, p *Process) error {
 		switch m.Kind {
 		case "cache":
 			gm.Kind, gm.Volume, gm.Name, gm.NoCopy = guestspec.MountVolume, len(cfg.Volumes), m.ID, true
-			if m.UID != nil || m.GID != nil || m.Mode != nil {
+			root := cacheRoot
+			if m.VolumeRoot != "" {
+				root = m.VolumeRoot
+			}
+			if m.Seed != nil {
+				seed, err := sourceMount(cfg, *m.Seed)
+				if err != nil {
+					return err
+				}
+				gm.Init = &guestspec.MountInit{Seed: &seed}
+			} else if m.UID != nil || m.GID != nil || m.Mode != nil {
 				in := &guestspec.MountInit{Mode: 0o755}
 				if m.UID != nil {
 					in.UID = int(*m.UID)
@@ -280,7 +290,7 @@ func (v *VM) process(cfg *container.Config, p *Process) error {
 				}
 				gm.Init = in
 			}
-			cfg.Volumes = append(cfg.Volumes, container.Volume{Name: m.ID, Size: cacheVolumeSize, Root: cacheRoot})
+			cfg.Volumes = append(cfg.Volumes, container.Volume{Name: m.ID, Size: cacheVolumeSize, Root: root})
 		case "tmpfs":
 			gm.Kind = guestspec.MountTmpfs
 		case "ssh":
@@ -297,13 +307,13 @@ func (v *VM) process(cfg *container.Config, p *Process) error {
 				in.Mode = uint32(*m.Mode)
 			}
 			gm.Init = in
-		case "bind", "secret":
-			fi, err := os.Stat(m.Source)
+		case "bind", "layers", "secret":
+			sm, err := sourceMount(cfg, m)
 			if err != nil {
 				return err
 			}
-			gm.Kind, gm.Share, gm.File, gm.ReadOnly = guestspec.MountBind, len(cfg.Shares), !fi.IsDir(), true
-			cfg.Shares = append(cfg.Shares, container.Share{Path: m.Source, File: gm.File, ReadOnly: true, Target: m.Target})
+			sm.Target = m.Target
+			gm = sm
 		default:
 			return fmt.Errorf("a mount of kind %q", m.Kind)
 		}
@@ -313,4 +323,41 @@ func (v *VM) process(cfg *container.Config, p *Process) error {
 		return strings.Count(cfg.Mounts[i].Target, "/") < strings.Count(cfg.Mounts[j].Target, "/")
 	})
 	return nil
+}
+
+// sourceMount is the guest's mount of a bind, layers or secret mount's
+// source, with no target yet. A layers mount's layers are numbered among
+// the guest's: the root's, or after them, cfg's ExtraLayers.
+func sourceMount(cfg *container.Config, m Mount) (guestspec.Mount, error) {
+	if m.Kind == "layers" {
+		gm := guestspec.Mount{Kind: guestspec.MountLayers, Path: m.Source, ReadOnly: m.ReadOnly, Discard: !m.ReadOnly}
+		for _, d := range m.Layers {
+			// A layer twice over changes nothing the second time.
+			if n := layerIndex(cfg, d); !slices.Contains(gm.Layers, n) {
+				gm.Layers = append(gm.Layers, n)
+			}
+		}
+		return gm, nil
+	}
+	fi, err := os.Stat(m.Source)
+	if err != nil {
+		return guestspec.Mount{}, err
+	}
+	gm := guestspec.Mount{Kind: guestspec.MountBind, Share: len(cfg.Shares), File: !fi.IsDir(), ReadOnly: m.ReadOnly, Discard: !m.ReadOnly}
+	// The host's files are never written: writes stay in the guest.
+	cfg.Shares = append(cfg.Shares, container.Share{Path: m.Source, File: gm.File, ReadOnly: true, Target: m.Target})
+	return gm, nil
+}
+
+// layerIndex is the number of the layer diffID among the guest's: one of
+// the root's, or of the extra layers, which it joins if need be.
+func layerIndex(cfg *container.Config, diffID string) int {
+	if i := slices.Index(cfg.Layers, diffID); i >= 0 {
+		return i
+	}
+	if i := slices.Index(cfg.ExtraLayers, diffID); i >= 0 {
+		return len(cfg.Layers) + i
+	}
+	cfg.ExtraLayers = append(cfg.ExtraLayers, diffID)
+	return len(cfg.Layers) + len(cfg.ExtraLayers) - 1
 }

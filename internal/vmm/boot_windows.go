@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -512,7 +513,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 func containerSpec(cfg *container.Config, storage *containerStorage, scratch, keep bool, network *guestNetwork, hooks bootHooks, opts guestOpts, growTo uint64, logf func(string, ...any)) guestspec.Spec {
 	spec := guestspec.Spec{
 		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
-		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: storage.layerCount, LayerDisk: storage.layerDisk, Scratch: scratch, KeepLayer: keep,
+		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: storage.layerCount, ExtraLayers: storage.extraLayers, LayerDisk: storage.layerDisk, Scratch: scratch, KeepLayer: keep,
 		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
 		WaitStart: hooks.waitStart, StepEnd: hooks.stepEnded != nil && opts.serve == "", Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
@@ -682,12 +683,14 @@ func spreadQueues(devices []virtio.Device, cpus int) {
 type containerStorage struct {
 	fs     []virtio.Device
 	layers []virtio.Device
-	// layerCount is how many layers there are; with layerDisk, they are
-	// partitions of the one disk in layers.
-	layerCount int
-	layerDisk  bool
-	scratch    virtio.Device
-	volumes    []virtio.Device
+	// layerCount is how many layers there are, and extraLayers how many
+	// more after them a build step's mounts take; with layerDisk, they
+	// are partitions of the one disk in layers.
+	layerCount  int
+	extraLayers int
+	layerDisk   bool
+	scratch     virtio.Device
+	volumes     []virtio.Device
 	// shared lists the volumes served by their servers, whose devices are
 	// virtio-fs rather than disks; direct names those whose disks the
 	// container has.
@@ -714,6 +717,10 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		}
 	}()
 	layerFiles, err := layerPaths(root, cfg)
+	if err != nil {
+		return nil, err
+	}
+	extraFiles, err := storePaths(root, cfg.ExtraLayers, cfg.Image)
 	if err != nil {
 		return nil, err
 	}
@@ -810,11 +817,11 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		}
 		s.fs = append(s.fs, &virtio.Fs{Tag: tag, Handler: server})
 	}
-	layers, one, err := openLayers(layerFiles, &s.closers)
+	layers, one, err := openLayers(append(slices.Clip(layerFiles), extraFiles...), &s.closers)
 	if err != nil {
 		return nil, err
 	}
-	s.layers, s.layerCount, s.layerDisk = layers, len(layerFiles), one
+	s.layers, s.layerCount, s.extraLayers, s.layerDisk = layers, len(layerFiles), len(extraFiles), one
 	return s, nil
 }
 
@@ -911,15 +918,24 @@ func layerPaths(root string, cfg *container.Config) ([]string, error) {
 	if len(cfg.LayerFiles) > 0 {
 		return cfg.LayerFiles, nil
 	}
+	return storePaths(root, cfg.Layers, cfg.Image)
+}
+
+// storePaths returns the ext4 files of the store's layers diffIDs, of the
+// image ref, bottom first.
+func storePaths(root string, diffIDs []string, ref string) ([]string, error) {
+	if len(diffIDs) == 0 {
+		return nil, nil
+	}
 	store := image.Open(root)
 	var paths []string
-	for _, d := range cfg.Layers {
+	for _, d := range diffIDs {
 		p, err := store.Layers.Path(d)
 		if err != nil {
 			return nil, err
 		}
 		if _, err := os.Stat(p); err != nil {
-			return nil, fmt.Errorf("layer %s of %s is missing from the store; pull the image again", d, cfg.Image)
+			return nil, fmt.Errorf("layer %s of %s is missing from the store; pull the image again", d, ref)
 		}
 		paths = append(paths, p)
 	}
