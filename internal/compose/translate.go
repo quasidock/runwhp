@@ -224,7 +224,6 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		{"isolation", s.Isolation != ""},
 		{"domainname", s.DomainName != ""}, {"mac_address", s.MacAddress != ""}, {"external_links", len(s.ExternalLinks) > 0},
 		{"credential_spec", s.CredentialSpec != nil}, {"runtime", s.Runtime != ""}, {"umask", s.Umask != nil},
-		{"develop", s.Develop != nil},
 	} {
 		if f.set {
 			ignore(f.key)
