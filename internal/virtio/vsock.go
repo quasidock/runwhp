@@ -295,6 +295,7 @@ func (v *Vsock) receive(pkt []byte) {
 			c.peerShutRecv = true
 			c.sendq = nil
 			c.wake(&c.writable)
+			c.endRecv()
 		}
 		if c.peerShutSend && c.peerShutRecv {
 			v.queueCtrl(vsockCtrl{op: vsockOpRst, local: c.local, peer: c.peer})
@@ -462,7 +463,7 @@ func (v *Vsock) pump(t *Transport) {
 
 func (v *Vsock) newConn(t *Transport, local, peer uint32) *VsockConn {
 	return &VsockConn{v: v, t: t, local: local, peer: peer, done: make(chan struct{}), closed: make(chan struct{}),
-		readable: make(chan struct{}, 1), writable: make(chan struct{}, 1)}
+		recvShut: make(chan struct{}), readable: make(chan struct{}, 1), writable: make(chan struct{}, 1)}
 }
 
 // initConns makes the connection table. The transport's lock is held.
@@ -645,8 +646,11 @@ type VsockConn struct {
 	doneOnce  sync.Once
 	closed    chan struct{} // closed by Close
 	closeOnce sync.Once
-	readable  chan struct{}
-	writable  chan struct{}
+	// recvShut is closed once the guest will receive no more.
+	recvShut     chan struct{}
+	recvShutOnce sync.Once
+	readable     chan struct{}
+	writable     chan struct{}
 
 	// Guarded by the transport's lock.
 	state           int
@@ -708,7 +712,15 @@ func (c *VsockConn) fail(err error) {
 	c.settle(err)
 	c.wake(&c.readable)
 	c.wake(&c.writable)
+	c.endRecv()
 }
+
+// endRecv closes recvShut.
+func (c *VsockConn) endRecv() { c.recvShutOnce.Do(func() { close(c.recvShut) }) }
+
+// RecvShut is closed once the guest will receive no more: it has shut down
+// its receiving side, or the connection has ended.
+func (c *VsockConn) RecvShut() <-chan struct{} { return c.recvShut }
 
 // Read reads what the guest sent. It returns io.EOF once the guest has
 // shut down its sending side and everything before that has been read.

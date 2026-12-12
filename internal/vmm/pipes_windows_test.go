@@ -112,6 +112,79 @@ func echoServer(t *testing.T, name string, message bool) {
 	}()
 }
 
+// shutConn is a guest connection that says when the guest will receive no
+// more, as a vsock connection does.
+type shutConn struct {
+	*net.TCPConn
+	shut chan struct{}
+}
+
+func (c shutConn) RecvShut() <-chan struct{} { return c.shut }
+
+// TestPipeForwarderGuestClose closes the pipe of a byte-mode server that
+// never ends a connection itself, as an SSH agent waits for the next
+// request, once the guest has closed its connection.
+func TestPipeForwarderGuestClose(t *testing.T) {
+	name := testPipe(t)
+	l, err := winio.ListenPipe(name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ended := make(chan error, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			ended <- err
+			return
+		}
+		defer c.Close()
+		r := bufio.NewReader(c)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				ended <- err
+				return
+			}
+			io.WriteString(c, "got:"+line)
+		}
+	}()
+	f := newPipeForwarder("t0ken", []guestspec.Mount{{Kind: guestspec.MountSocket, Target: "/run/agent.sock", Pipe: name}}, func(string, ...any) {})
+	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tl.Close()
+	shut := make(chan struct{})
+	go func() {
+		c, err := tl.Accept()
+		if err == nil {
+			f.serve(shutConn{c.(*net.TCPConn), shut})
+		}
+	}()
+	c, err := net.Dial("tcp", tl.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello(t, c, "t0ken", 0)
+	io.WriteString(c, "ping\n")
+	buf := make([]byte, len("\x00got:ping\n"))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "\x00got:ping\n" {
+		t.Fatalf("read %q, %v", buf, err)
+	}
+	// The guest closes both ways.
+	c.Close()
+	close(shut)
+	select {
+	case err := <-ended:
+		if err != io.EOF {
+			t.Errorf("the server's connection ended with %v, want EOF", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pipe stayed open after the guest closed its connection")
+	}
+}
+
 func TestPipeForwarder(t *testing.T) {
 	msg, byteMode := testPipe(t)+"-msg", testPipe(t)+"-byte"
 	echoServer(t, msg, true)

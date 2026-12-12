@@ -160,6 +160,9 @@ func isEnginePipe(pipe string) bool {
 // have ended. Each side's half-close reaches the other where it can: a
 // pipe in message mode carries one, as a zero-length message; one in byte
 // mode does not, and only its end, or the guest's, ends the connection.
+// The guest's end is its close of both directions: once it has sent its
+// last and will receive no more, the pipe is closed, as its server, an
+// SSH agent waiting for the next request say, would not end it.
 func splicePipe(c guestConn, r io.Reader, p net.Conn) {
 	var once sync.Once
 	closeBoth := func() {
@@ -177,6 +180,11 @@ func splicePipe(c guestConn, r io.Reader, p net.Conn) {
 			err = pc.CloseWrite()
 		}
 		if err != nil {
+			closeBoth()
+			return
+		}
+		if rs, ok := c.(interface{ RecvShut() <-chan struct{} }); ok {
+			<-rs.RecvShut()
 			closeBoth()
 		}
 	}()
