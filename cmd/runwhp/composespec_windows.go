@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -164,8 +165,21 @@ func mountOf(m compose.Mount) (mountSpec, error) {
 	return mountSpec{}, fmt.Errorf("%s: mounts of kind %s are not supported", m.Target, m.Kind)
 }
 
-// buildRequestOf turns a service's build into build's request.
-func buildRequestOf(b *compose.Build, noCache, pull bool) (buildRequest, error) {
+// buildRequestOf turns a service's build into build's request, fetching
+// remote contexts into the store at root. The function it returns removes
+// what was fetched.
+func buildRequestOf(ctx context.Context, root string, b *compose.Build, noCache, pull bool) (_ buildRequest, done func(), err error) {
+	var closers []func()
+	closeAll := func() {
+		for _, c := range closers {
+			c()
+		}
+	}
+	defer func() {
+		if err != nil {
+			closeAll() // done is nil by then
+		}
+	}()
 	opts := build.Options{Target: b.Target, NoCache: b.NoCache || noCache, NoNetwork: b.NoNetwork, Hosts: b.Hosts,
 		BuildArgs: b.Args, Labels: b.Labels, Secrets: map[string]build.Secret{}}
 	if opts.Labels == nil {
@@ -175,11 +189,19 @@ func buildRequestOf(b *compose.Build, noCache, pull bool) (buildRequest, error) 
 	if b.Inline != "" {
 		data = []byte(b.Inline)
 	}
-	if _, err := os.Stat(b.Context); err != nil {
-		return buildRequest{}, fmt.Errorf("build context %s: %w", b.Context, err)
-	}
-	if err := openBuildContext(&opts, b.Context, b.Dockerfile, data); err != nil {
-		return buildRequest{}, err
+	if build.IsRemote(b.Context) {
+		closeRemote, err := openRemoteContext(ctx, &opts, root, b.Context, b.Dockerfile, data)
+		if err != nil {
+			return buildRequest{}, nil, err
+		}
+		closers = append(closers, closeRemote)
+	} else {
+		if _, err := os.Stat(b.Context); err != nil {
+			return buildRequest{}, nil, fmt.Errorf("build context %s: %w", b.Context, err)
+		}
+		if err := openBuildContext(&opts, b.Context, b.Dockerfile, data); err != nil {
+			return buildRequest{}, nil, err
+		}
 	}
 	for id, path := range b.Secrets {
 		opts.Secrets[id] = build.Secret{Path: path}
@@ -188,25 +210,26 @@ func buildRequestOf(b *compose.Build, noCache, pull bool) (buildRequest, error) 
 	for _, name := range slices.Sorted(maps.Keys(b.Contexts)) {
 		contexts = append(contexts, name+"="+b.Contexts[name])
 	}
-	var err error
-	if opts.Contexts, err = parseBuildContexts(contexts); err != nil {
-		return buildRequest{}, err
+	var closeContexts func()
+	if opts.Contexts, closeContexts, err = parseBuildContexts(ctx, contexts, fetchOptions(root, &opts)); err != nil {
+		return buildRequest{}, nil, err
 	}
+	closers = append(closers, closeContexts)
 	var refs []string
 	for _, t := range b.Tags {
 		n, err := image.Normalize(t)
 		if err != nil {
-			return buildRequest{}, fmt.Errorf("image name %q: %w", t, err)
+			return buildRequest{}, nil, fmt.Errorf("image name %q: %w", t, err)
 		}
 		refs = append(refs, n)
 	}
 	mem, err := parseMemory("")
 	if err != nil {
-		return buildRequest{}, err
+		return buildRequest{}, nil, err
 	}
 	ncpu, err := parseCPUs("", numCPU())
 	if err != nil {
-		return buildRequest{}, err
+		return buildRequest{}, nil, err
 	}
-	return buildRequest{opts: opts, refs: refs, pull: b.Pull || pull, memory: mem, cpus: ncpu}, nil
+	return buildRequest{opts: opts, refs: refs, pull: b.Pull || pull, memory: mem, cpus: ncpu}, closeAll, nil
 }

@@ -77,6 +77,8 @@ type buildArgs struct {
 	Memory     uint64            `json:"memory,omitempty"`
 	CPUs       int               `json:"cpus,omitempty"`
 	Quiet      bool              `json:"quiet,omitempty"`
+	// Remote is a git or URL context to fetch, in place of the body's.
+	Remote string `json:"remote,omitempty"`
 }
 
 // postBuild builds an image from the tar of a context, as Docker's
@@ -84,8 +86,8 @@ type buildArgs struct {
 // messages.
 func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
-	if q.Get("remote") != "" {
-		return badRequest("runwhp builds from a context the client sends, not from %s", q.Get("remote"))
+	if rm := q.Get("remote"); rm != "" && !rbuild.IsRemote(rm) {
+		return badRequest("unable to prepare context: %s is no git or URL context", rm)
 	}
 	if v := q.Get("version"); v == "2" {
 		return badRequest("runwhp has no BuildKit session: build with the classic builder (DOCKER_BUILDKIT=0)")
@@ -99,7 +101,7 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	a := buildArgs{Dockerfile: q.Get("dockerfile"), Target: q.Get("target"), NoCache: boolParam(r, "nocache"),
-		Pull: boolParam(r, "pull"), Quiet: boolParam(r, "q"), Tags: q["t"]}
+		Pull: boolParam(r, "pull"), Quiet: boolParam(r, "q"), Tags: q["t"], Remote: q.Get("remote")}
 	if a.Dockerfile == "" {
 		a.Dockerfile = "Dockerfile"
 	}
@@ -186,6 +188,52 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 }
 
 // jobBuild extracts the context the request's body holds, and builds it.
+// unpackBuildContext unpacks the context's tar, the request's body, into
+// the store's tmp, and fills opts's Dockerfile, the file dockerfile in it,
+// and context.
+func unpackBuildContext(opts *rbuild.Options, root, dockerfile string, in io.Reader) error {
+	tmp := filepath.Join(root, "tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(tmp, "build-context-*")
+	if err != nil {
+		return err
+	}
+	// Removed once the job has answered: removing files is slow on Windows.
+	afterJob(func() { os.RemoveAll(dir) })
+	tr, err := image.Decompress(in)
+	if err != nil {
+		return badRequest("reading the build context: %v", err)
+	}
+	// As go-archive's Untar, which decompresses once more if it can.
+	ctr, err := compression.DecompressStream(tr)
+	if err != nil {
+		return badRequest("reading the build context: %v", err)
+	}
+	if err := untar.Unpack(ctr, dir, untar.Options{}); err != nil {
+		return badRequest("reading the build context: %v", err)
+	}
+	ctr.Close()
+	tr.Close()
+	// The Dockerfile's path is in the context, as Docker's client sends it;
+	// one from outside the context it sends inside, with a name of its own.
+	df := filepath.Join(dir, filepath.FromSlash(dockerfile))
+	rel, err := filepath.Rel(dir, df)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return badRequest("the Dockerfile %s is outside the build context", dockerfile)
+	}
+	data, err := os.ReadFile(df)
+	if err != nil {
+		return badRequest("Cannot locate specified Dockerfile: %s", dockerfile)
+	}
+	if err := openBuildContext(opts, dir, df, data); err != nil {
+		return err
+	}
+	opts.DockerfileName = filepath.Base(df)
+	return nil
+}
+
 func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Reader, out jobSink) (any, error) {
 	var a buildArgs
 	if err := json.Unmarshal(args, &a); err != nil {
@@ -199,31 +247,6 @@ func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Read
 	defer release()
 	sweepStore(root, func(string, ...any) {})
 
-	tmp := filepath.Join(root, "tmp")
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
-		return nil, err
-	}
-	dir, err := os.MkdirTemp(tmp, "build-context-*")
-	if err != nil {
-		return nil, err
-	}
-	// Removed once the job has answered: removing files is slow on Windows.
-	afterJob(func() { os.RemoveAll(dir) })
-	tr, err := image.Decompress(in)
-	if err != nil {
-		return nil, badRequest("reading the build context: %v", err)
-	}
-	// As go-archive's Untar, which decompresses once more if it can.
-	ctr, err := compression.DecompressStream(tr)
-	if err != nil {
-		return nil, badRequest("reading the build context: %v", err)
-	}
-	if err := untar.Unpack(ctr, dir, untar.Options{}); err != nil {
-		return nil, badRequest("reading the build context: %v", err)
-	}
-	ctr.Close()
-	tr.Close()
-
 	opts := rbuild.Options{Target: a.Target, NoCache: a.NoCache, NoNetwork: a.NoNetwork, Hosts: a.Hosts,
 		BuildArgs: map[string]string{}, Labels: map[string]string{}, Secrets: map[string]rbuild.Secret{}}
 	for k, v := range a.BuildArgs {
@@ -232,21 +255,16 @@ func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Read
 	for k, v := range a.Labels {
 		opts.Labels[k] = v
 	}
-	// The Dockerfile's path is in the context, as Docker's client sends it;
-	// one from outside the context it sends inside, with a name of its own.
-	df := filepath.Join(dir, filepath.FromSlash(a.Dockerfile))
-	rel, err := filepath.Rel(dir, df)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return nil, badRequest("the Dockerfile %s is outside the build context", a.Dockerfile)
-	}
-	data, err := os.ReadFile(df)
-	if err != nil {
-		return nil, badRequest("Cannot locate specified Dockerfile: %s", a.Dockerfile)
-	}
-	if err := openBuildContext(&opts, dir, df, data); err != nil {
+	if a.Remote != "" {
+		// As Docker's classic builder: the dockerfile is within it.
+		closeRemote, err := openRemoteContext(ctx, &opts, root, a.Remote, a.Dockerfile, nil)
+		if err != nil {
+			return nil, badRequest("unable to prepare context: %v", err)
+		}
+		afterJob(closeRemote)
+	} else if err := unpackBuildContext(&opts, root, a.Dockerfile, in); err != nil {
 		return nil, err
 	}
-	opts.DockerfileName = filepath.Base(df)
 	var refs []string
 	for _, t := range a.Tags {
 		n, err := image.Normalize(t)

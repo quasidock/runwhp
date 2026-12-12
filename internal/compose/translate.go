@@ -568,9 +568,15 @@ func sortedKeys[M ~map[string]V, V any](m M) []string {
 	return slices.Sorted(maps.Keys(m))
 }
 
+// remoteContext reports whether a build's context is a git or URL one,
+// which compose-go leaves as it is, rather than a directory.
+func remoteContext(s string) bool {
+	return strings.Contains(s, "://") || strings.HasPrefix(s, "git@") || strings.HasPrefix(s, "github.com/")
+}
+
 // Build is how to build a service's image, in terms of build's flags.
 type Build struct {
-	Context    string // an absolute directory
+	Context    string // an absolute directory, or a git or URL context
 	Dockerfile string // an absolute path, or empty with Inline
 	Inline     string // dockerfile_inline
 	Args       map[string]string
@@ -600,9 +606,6 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 	b := &Build{Context: bc.Context, Inline: bc.DockerfileInline, Target: bc.Target, NoCache: bc.NoCache, Pull: bc.Pull,
 		NoNetwork: bc.Network == "none", Labels: maps.Clone(map[string]string(bc.Labels)), Args: map[string]string{}, Secrets: map[string]string{}}
 	refuse := func(what string) { pr.refuse("service %q: build %s is not supported", s.Name, what) }
-	if strings.Contains(bc.Context, "://") || strings.HasPrefix(bc.Context, "git@") || strings.HasSuffix(bc.Context, ".git") {
-		refuse("from a git or URL context")
-	}
 	for _, k := range bc.SSH {
 		spec := k.ID
 		if k.Path != "" {
@@ -610,6 +613,7 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 		}
 		b.SSH = append(b.SSH, spec)
 	}
+	slices.Sort(b.SSH) // compose-go's order is a map's
 	for _, name := range sortedKeys(bc.AdditionalContexts) {
 		v := bc.AdditionalContexts[name]
 		if target, ok := strings.CutPrefix(v, types.ServicePrefix); ok {
@@ -649,7 +653,8 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 	}
 	if b.Inline == "" {
 		b.Dockerfile = cmp.Or(bc.Dockerfile, "Dockerfile")
-		if !filepath.IsAbs(b.Dockerfile) {
+		// A git or URL context's is within it, as build's -f is then.
+		if !filepath.IsAbs(b.Dockerfile) && !remoteContext(b.Context) {
 			b.Dockerfile = filepath.Join(b.Context, b.Dockerfile)
 		}
 	}

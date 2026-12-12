@@ -154,9 +154,19 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	// The Dockerfile and the context.
+	// The Dockerfile and the context; a remote one is fetched once the
+	// store is open.
 	path := fs.Arg(0)
+	var remoteDockerfile []byte
 	switch {
+	case build.IsRemote(path):
+		if *file == "-" {
+			var err error
+			if remoteDockerfile, err = io.ReadAll(stdin); err != nil {
+				errorf("reading the Dockerfile from stdin: %v", err)
+				return 1
+			}
+		}
 	case path == "-":
 		if *file != "" && *file != "-" {
 			errorf("a Dockerfile from stdin takes no -f")
@@ -219,10 +229,24 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer closeAgents()
 	opts.SSH = agents
-	if opts.Contexts, err = parseBuildContexts(contexts); err != nil {
+	if build.IsRemote(path) {
+		dockerfile := *file
+		if dockerfile == "-" {
+			dockerfile = ""
+		}
+		closeRemote, err := openRemoteContext(ctx, &opts, root, path, dockerfile, remoteDockerfile)
+		if err != nil {
+			errorf("%v", err)
+			return 1
+		}
+		defer closeRemote()
+	}
+	var closeContexts func()
+	if opts.Contexts, closeContexts, err = parseBuildContexts(ctx, contexts, fetchOptions(root, &opts)); err != nil {
 		errorf("%v", err)
 		return 1
 	}
+	defer closeContexts()
 
 	out := io.Writer(stderr)
 	if *quiet {

@@ -44,6 +44,10 @@ type Options struct {
 	// NoOverwriteDirNonDir refuses to replace a directory with a
 	// non-directory, or the reverse.
 	NoOverwriteDirNonDir bool
+	// Header, if set, sees each entry's header, its name made local,
+	// before the entry is extracted, and may change it: as a remote build
+	// context records what each file is and makes a symlink a file.
+	Header func(*tar.Header)
 }
 
 const (
@@ -199,6 +203,9 @@ func (u *unpacker) run(tr *tar.Reader) error {
 			return fmt.Errorf("invalid entry name %q", hdr.Name)
 		}
 		hdr.Name = name
+		if u.opts.Header != nil {
+			u.opts.Header(hdr)
+		}
 		if err := unrepresentable(hdr); err != nil {
 			log.G(context.TODO()).Warnf("Windows: ignoring entry: %v", err)
 			continue

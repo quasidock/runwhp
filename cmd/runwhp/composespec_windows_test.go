@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -96,7 +97,7 @@ func TestBuildRequestOf(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "Other.dockerfile"), []byte("FROM alpine\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, ".dockerignore"), []byte("secret\n"), 0o644)
-	req, err := buildRequestOf(&compose.Build{Context: dir, Dockerfile: filepath.Join(dir, "Other.dockerfile"), Args: map[string]string{"V": "1"},
+	req, _, err := buildRequestOf(context.Background(), t.TempDir(), &compose.Build{Context: dir, Dockerfile: filepath.Join(dir, "Other.dockerfile"), Args: map[string]string{"V": "1"},
 		Target: "t", Tags: []string{"p-web", "mine/web:2"}, Secrets: map[string]string{"pw": filepath.Join(dir, "pw")}}, true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -105,11 +106,11 @@ func TestBuildRequestOf(t *testing.T) {
 		req.opts.BuildArgs["V"] != "1" || req.opts.Secrets["pw"].Path == "" || len(req.refs) != 2 || req.refs[0] != "index.docker.io/library/p-web:latest" {
 		t.Errorf("request %+v", req)
 	}
-	req, err = buildRequestOf(&compose.Build{Context: dir, Inline: "FROM busybox\n", Tags: []string{"x"}}, false, true)
+	req, _, err = buildRequestOf(context.Background(), t.TempDir(), &compose.Build{Context: dir, Inline: "FROM busybox\n", Tags: []string{"x"}}, false, true)
 	if err != nil || string(req.opts.Dockerfile) != "FROM busybox\n" || !req.pull {
 		t.Errorf("inline: %+v, %v", req, err)
 	}
-	if _, err := buildRequestOf(&compose.Build{Context: filepath.Join(dir, "nope"), Tags: []string{"x"}}, false, false); err == nil {
+	if _, _, err := buildRequestOf(context.Background(), t.TempDir(), &compose.Build{Context: filepath.Join(dir, "nope"), Tags: []string{"x"}}, false, false); err == nil {
 		t.Error("a missing context")
 	}
 }

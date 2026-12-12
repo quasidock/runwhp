@@ -28,6 +28,19 @@ import (
 type Context struct {
 	dir string
 	pm  *patternmatcher.PatternMatcher
+	// meta, for a remote context, is what each file is on Linux, by its
+	// path: git's modes and symlinks, a tar's modes, owners and symlinks.
+	// A file it does not list is 0644, a directory 0755, root's.
+	meta map[string]fileMeta
+}
+
+// metaOf is the remote context's own account of p, and whether it has one.
+func (c *Context) metaOf(p string) (fileMeta, bool) {
+	if c.meta == nil {
+		return fileMeta{}, false
+	}
+	m, ok := c.meta[rel(p)]
+	return m, ok
 }
 
 // NewContext opens the context dir, excluding what ignore's patterns match.
@@ -124,13 +137,16 @@ func (c *Context) resolve(p string) (string, error) {
 			if err != nil {
 				return "", notFound(p)
 			}
-			if fi.Mode()&fs.ModeSymlink == 0 {
+			m, _ := c.metaOf(next)
+			if fi.Mode()&fs.ModeSymlink == 0 && !m.isLink {
 				cur = next
 				continue
 			}
-			target, err := os.Readlink(c.host(next))
-			if err != nil {
-				return "", err
+			target := m.link
+			if !m.isLink {
+				if target, err = os.Readlink(c.host(next)); err != nil {
+					return "", err
+				}
 			}
 			target = filepath.ToSlash(target)
 			if !path.IsAbs(target) && !filepath.IsAbs(filepath.FromSlash(target)) {
@@ -241,11 +257,31 @@ func (c *Context) walk(ctx context.Context, p string, fn walkFunc) error {
 		if err != nil {
 			return fmt.Errorf("invalid file request %s", rel(full))
 		}
+		if c.meta != nil {
+			c.applyMeta(hdr, full)
+		}
 		if hdr.Typeflag == tar.TypeReg {
 			return fn(name, hdr, func() (io.ReadCloser, error) { return os.Open(hp) })
 		}
 		return fn(name, hdr, nil)
 	})
+}
+
+// applyMeta gives hdr, of the remote context's file p, what the file is on
+// Linux.
+func (c *Context) applyMeta(hdr *tar.Header, p string) {
+	m, ok := c.metaOf(p)
+	switch {
+	case ok && m.isLink:
+		hdr.Typeflag, hdr.Linkname, hdr.Size, hdr.Mode = tar.TypeSymlink, m.link, 0, 0o777
+	case ok:
+		hdr.Mode = m.mode
+	case hdr.Typeflag == tar.TypeDir:
+		hdr.Mode = 0o755
+	default:
+		hdr.Mode = 0o644
+	}
+	hdr.Uid, hdr.Gid = m.uid, m.gid
 }
 
 // contextHeader is a context file's tar header, as BuildKit's client sends

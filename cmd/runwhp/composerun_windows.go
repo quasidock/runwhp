@@ -674,10 +674,11 @@ func (c *composeCtx) cmdBuild(args []string) int {
 // buildService builds a service's image, with BuildKit's progress on
 // stdout, as Docker Compose shows it.
 func (c *composeCtx) buildService(ctx context.Context, ref string, b *compose.Build, noCache, pull bool) error {
-	req, err := buildRequestOf(b, noCache, pull)
+	req, done, err := buildRequestOf(ctx, c.root, b, noCache, pull)
 	if err != nil {
-		return err
+		return fmt.Errorf("building %s: %w", ref, err)
 	}
+	defer done()
 	var specs []sshSpec
 	for _, s := range b.SSH {
 		spec, err := parseSSH(s)
