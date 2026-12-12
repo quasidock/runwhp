@@ -1,5 +1,17 @@
 # Status
 
+- **Iteration 46** (2026-12-13): build parity. runwhp's own builder,
+  which `runwhp build`, `runwhp compose build` and the Engine API's
+  classic build use, takes what it refused: `RUN --mount=type=ssh` with
+  `--ssh`, from an agent's pipe or key files; `--build-context` and
+  compose's `additional_contexts`, `service:` included; `RUN --mount`
+  `from=` a stage, an image or a named context, writable binds, and caches
+  seeded from a stage; git and URL contexts, through the CLI, compose and
+  the API's `remote`; and `-o` to a directory, a tar or stdout. Each does
+  as Docker 29's BuildKit does, with its texts. An ssh mount adds 2 ms to
+  a step, and exporting a one-binary stage from the cache 68 ms; `run`
+  and the ten-`RUN` build cost what they did. See
+  [Iteration 46 results](#iteration-46-results).
 - **Iteration 45** (2026-12-12): another container's network through
   the Engine API and Compose. The docker CLI, docker-py, the Docker
   Compose plugin and the Dev Containers CLI make a container in
@@ -4561,3 +4573,79 @@ WSL's kernel, with 9 skipped. The two before failed:
 
 In the third run, every test at 16 vCPUs waited 70 s at once, as in
 iterations 43 and 44, and none failed.
+
+## Iteration 46 results
+
+Iteration 46 took on build parity for runwhp's own builder: SSH mounts,
+contexts and `--output`, as the user chose; cache export and import were
+left out. `docker buildx` and the Docker Compose plugin build with a real
+BuildKit in a guest, since iteration 23, and gain nothing.
+
+- **What BuildKit does.** Docker 29.10 with buildx 0.39 in WSL was asked
+  where it puts an ssh mount and with which owner, what it does without
+  the agent, how a named context, a mount `from=`, a git or URL context
+  and an export behave, and what each says when refused.
+  [Findings](findings.md) has it; [gaps](gaps.md) the differences left.
+- **SSH.** `--ssh default` forwards the user's agent, at `SSH_AUTH_SOCK`
+  when it is a named pipe or OpenSSH for Windows's; `--ssh ID=PIPE`
+  another's; `--ssh ID=KEY` key files, which runwhp serves from an agent
+  of its own, `golang.org/x/crypto`'s, on a pipe only the user can open.
+  A step's guest gets the agent as a socket, through the forwarder
+  containers' socket mounts use, now started for build steps too, with
+  BuildKit's path, owner and mode, and `SSH_AUTH_SOCK`. compose's
+  `build.ssh` takes the same.
+- **Named contexts.** `--build-context` serves `FROM`, `COPY --from` and
+  mounts from a directory, an image or a git or URL context, ahead of a
+  stage of the same name; a directory as `FROM` is an image of one
+  layer, cached by what it holds. compose's `additional_contexts` takes
+  them, and `service:NAME` builds NAME first.
+- **Mounts from elsewhere.** A step's guest gets the layers of the stage
+  or image it mounts from as more partitions of its layers' disk, which
+  init stacks read-only at the target, below the root's own: the layers
+  already there are not copied. A named directory context is a share of
+  the host. A writable bind is an overlay with a tmpfs upper, over a
+  share as well, which overlayfs takes; a cache `from=` is seeded as
+  init makes the volume.
+- **Git and URL contexts.** runwhp clones with Git for Windows, shallow
+  where the server allows, with submodules, and takes git's modes and
+  symlinks from its index, not the checkout, so a repository's script
+  runs whatever the user's line ends and symlink settings. A URL's tar,
+  gzip, bzip2, xz or zstd, is unpacked with its owners; anything else is
+  the Dockerfile. The API's `remote`, which docker-py's `build(path=URL)`
+  and the docker CLI without buildx send, is fetched the same way.
+- **`--output`.** The target's files go to a directory, a tar file or
+  stdout, with BuildKit's progress and headers, and no image is recorded.
+  The guest reads the image's layers as an overlay of their own, mounted
+  detached, so neither init's mounts nor runwhp's `lost+found` go out.
+- **e2e.** Six tests drive it through the CLI, compose and the API: an
+  agent client built for Linux lists the key and has it sign, in a step;
+  a repository served by `git http-backend` has a branch, a subdir, a
+  submodule, an executable script and a symlink.
+
+| | Iteration 45 | Iteration 46 |
+| --- | --- | --- |
+| One-`RUN` build, `--no-cache`, with an ssh mount, against without | refused | 166.5 against 164.2 ms |
+| One-binary scratch stage from the cache, `-o DIR`, against `-t` | refused | 143.7 against 76.0 ms |
+| Ten-`RUN` build, `--no-cache` | 906 ms | 912 ms |
+| `run --rm -m 512m alpine:3.20 true` | 157.0 ms | 158.0 ms |
+
+Medians of 30 (`out/bench/i46.sh ssh` and `output`), 10 for the ten
+`RUN`s and 100 for `run`, the builds interleaved. The targets, an ssh
+mount within 15 ms, an export within 0.25 s, the ten `RUN`s within 3 %
+and `run` within 1.5 ms of iteration 45's, were met.
+
+The matrix ran four times, and its last three passed whole: 313 tests
+in each configuration besides nerdctl's six, with 2 skipped, and 306 on
+WSL's kernel, with 9 skipped. The first failed:
+
+- `TestNetworkContainerStopsWithHost` at 16 vCPUs: a member with
+  `--restart always`, whose host was removed by force, started again
+  while the host's runwhp was ending, which took the join and closed
+  without a reply. The member gave up on that, recorded 125, and ended
+  with it rather than the 137 it last ended with. A member waiting for
+  its host now asks again when the host's runwhp goes away as it is
+  asked, and so finds the host gone.
+- `TestBuildRemote` and `TestBuildRemoteAPI` skipped rather than ran: the
+  matrix's shell finds MSYS's git first, whose `--exec-path` is a path of
+  its own. The tests now ask `cygpath` for Windows's, and runwhp's clones
+  pass with MSYS's git as with Git for Windows's.

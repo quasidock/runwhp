@@ -1612,6 +1612,10 @@ with BuildKit, Docker 29's builder, and records it in the store:
 .\out\runwhp.exe build -f build\Dockerfile --target release --build-arg VERSION=1.2 -t app:1.2 .
 Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
 .\out\runwhp.exe build --secret id=npm,src=$HOME\.npmrc -t web:1 .
+.\out\runwhp.exe build --ssh default=$HOME\.ssh\id_ed25519 -t private:1 .
+.\out\runwhp.exe build --build-context shared=..\shared --build-context base=docker-image://alpine:3.20 -t app:2 .
+.\out\runwhp.exe build -t tool:1 "https://github.com/OWNER/REPO.git#v1.0:docker"
+.\out\runwhp.exe build --target bin -o dist .
 .\out\runwhp.exe builder prune -a
 ```
 
@@ -1670,16 +1674,54 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
   checked with `--checksum`, from the host, as BuildKit's daemon fetches
   it.
 - **RUN** takes BuildKit's heredocs, `--network=none`, and these mounts:
-  `type=cache`, a volume of its own per id, kept in the build cache and
-  given to one step at a time; `type=tmpfs`; `type=bind` of a context
-  directory or file, read-only; and `type=secret`, from `--secret`'s file
-  or environment variable, as a file or with `env=` as a variable, in no
-  layer and no history. Mount points are left out of the step's layer, as
-  BuildKit leaves them.
+  - `type=cache`, a volume of its own per id, kept in the build cache and
+    given to one step at a time; with `from=`, a new volume starts as a
+    copy of that directory of a stage, an image or a context, for this
+    build;
+  - `type=tmpfs`;
+  - `type=bind` of a directory or file of the context, or with `from=`
+    of a stage, an image or a named context, read-only, or with `rw`
+    taking writes that the step alone sees;
+  - `type=secret`, from `--secret`'s file or environment variable, as a
+    file or with `env=` as a variable, in no layer and no history;
+  - `type=ssh`, an SSH agent from `--ssh`, as a socket at
+    `/run/buildkit/ssh_agent.N` or `target=`, with `SSH_AUTH_SOCK` set to
+    the first; one whose id was not given is left out, unless
+    `required=true`.
+
+  Mount points are left out of the step's layer, as BuildKit leaves
+  them, and a step whose mount's source changes runs again.
+- **SSH agents.** `--ssh default` forwards the agent at
+  `SSH_AUTH_SOCK`, which must be a named pipe, not MSYS's or Cygwin's
+  Unix socket, or without it OpenSSH for Windows's
+  `\\.\pipe\openssh-ssh-agent`; `--ssh ID=PIPE` another agent's pipe;
+  and `--ssh ID=KEY[,KEY]` key files, which runwhp serves from an agent
+  of its own on a pipe only the user can open, for the build's length.
+  A key with a passphrase is refused: add it to an agent.
+- **Named contexts.** `--build-context NAME=VALUE` gives a stage, an
+  image or a `--from` of that name something else: a directory, less its
+  own `.dockerignore`; `docker-image://REF`; or a git or URL context. It
+  wins over a stage of the same name, as with BuildKit; a directory as
+  `FROM` is an image of one layer.
+- **Git and URL contexts.** PATH, and a named context, may be a git
+  repository, `https://…/REPO.git`, `git@HOST:REPO`, `ssh://`, `git://`, or
+  `github.com/OWNER/REPO`, with `#REF:SUBDIR` or `?ref=REF&subdir=DIR`.
+  runwhp clones it with the `git` on PATH, shallow where the server
+  allows, with its submodules, into the store's `tmp`, and builds from the
+  checkout with git's modes and symlinks, without `.git` unless
+  `BUILDKIT_CONTEXT_KEEP_GIT_DIR=1` or `keep-git-dir=true`. `-f` is read
+  in the subdir. Another URL is fetched: a tar, plain or compressed, is
+  the context, with its owners; anything else is the Dockerfile, with an
+  empty context.
 - **Output** is BuildKit's plain progress, on stderr, each step's output
   timed from its start, then the image's ID; `-q` prints only the ID.
   Linter warnings follow, as Docker prints them. Ctrl+C stops the step
   under way, and the build exits 130; the steps done stay in the cache.
+- **Exporting files.** `-o DIR` or `-o type=local,dest=DIR` writes the
+  target's files to a directory of Windows, and `-o type=tar,dest=FILE`
+  to a tar, `-o -` to stdout, rather than recording an image, as BuildKit
+  does: a `FROM scratch` stage of a program and its files gives just
+  those. Add `-o type=image` to record the image too.
 
 | Flag | Meaning |
 | --- | --- |
@@ -1693,11 +1735,14 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
 | `--add-host NAME:IP` | An `/etc/hosts` entry for `RUN` steps; `host-gateway` reaches the host |
 | `--label K=V` | A label on the image |
 | `--secret id=ID[,src=FILE\|,env=VAR]` | A secret for `RUN --mount=type=secret` |
+| `--ssh ID[=PIPE\|KEY[,KEY]]` | An SSH agent for `RUN --mount=type=ssh`; `default` alone is the user's agent |
+| `--build-context NAME=DIR\|docker-image://REF\|URL` | A named context, for `FROM`, `COPY --from` and `RUN --mount from=` |
+| `-o`, `--output DIR\|-\|type=local,dest=DIR\|type=tar[,dest=FILE]\|type=image` | Export the target's files rather than record an image; repeatable |
 | `-m`, `--memory`, `--cpus` | Each `RUN` guest's memory and vCPUs, as `run` takes them |
 
 | Command | |
 | --- | --- |
-| `build [flags] PATH\|-` | Build an image. `image build` too |
+| `build [flags] PATH\|URL\|-` | Build an image. `image build` too |
 | `builder prune [-a] [-f]` | Remove the build cache no image uses, or all of it and its cache mounts |
 
 ### Compose
@@ -1801,7 +1846,7 @@ which Docker Compose's do not.
 | | |
 | --- | --- |
 | Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, a network's `ipam` config, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
-| Refused, before anything is made | `network_mode` `host`, and other than `none`, `bridge`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, IPAM drivers other than `default`, and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `ssh`, `additional_contexts`, `cache_to`, other platforms, and git or URL contexts; lifecycle hooks, `provider`, `models` and `jobs` |
+| Refused, before anything is made | `network_mode` `host`, and other than `none`, `bridge`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, IPAM drivers other than `default`, and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to` and other platforms; lifecycle hooks, `provider`, `models` and `jobs` |
 | Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
@@ -1915,7 +1960,8 @@ pull or push; `docker login` checks them against the registry, then stores
 them in Docker's `config.json`, where runwhp's own pulls and pushes find
 them too. Without buildx, `docker build` uses the classic builder's
 endpoint: the docker CLI sends the context, which a job extracts and
-builds as `runwhp build` does, and gets the same image ID; with buildx, it
+builds as `runwhp build` does, and gets the same image ID, or sends a git
+or URL context as `remote`, which runwhp fetches; with buildx, it
 builds with BuildKit. `GET /distribution/NAME/json`, the SDKs'
 distribution inspect, looks an image up in its registry without pulling it.
 

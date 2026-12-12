@@ -1641,3 +1641,47 @@
   binds its driver and may move other devices' BARs to fit it.
 - **ReFS sets a file's change time on rename**, which a stat racing the
   rename sees, by handle or by name.
+- **BuildKit's ssh mount is optional unless `required=true`:** with
+  Docker 29.10 and buildx 0.39, a mount whose id was not given is
+  skipped, and `SSH_AUTH_SOCK` is still set, to the first ssh mount's
+  target, `/run/buildkit/ssh_agent.N` by its index among the step's ssh
+  mounts, unless the image sets it; with `required=true` the build fails
+  with "unset ssh forward key ID". The socket is root `0600` unless
+  `uid`, `gid` and `mode` say otherwise. The step's cache key holds the
+  id and the target, not the agent, so changing or dropping `--ssh` keeps
+  the step cached. busybox's `nc` has no `-U`.
+- **A named context matches a name exactly, and wins over a stage:**
+  `--from=Extra` with a context `extra` goes to the registry. A directory
+  context applies its own `.dockerignore`; as `FROM` it is one layer with
+  history "local source for NAME" and a config of `PATH` and `/` alone.
+  A value BuildKit does not know as a scheme is a path, so `foo://bar`
+  fails as a missing directory would.
+- **`RUN --mount=type=cache,from=` seeds the cache from its source each
+  build:** the source's directory, with its owner and mode, whatever
+  `uid`, `gid` and `mode` say; what steps write stays for the rest of the
+  build, and the next build starts from the source again. A `bind,rw`
+  takes writes the step sees and nothing keeps; `from=$VAR` is refused
+  as the Dockerfile is parsed.
+- **overlayfs takes a virtio-fs share as a lower layer,** with a tmpfs
+  upper, on runwhp's kernel: a step writing through a `bind,rw` of the
+  context leaves the host's files alone, with nothing copied.
+- **A git context is git's, not the client's:** BuildKit checks out
+  submodules, each with its `.git` file, drops `.git` unless
+  `BUILDKIT_CONTEXT_KEEP_GIT_DIR=1` or `keep-git-dir=true`, keeps git's
+  modes and symlinks, takes a commit's SHA as the ref, and reads `-f`
+  under the subdir. Docker's legacy builder, the API's `remote=`, gives
+  every file `0666`. Git for Windows checks a symlink out as a file of
+  its target's name unless `core.symlinks` is on, and lines with CRLF
+  under `core.autocrlf`, so runwhp turns both off and takes modes and
+  links from `git ls-files -s`. git's dumb HTTP serves no shallow fetch.
+- **A URL context is a tar, whatever its compression, or a Dockerfile:**
+  BuildKit unpacks gzip, bzip2, xz and plain tars with their owners, and
+  takes anything else as the Dockerfile with an empty context.
+- **`--output` records no image, even with `-t`:** a local export keeps
+  the layer's modes and times, leaves files already there, and makes a
+  FIFO a FIFO; a tar has no root entry, `d/` for directories, owners by
+  number with no names, and PAX times to the nanosecond. On a console
+  `-o -` is refused with "dest file is required for tar exporter.
+  refusing to write to console". runwhp's export reads the image's
+  layers as an overlay of their own, mounted detached with `fsmount`,
+  since the container's root has init's mounts under it.

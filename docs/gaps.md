@@ -397,9 +397,8 @@
   Containers CLI 0.90, VS Code's own code; VS Code itself only by hand.
   Testcontainers for Java and .NET, and Docker's other SDKs, are untried.
 - Only named pipes of the host reach a guest, not Windows's Unix sockets,
-  and only through a container's mounts: build steps, whose `RUN
-  --mount=type=ssh` would want an agent's pipe, and nerdctl's containers
-  have none. OpenSSH's agent's pipe is untried.
+  and only through a container's mounts and a build step's ssh mounts:
+  nerdctl's containers have none. OpenSSH's agent's pipe is untried.
 - A client in a container gives the API paths of its own in its binds,
   which the API reads as the host's, as Docker Desktop does: `docker run
   -v $PWD:/src` from a container binds nothing the container has.
@@ -523,8 +522,7 @@
   and refuses `--cpuset-*` and a quota of -1. The API has no image search,
   `attach/ws`, checkpoints, plugins or swarm. A classic build, as
   `docker build` makes without buildx, refuses secrets and ssh,
-  `--cache-from`, `--output` and a git or URL context; with buildx,
-  BuildKit takes them.
+  `--cache-from` and `--output`; with buildx, BuildKit takes them.
 - A container made without a name, before iteration 21, goes by its short
   ID. One-character names are refused, as Docker 29 refuses them.
 - `docker stop` and `docker wait --condition` on a created container
@@ -574,13 +572,39 @@
   guest, not in a layer of its own as BuildKit does, so an image has
   fewer layers than BuildKit's, and its history marks `WORKDIR` empty.
 - A `RUN --mount=type=cache` volume is given to one step at a time,
-  whatever `sharing` says, as `locked`. `RUN --mount=type=bind` takes the
-  context only, read-only, and shows files `.dockerignore` excludes.
-  There are no `type=ssh` mounts, no `bind,from=`, and no `--ssh`.
-- `build` takes no git or URL context, `--cache-from`, `--cache-to`,
-  `--output`, `--build-context`, `--ulimit` or `--shm-size`, and ignores
-  `# syntax=`: it is its own Dockerfile frontend. Its steps boot
-  runwhp's kernel, or `RUNWHP_KERNEL`'s, never with `--module`.
+  whatever `sharing` says, as `locked`. A `RUN --mount=type=bind` of the
+  context, or of a named directory context, shows files `.dockerignore`
+  excludes; one of a git or URL context shows its files as Windows holds
+  them, without git's modes and symlinks or a tarball's owners, which
+  `COPY` keeps.
+- `build` takes no `--cache-from`, `--cache-to`, `--ulimit` or
+  `--shm-size`, and ignores `# syntax=`: it is its own Dockerfile
+  frontend. Its steps boot runwhp's kernel, or `RUNWHP_KERNEL`'s, never
+  with `--module`.
+- `--build-context` takes no `oci-layout://`. A directory as `FROM` gives
+  history `local source for NAME` and then the steps, where Docker 29's
+  BuildKit misaligns them, giving the directory's layer the first step's entry.
+- `--ssh default` takes an agent's named pipe, `SSH_AUTH_SOCK`'s or
+  OpenSSH's for Windows (untried), or key files; an `SSH_AUTH_SOCK` that
+  is a Unix socket, as MSYS's and Git Bash's `ssh-agent` give, is
+  refused, as is a key with a passphrase. runwhp serves key files from an
+  agent of its own on a pipe only the user can open.
+- Git contexts need `git` on PATH, Git for Windows's and MSYS2's tried. A clone checks
+  files out with `core.autocrlf` and `core.symlinks` off, and takes modes
+  and symlinks from git's index, so a repository's files are git's
+  whatever the user's settings; the API's classic build, which gives
+  Docker's legacy builder's 0666, gives git's modes too. A git URL over
+  plain HTTP that serves no shallow fetch is fetched whole.
+- `--output` exports to a directory, a tar file or stdout. A local export
+  skips FIFOs and devices, which Windows cannot hold, where BuildKit's
+  keeps a FIFO; its files' owners are the user's, as BuildKit's are the
+  caller's. `type=image` and `type=docker` record the image as a build
+  without `-o` does, ignoring their other attributes, such as `name=` and
+  `push=`; `type=oci`, `type=registry` and `type=cacheonly` are refused.
+  The API refuses `outputs`, as Docker's classic builder does.
+- A container's root shows a `lost+found`, from the ext4 file systems
+  of runwhp's layers, where Docker's shows none; a build's `--output`
+  leaves it out.
 - A RUN step's environment has `HOSTNAME`, which init sets and BuildKit
   does not.
 - `push` rebuilds and gzips a layer when no compressed blob runwhp
