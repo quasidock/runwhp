@@ -113,6 +113,8 @@ func (s *rootServer) serve(conn io.ReadWriter) error {
 		return s.reply(conn, guestspec.RootReply{Matches: matches})
 	case guestspec.RootExport:
 		return s.export(conn)
+	case guestspec.RootImage:
+		return s.image(conn)
 	case guestspec.RootChanges:
 		if layerRoots.upper == nil {
 			return s.reply(conn, guestspec.RootReply{Error: "init could not open the container's layers"})
@@ -310,6 +312,72 @@ func (s *rootServer) export(conn io.Writer) error {
 	// An anonymous volume's files are in the writable layer, not, as
 	// Docker's are, in a volume of their own.
 	return writeTar(conn, root, tarOptions{excludeBelow: s.anon})
+}
+
+// imageLowerFDs are the image's layers' directories, top first, as the
+// root overlay takes them below init's own layer, opened before init
+// enters the root, which hides them.
+var imageLowerFDs []int
+
+// openImageLowers opens dirs, the image's layers' directories, for image.
+func openImageLowers(dirs []string) {
+	for _, d := range dirs {
+		fd, err := unix.Open(d, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			logf("the image's layers will not be served: %v", err)
+			imageLowerFDs = nil
+			return
+		}
+		imageLowerFDs = append(imageLowerFDs, fd)
+	}
+}
+
+// image writes a tar of the image's own files: its layers, stacked
+// read-only by themselves in a mount of their own that is mounted
+// nowhere, without the init layer, the writable layer or any mount.
+func (s *rootServer) image(conn io.Writer) error {
+	if len(imageLowerFDs) == 0 {
+		return s.reply(conn, guestspec.RootReply{Error: "init cannot read the image's layers"})
+	}
+	var paths []string
+	for _, fd := range imageLowerFDs {
+		paths = append(paths, fmt.Sprintf("/proc/self/fd/%d", fd))
+	}
+	dir := paths[0]
+	if len(paths) > 1 {
+		mfd, err := stackDetached(paths)
+		if err != nil {
+			return s.reply(conn, guestspec.RootReply{Error: fmt.Sprintf("stacking the image's layers: %v", err)})
+		}
+		defer unix.Close(mfd)
+		dir = fmt.Sprintf("/proc/self/fd/%d", mfd)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return s.reply(conn, guestspec.RootReply{Error: err.Error()})
+	}
+	defer root.Close()
+	if err := s.reply(conn, guestspec.RootReply{}); err != nil {
+		return err
+	}
+	return writeTar(conn, root, tarOptions{})
+}
+
+// stackDetached makes a read-only overlay of lower, top first, mounted
+// nowhere, and returns its descriptor.
+func stackDetached(lower []string) (int, error) {
+	fsfd, err := unix.Fsopen("overlay", unix.FSOPEN_CLOEXEC)
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(fsfd)
+	if err := unix.FsconfigSetString(fsfd, "lowerdir", strings.Join(lower, ":")); err != nil {
+		return -1, err
+	}
+	if err := unix.FsconfigCreate(fsfd); err != nil {
+		return -1, err
+	}
+	return unix.Fsmount(fsfd, unix.FSMOUNT_CLOEXEC, unix.MOUNT_ATTR_RDONLY)
 }
 
 // resolveChown resolves a COPY --chown user spec in the root's passwd and

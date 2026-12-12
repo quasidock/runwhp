@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -104,5 +105,34 @@ func TestDiscardWrites(t *testing.T) {
 	defer syscall.Unmount(filepath.Dir(file), syscall.MNT_DETACH)
 	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o640 {
 		t.Errorf("the file's copy: %v %v", fi, err)
+	}
+}
+
+// TestStackDetached stacks directories in an overlay mounted nowhere, as
+// the image op serves an image's layers.
+func TestStackDetached(t *testing.T) {
+	if os.Getuid() != 0 || os.Getenv("RUNWHP_INIT_MOUNT_TESTS") != "1" {
+		t.Skip("needs root and RUNWHP_INIT_MOUNT_TESTS=1, in a privileged container")
+	}
+	top, bottom := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(bottom, "a"), []byte("bottom"), 0o644)
+	os.WriteFile(filepath.Join(bottom, "b"), []byte("b"), 0o644)
+	os.WriteFile(filepath.Join(top, "a"), []byte("top"), 0o644)
+	openImageLowers([]string{top, bottom})
+	defer func() { imageLowerFDs = nil }()
+	var paths []string
+	for _, fd := range imageLowerFDs {
+		paths = append(paths, "/proc/self/fd/"+strconv.Itoa(fd))
+	}
+	mfd, err := stackDetached(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(mfd)
+	dir := "/proc/self/fd/" + strconv.Itoa(mfd)
+	a, _ := os.ReadFile(filepath.Join(dir, "a"))
+	b, _ := os.ReadFile(filepath.Join(dir, "b"))
+	if string(a) != "top" || string(b) != "b" {
+		t.Errorf("a %q, b %q", a, b)
 	}
 }

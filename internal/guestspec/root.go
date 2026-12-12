@@ -31,10 +31,14 @@ const ServeRoot = "root"
 
 // Root operations.
 const (
-	RootStat    = "stat"    // describe Path, in Stat
-	RootGet     = "get"     // a tar of Path, its name rebased as Docker's
-	RootPut     = "put"     // extract a tar into the directory Path
-	RootExport  = "export"  // a tar of the container's root file system, without its mounts
+	RootStat   = "stat"   // describe Path, in Stat
+	RootGet    = "get"    // a tar of Path, its name rebased as Docker's
+	RootPut    = "put"    // extract a tar into the directory Path
+	RootExport = "export" // a tar of the container's root file system, without its mounts
+	// RootImage is a tar of the image's own files: its layers stacked,
+	// without what init or the writable layer adds, as build --output
+	// writes them.
+	RootImage   = "image"
 	RootChanges = "changes" // what the writable layer changed, in Changes
 	RootDiff    = "diff"    // a tar of the writable layer, as an image layer
 	RootGlob    = "glob"    // the paths matching the pattern Path, in Matches

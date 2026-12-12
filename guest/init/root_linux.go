@@ -119,6 +119,9 @@ func mountRoot(spec *guestspec.Spec) error {
 		os.MkdirAll("/layers/empty", 0o755)
 		lower = append(lower, "/layers/empty")
 	}
+	if spec.Serve == guestspec.ServeRoot {
+		openImageLowers(lower)
+	}
 
 	for _, dir := range []string{"/rw", root} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

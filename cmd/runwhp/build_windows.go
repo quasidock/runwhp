@@ -51,8 +51,12 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
       --build-context NAME=VALUE
                          a context FROM NAME, COPY --from=NAME and RUN
                          --mount from=NAME take, before a stage or image
-                         of that name: a directory or docker-image://REF
-                         (repeatable)
+                         of that name: a directory, docker-image://REF, or
+                         a git or URL context (repeatable)
+  -o, --output DEST|type=local,dest=DIR|type=tar,dest=FILE|-
+                         write the image's files to a directory, or a tar
+                         (- for stdout), and record no image unless
+                         type=image is asked too (repeatable)
       --platform P       linux/amd64, the only one
   -m, --memory SIZE      each RUN step's memory; half this machine's by default
       --cpus N           each RUN step's vCPUs; the host's, up to 4, by default
@@ -62,7 +66,7 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
 
 func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlags("build", buildUsage)
-	var tags, buildArgs, hosts, labels, secrets, sshs, contexts listFlag
+	var tags, buildArgs, hosts, labels, secrets, sshs, contexts, outputs listFlag
 	fs.Var(&tags, "t", "")
 	fs.Var(&tags, "tag", "")
 	file := fs.String("f", "", "")
@@ -80,6 +84,8 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.Var(&secrets, "secret", "")
 	fs.Var(&sshs, "ssh", "")
 	fs.Var(&contexts, "build-context", "")
+	fs.Var(&outputs, "o", "")
+	fs.Var(&outputs, "output", "")
 	platform := fs.String("platform", "", "")
 	memory := fs.String("m", "", "")
 	fs.StringVar(memory, "memory", "", "")
@@ -149,6 +155,12 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	ncpu, err := parseCPUs(*cpus, runtime.NumCPU())
+	if err != nil {
+		errorf("%v", err)
+		return 2
+	}
+
+	outs, err := parseOutputs(outputs, isConsole(stdout))
 	if err != nil {
 		errorf("%v", err)
 		return 2
@@ -252,7 +264,8 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *quiet {
 		out = nil
 	}
-	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: *pull, memory: mem, cpus: ncpu, debug: *debug}, out)
+	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: *pull, memory: mem, cpus: ncpu, debug: *debug,
+		outputs: outs, stdout: stdout}, out)
 	if err != nil {
 		if ctx.Err() != nil {
 			errorf("build cancelled")
@@ -270,6 +283,16 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "ERROR: failed to build: failed to solve: %v\n", err)
 		}
 		return 1
+	}
+	if !recordsImage(outs) {
+		// No image to name: as buildx, neither --iidfile nor -q's ID.
+		if len(res.Warnings) > 0 && !*quiet {
+			fmt.Fprintf(stderr, "\n %d warning%s found:\n", len(res.Warnings), plural(len(res.Warnings)))
+			for _, w := range res.Warnings {
+				fmt.Fprintf(stderr, " - %s\n", w)
+			}
+		}
+		return 0
 	}
 	if *iidfile != "" {
 		if err := writeFileAtomically(*iidfile, func(w io.Writer) error {
@@ -327,6 +350,9 @@ type buildRequest struct {
 	memory uint64   // each step's guest
 	cpus   int
 	debug  bool
+	// outputs are -o's; stdout is where a tar to stdout goes.
+	outputs []buildOutput
+	stdout  io.Writer
 }
 
 // recordError is a failure to record a built image, which build reports
@@ -365,6 +391,12 @@ func buildImage(ctx context.Context, root string, req buildRequest, out io.Write
 	res, err := build.Build(ctx, worker, buildcache.Open(root), opts)
 	if err != nil {
 		return nil, err
+	}
+	if err := exportOutputs(ctx, worker, progress, res.Config, req.outputs, req.stdout); err != nil {
+		return nil, err
+	}
+	if !recordsImage(req.outputs) {
+		return res, nil
 	}
 
 	rec := buildtrace.Begin("exporting to image")
