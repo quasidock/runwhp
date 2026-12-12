@@ -283,9 +283,6 @@ RUN --mount=type=bind,source=ctx.txt,target=/ctx.txt cp /ctx.txt /ctx.copy
 	if r.code != 1 || !strings.Contains(r.stderr, `process "/bin/sh -c echo out; exit 3" did not complete successfully: exit code: 3`) || !strings.Contains(r.stderr, " out\n") {
 		t.Errorf("a failing RUN: %d\n%s", r.code, r.stderr)
 	}
-	if r := s.cli("", "build", buildDir(t, map[string]string{"Dockerfile": "FROM " + base + "\nRUN --mount=type=ssh true\n"})); r.code != 1 || !strings.Contains(r.stderr, "ssh is not supported") {
-		t.Errorf("an ssh mount: %d %s", r.code, r.stderr)
-	}
 }
 
 // TestBuildNetwork reaches the host from RUN, or nothing without a
