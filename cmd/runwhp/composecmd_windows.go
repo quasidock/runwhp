@@ -534,6 +534,36 @@ Print the project as it is read: interpolated, merged and normalized.
 // dependencyOrder is the project's services, each after what it depends
 // on, by name otherwise, as config --services lists them.
 func dependencyOrder(p *types.Project) []string {
+	return orderBy(p, func(s types.ServiceConfig) []string { return slices.Sorted(maps.Keys(s.DependsOn)) })
+}
+
+// buildOrder is dependencyOrder, with each service also after those whose
+// images its build's additional_contexts name as service:NAME.
+func buildOrder(p *types.Project) []string {
+	return orderBy(p, func(s types.ServiceConfig) []string {
+		deps := slices.Sorted(maps.Keys(s.DependsOn))
+		return append(deps, contextServices(s)...)
+	})
+}
+
+// contextServices are the services s's build names as service:NAME
+// contexts, in context-name order.
+func contextServices(s types.ServiceConfig) []string {
+	if s.Build == nil {
+		return nil
+	}
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(s.Build.AdditionalContexts)) {
+		if t, ok := strings.CutPrefix(s.Build.AdditionalContexts[k], types.ServicePrefix); ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// orderBy is the project's services, each after those deps names for it,
+// by name otherwise.
+func orderBy(p *types.Project, deps func(types.ServiceConfig) []string) []string {
 	var out []string
 	seen := map[string]bool{}
 	var visit func(string)
@@ -546,7 +576,7 @@ func dependencyOrder(p *types.Project) []string {
 		if !ok {
 			return
 		}
-		for _, d := range slices.Sorted(maps.Keys(s.DependsOn)) {
+		for _, d := range deps(s) {
 			visit(d)
 		}
 		out = append(out, n)

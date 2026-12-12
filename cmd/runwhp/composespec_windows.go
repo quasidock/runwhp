@@ -4,8 +4,10 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 
 	"github.com/quasidock/runwhp/internal/build"
@@ -181,6 +183,14 @@ func buildRequestOf(b *compose.Build, noCache, pull bool) (buildRequest, error) 
 	}
 	for id, path := range b.Secrets {
 		opts.Secrets[id] = build.Secret{Path: path}
+	}
+	var contexts []string
+	for _, name := range slices.Sorted(maps.Keys(b.Contexts)) {
+		contexts = append(contexts, name+"="+b.Contexts[name])
+	}
+	var err error
+	if opts.Contexts, err = parseBuildContexts(contexts); err != nil {
+		return buildRequest{}, err
 	}
 	var refs []string
 	for _, t := range b.Tags {

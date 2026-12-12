@@ -582,7 +582,12 @@ type Build struct {
 	Hosts      []string          // NAME:IP
 	Secrets    map[string]string // id, and the file that holds it
 	SSH        []string          // --ssh's specs: ID, or ID=PATH
-	Tags       []string          // the image's names: the service's image first
+	// Contexts are the named contexts, as --build-context values: an
+	// absolute directory, or docker-image://REF.
+	Contexts map[string]string
+	// After are the services whose images Contexts name, built first.
+	After []string
+	Tags  []string // the image's names: the service's image first
 }
 
 // TranslateBuild is how to build a service's image, or nil if it has no
@@ -605,8 +610,21 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 		}
 		b.SSH = append(b.SSH, spec)
 	}
-	if len(bc.AdditionalContexts) > 0 {
-		refuse("additional_contexts")
+	for _, name := range sortedKeys(bc.AdditionalContexts) {
+		v := bc.AdditionalContexts[name]
+		if target, ok := strings.CutPrefix(v, types.ServicePrefix); ok {
+			// The loader has checked the service is there, and builds.
+			t, ok := p.Services[target]
+			if !ok {
+				t = p.DisabledServices[target]
+			}
+			v = "docker-image://" + ImageName(p.Name, t)
+			b.After = append(b.After, target)
+		}
+		if b.Contexts == nil {
+			b.Contexts = map[string]string{}
+		}
+		b.Contexts[name] = v
 	}
 	if len(bc.CacheTo) > 0 {
 		refuse("cache_to")

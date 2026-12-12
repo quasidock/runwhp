@@ -125,6 +125,7 @@ type copyCmd struct {
 	add       bool
 	from      *stage
 	fromImage string
+	fromLocal *Context
 	chown     string
 	chmod     string
 	link      bool
@@ -230,7 +231,11 @@ func (b *builder) dispatchCopy(ctx context.Context, s *stage, c copyCmd) (err er
 	var fsys sourceFS
 	var srcKey string
 	var sourceLayers []string
+	local := b.o.Context // the directory files come from, without srcKey
 	switch {
+	case c.fromLocal != nil:
+		local = c.fromLocal
+		fsys = local
 	case c.from != nil:
 		srcKey = "stage:" + c.from.key
 		sourceLayers = layersOf(c.from.img)
@@ -246,8 +251,8 @@ func (b *builder) dispatchCopy(ctx context.Context, s *stage, c copyCmd) (err er
 		srcKey = "image:" + id
 		sourceLayers = layersOf(img)
 	default:
-		if b.o.Context != nil {
-			fsys = b.o.Context
+		if local != nil {
+			fsys = local
 		}
 	}
 
@@ -269,15 +274,15 @@ func (b *builder) dispatchCopy(ctx context.Context, s *stage, c copyCmd) (err er
 			continue
 		}
 		if srcKey == "" {
-			if b.o.Context == nil {
+			if local == nil {
 				return notFound(src)
 			}
-			sum, err := b.contextKey(src)
+			sum, err := contextKey(local, src)
 			if err != nil {
 				return err
 			}
 			key = append(key, "context", src, sum)
-			srcs = append(srcs, copySrc{pattern: src, local: true})
+			srcs = append(srcs, copySrc{pattern: src, local: c.fromLocal == nil})
 			continue
 		}
 		key = append(key, srcKey, src)
@@ -345,12 +350,12 @@ func (b *builder) dispatchCopy(ctx context.Context, s *stage, c copyCmd) (err er
 	return err
 }
 
-// contextKey hashes what a context source selects.
-func (b *builder) contextKey(src string) (string, error) {
+// contextKey hashes what a source in the context c selects.
+func contextKey(c *Context, src string) (string, error) {
 	ctx := context.Background()
 	paths := []string{src}
 	if containsWildcards(src) {
-		m, err := b.o.Context.glob(ctx, src)
+		m, err := c.glob(ctx, src)
 		if err != nil {
 			return "", err
 		}
@@ -358,7 +363,7 @@ func (b *builder) contextKey(src string) (string, error) {
 	}
 	h := sha256.New()
 	for _, p := range paths {
-		sum, err := b.o.Context.hash(p)
+		sum, err := c.hash(p)
 		if err != nil {
 			return "", err
 		}

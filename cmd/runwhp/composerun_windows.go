@@ -628,9 +628,25 @@ func (c *composeCtx) cmdBuild(args []string) int {
 		errorf("%v", err)
 		return 1
 	}
+	// As Docker Compose's: the services named, and those whose images
+	// their builds take as contexts.
+	want := map[string]bool{}
+	var add func(string)
+	add = func(n string) {
+		if want[n] {
+			return
+		}
+		want[n] = true
+		for _, d := range contextServices(c.project.Services[n]) {
+			add(d)
+		}
+	}
+	for _, n := range fs.Args() {
+		add(n)
+	}
 	var pr compose.Problems
-	for _, n := range dependencyOrder(c.project) {
-		if len(fs.Args()) > 0 && !slices.Contains(fs.Args(), n) {
+	for _, n := range buildOrder(c.project) {
+		if len(fs.Args()) > 0 && !want[n] {
 			continue
 		}
 		s := c.project.Services[n]

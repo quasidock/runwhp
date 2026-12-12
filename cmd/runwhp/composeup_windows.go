@@ -270,13 +270,33 @@ func (c *composeCtx) plan(services []string, noDeps bool, scale map[string]int) 
 // networks and volumes.
 func (c *composeCtx) prepare(ctx context.Context, plan *upPlan, build, noBuild bool, pull string, quiet bool) error {
 	is := image.Open(c.root)
-	for _, n := range dependencyOrder(plan.project) {
+	// A build may take others' images as contexts, of services up does
+	// not run: those are built too, as they are needed, first.
+	order := buildOrder(c.project)
+	need := map[string]bool{}
+	for i := len(order) - 1; i >= 0; i-- {
+		if n := order[i]; plan.builds[n] != nil || need[n] {
+			for _, d := range contextServices(c.project.Services[n]) {
+				need[d] = true
+			}
+		}
+	}
+	for _, n := range order {
 		b := plan.builds[n]
+		ref, policy := plan.plans[n].Image, plan.plans[n].PullPolicy
+		if b == nil && need[n] {
+			s := c.project.Services[n]
+			var pr compose.Problems
+			b = compose.TranslateBuild(c.project, s, &pr)
+			if err := pr.Err(); err != nil {
+				return err
+			}
+			ref, policy = compose.ImageName(c.project.Name, s), s.PullPolicy
+		}
 		if b == nil || noBuild {
 			continue
 		}
-		ref := plan.plans[n].Image
-		if _, err := is.Get(ref); err == nil && !build && plan.plans[n].PullPolicy != "build" {
+		if _, err := is.Get(ref); err == nil && !build && policy != "build" {
 			continue
 		}
 		if err := c.buildService(ctx, ref, b, false, false); err != nil {

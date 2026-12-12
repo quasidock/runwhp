@@ -3,6 +3,7 @@ package compose
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -263,6 +264,19 @@ services:
       ssh:
         - default
         - key=./id_ed25519
+      additional_contexts:
+        extra: ./other
+        img: docker-image://busybox:1.36
+        dep: service:base
+  base:
+    build: ./base
+  named:
+    image: me/named:1
+    build: ./base
+  user:
+    build:
+      context: .
+      additional_contexts: {n: "service:named"}
 `}, LoadOptions{})
 	var pr Problems
 	b := TranslateBuild(p, p.Services["app"], &pr)
@@ -272,6 +286,13 @@ services:
 	want := []string{"default", "key=" + filepath.Join(dir, "id_ed25519")}
 	if !slices.Equal(b.SSH, want) {
 		t.Errorf("ssh %q, want %q", b.SSH, want)
+	}
+	wantCtx := map[string]string{"extra": filepath.Join(dir, "other"), "img": "docker-image://busybox:1.36", "dep": "docker-image://myapp_x-base"}
+	if !maps.Equal(b.Contexts, wantCtx) || !slices.Equal(b.After, []string{"base"}) {
+		t.Errorf("contexts %q after %q, want %q", b.Contexts, b.After, wantCtx)
+	}
+	if b := TranslateBuild(p, p.Services["user"], &pr); b.Contexts["n"] != "docker-image://me/named:1" {
+		t.Errorf("a context of a service with an image: %q", b.Contexts)
 	}
 }
 

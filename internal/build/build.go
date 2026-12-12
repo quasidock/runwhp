@@ -80,6 +80,8 @@ type Options struct {
 	Secrets map[string]Secret
 	// SSH are --ssh's agents, by id.
 	SSH map[string]SSH
+	// Contexts are --build-context's, by name.
+	Contexts map[string]NamedContext
 	// Progress, if set, prints BuildKit's plain progress.
 	Progress *Progress
 	// Now is the clock; time.Now if nil.
@@ -251,6 +253,8 @@ type stage struct {
 	cmdTotal    int
 	// imageID is the base image's ID, for a stage FROM an image.
 	imageID string
+	// local is the directory of a stage FROM a named context of one.
+	local *Context
 	// w is the worker the stage builds on.
 	w Worker
 }
@@ -259,7 +263,8 @@ type stage struct {
 type command struct {
 	instructions.Command
 	from      *stage
-	fromImage string // an image COPY --from names
+	fromImage string   // an image COPY --from names
+	fromLocal *Context // a directory's named context COPY --from names
 	onBuild   bool
 }
 
@@ -444,13 +449,30 @@ func (b *builder) plan(stages []instructions.Stage) (*stage, error) {
 				return nil, parser.WithLocation(fmt.Errorf("platform %s is not supported: runwhp builds linux/amd64 only", p), st.Location)
 			}
 		}
+		// A named context stands for a stage, or an image, of its name.
+		nc, isNamed := b.named(name)
+		// So does a stage of its name, whose own steps are left out: a
+		// FROM, --target or --from of the stage takes the context.
+		if snc, ok := b.named(st.Name); ok && st.Name != "" {
+			nc, isNamed = snc, true
+			st.Commands = nil
+		}
+		if isNamed && nc.Image != "" {
+			name = nc.Image
+		}
 		st.BaseName = name
 		s := &stage{inst: st, index: i, name: st.Name}
 		if st.Name == "" {
 			s.name = fmt.Sprintf("stage-%d", i)
 		}
-		if base, ok := b.stageNamed(name); ok {
-			s.base = base
+		switch {
+		case isNamed && nc.Dir != nil:
+			s.local = nc.Dir
+		case isNamed:
+		default:
+			if base, ok := b.stageNamed(name); ok {
+				s.base = base
+			}
 		}
 		b.stages = append(b.stages, s)
 	}
@@ -485,7 +507,13 @@ func (b *builder) command(ic instructions.Command, s *stage) (command, error) {
 		if strings.Contains(c.From, "$") {
 			return cmd, errors.New("variable expansion is not supported for --from, define a new stage with FROM using ARG from global scope as a workaround")
 		}
-		if n, err := strconv.Atoi(c.From); err == nil {
+		if nc, ok := b.named(c.From); ok {
+			if nc.Dir != nil {
+				cmd.fromLocal = nc.Dir
+			} else {
+				cmd.fromImage = nc.Image
+			}
+		} else if n, err := strconv.Atoi(c.From); err == nil {
 			if n < 0 || n >= len(b.stages) || b.stages[n].index >= s.index {
 				return cmd, fmt.Errorf("invalid stage index %d", n)
 			}
@@ -547,6 +575,12 @@ func (b *builder) resolve(ctx context.Context, target *stage) error {
 			if s.inst.BaseName == "scratch" {
 				s.img = emptyImage()
 				s.key = digestString("scratch")
+				continue
+			}
+			if s.local != nil {
+				if err := b.localBase(s); err != nil {
+					return parser.WithLocation(err, s.inst.Location)
+				}
 				continue
 			}
 			id, raw, err := b.w.Image(ctx, s.inst.BaseName)
@@ -644,7 +678,8 @@ func (b *builder) dispatchStage(ctx context.Context, s *stage) error {
 	}
 	// The steps progress counts: FROM an image, and each step that
 	// changes files.
-	if s.base == nil && s.inst.BaseName != "scratch" {
+	fromImage := s.base == nil && s.local == nil && s.inst.BaseName != "scratch"
+	if fromImage {
 		s.cmdTotal = 1
 	}
 	for _, c := range s.commands {
@@ -653,7 +688,7 @@ func (b *builder) dispatchStage(ctx context.Context, s *stage) error {
 			s.cmdTotal++
 		}
 	}
-	if s.base == nil && s.inst.BaseName != "scratch" {
+	if fromImage {
 		b.progress.cached(b.prefix(s, "FROM "+s.inst.BaseName))
 	}
 	if _, ok := envOf(s.img.Config.Env).Get("PATH"); !ok {
@@ -877,7 +912,7 @@ func (b *builder) dispatch(ctx context.Context, s *stage, cmd command) error {
 		return b.dispatchRun(ctx, s, c, cmd.onBuild)
 	case *instructions.CopyCommand:
 		return b.dispatchCopy(ctx, s, copyCmd{
-			params: c.SourcesAndDest, from: cmd.from, fromImage: cmd.fromImage, chown: c.Chown, chmod: c.Chmod,
+			params: c.SourcesAndDest, from: cmd.from, fromImage: cmd.fromImage, fromLocal: cmd.fromLocal, chown: c.Chown, chmod: c.Chmod,
 			link: c.Link, exclude: c.ExcludePatterns, parents: c.Parents, code: c.String(), onBuild: cmd.onBuild,
 		})
 	case *instructions.AddCommand:

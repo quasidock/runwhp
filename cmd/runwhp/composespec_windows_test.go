@@ -7,9 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/compose-spec/compose-go/v2/types"
 
 	"github.com/quasidock/runwhp/internal/compose"
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -108,5 +111,22 @@ func TestBuildRequestOf(t *testing.T) {
 	}
 	if _, err := buildRequestOf(&compose.Build{Context: filepath.Join(dir, "nope"), Tags: []string{"x"}}, false, false); err == nil {
 		t.Error("a missing context")
+	}
+}
+
+// TestBuildOrder puts a service after those whose images its build takes
+// as service: contexts, as it does those it depends on.
+func TestBuildOrder(t *testing.T) {
+	p := &types.Project{Name: "p", Services: types.Services{
+		"a":  {Name: "a", WorkloadSpec: types.WorkloadSpec{Build: &types.BuildConfig{AdditionalContexts: types.Mapping{"x": "service:z", "y": "./dir"}}}},
+		"b":  {Name: "b", WorkloadSpec: types.WorkloadSpec{DependsOn: types.DependsOnConfig{"a": {}}}},
+		"z":  {Name: "z", WorkloadSpec: types.WorkloadSpec{Build: &types.BuildConfig{}}},
+		"zz": {Name: "zz"},
+	}}
+	if got, want := buildOrder(p), []string{"z", "a", "b", "zz"}; !slices.Equal(got, want) {
+		t.Errorf("build order %q, want %q", got, want)
+	}
+	if got, want := dependencyOrder(p), []string{"a", "b", "z", "zz"}; !slices.Equal(got, want) {
+		t.Errorf("dependency order %q, want %q", got, want)
 	}
 }
