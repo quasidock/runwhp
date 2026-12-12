@@ -254,7 +254,9 @@ func (s *Supervisor) memberStats(h *vmHandles) container.Reply {
 // jo.waitHost it waits for the host to run.
 func dialHost(ctx context.Context, root, hostID string, req container.Request, jo joinOpts) (net.Conn, *bufio.Reader, *container.JoinReply, error) {
 	delay := 200 * time.Millisecond
+	lostTries := 0
 	for {
+		lost := false // the host's runwhp went away as it was asked
 		conn, err := container.Dial(ctx, root, hostID)
 		if err == nil {
 			var rep container.Reply
@@ -266,7 +268,21 @@ func dialHost(ctx context.Context, root, hostID string, req container.Request, j
 			conn.Close()
 			if err == nil {
 				err = container.ReplyError(rep)
+			} else {
+				lost = true
 			}
+		}
+		// A host's runwhp that ends as it is asked, as one stopped or
+		// removed does, is asked again: then it has no runwhp, and its
+		// record says why.
+		if lost && jo.waitHost && lostTries < 5 {
+			lostTries++
+			select {
+			case <-ctx.Done():
+				return nil, nil, nil, errWaitStopped
+			case <-time.After(delay):
+			}
+			continue
 		}
 		if errors.Is(err, container.ErrNoRunwhp) {
 			err = hostState(jo.store, hostID)
