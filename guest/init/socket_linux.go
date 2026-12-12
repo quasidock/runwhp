@@ -50,11 +50,15 @@ func listenSocket(spec *guestspec.Spec, i int) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("making the socket: %w", err)
 	}
-	if err := os.Chown(p, 0, 0); err != nil {
+	uid, gid, mode := 0, 0, os.FileMode(socketMode)
+	if in := spec.Mounts[i].Init; in != nil {
+		uid, gid, mode = in.UID, in.GID, os.FileMode(in.Mode&0o777)
+	}
+	if err := os.Chown(p, uid, gid); err != nil {
 		l.Close()
 		return "", err
 	}
-	if err := os.Chmod(p, socketMode); err != nil {
+	if err := os.Chmod(p, mode); err != nil {
 		l.Close()
 		return "", err
 	}

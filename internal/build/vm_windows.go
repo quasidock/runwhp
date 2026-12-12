@@ -283,6 +283,20 @@ func (v *VM) process(cfg *container.Config, p *Process) error {
 			cfg.Volumes = append(cfg.Volumes, container.Volume{Name: m.ID, Size: cacheVolumeSize, Root: cacheRoot})
 		case "tmpfs":
 			gm.Kind = guestspec.MountTmpfs
+		case "ssh":
+			// A socket init makes, whose connections reach the agent's pipe.
+			gm.Kind, gm.File, gm.Pipe, gm.ReadOnly = guestspec.MountSocket, true, m.Source, false
+			in := &guestspec.MountInit{Mode: 0o600}
+			if m.UID != nil {
+				in.UID = int(*m.UID)
+			}
+			if m.GID != nil {
+				in.GID = int(*m.GID)
+			}
+			if m.Mode != nil {
+				in.Mode = uint32(*m.Mode)
+			}
+			gm.Init = in
 		case "bind", "secret":
 			fi, err := os.Stat(m.Source)
 			if err != nil {

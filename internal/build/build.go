@@ -78,6 +78,8 @@ type Options struct {
 	Hosts []string
 	// Secrets are --secret's, by id.
 	Secrets map[string]Secret
+	// SSH are --ssh's agents, by id.
+	SSH map[string]SSH
 	// Progress, if set, prints BuildKit's plain progress.
 	Progress *Progress
 	// Now is the clock; time.Now if nil.
@@ -94,6 +96,13 @@ type Options struct {
 // Secret is a RUN --mount=type=secret's source: a file on the host.
 type Secret struct {
 	Path string
+}
+
+// SSH is a RUN --mount=type=ssh's agent: a named pipe on the host that
+// speaks the SSH agent protocol, as OpenSSH's agent's does, or runwhp's own
+// for --ssh's key files.
+type SSH struct {
+	Pipe string
 }
 
 // Result is the image built.
@@ -154,16 +163,17 @@ type Process struct {
 
 // Mount is one of a RUN step's mounts.
 type Mount struct {
-	// Kind is "cache", "tmpfs", "bind" or "secret".
+	// Kind is "cache", "tmpfs", "bind", "secret" or "ssh".
 	Kind   string
 	Target string
-	// Source is a bind's or a secret's file or directory on the host.
+	// Source is a bind's or a secret's file or directory on the host, or
+	// an ssh mount's agent's named pipe.
 	Source string
 	// ID is a cache mount's volume.
 	ID       string
 	ReadOnly bool
-	// UID, GID and Mode set a new cache volume's owner and mode, or a
-	// secret's.
+	// UID, GID and Mode set a new cache volume's owner and mode, a
+	// secret's, or an ssh mount's socket's.
 	UID, GID *uint64
 	Mode     *uint64
 }

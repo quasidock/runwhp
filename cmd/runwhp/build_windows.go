@@ -44,6 +44,10 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
       --label K=V        set a label on the image (repeatable)
       --secret id=ID[,src=FILE|,env=VAR]
                          a secret for RUN --mount=type=secret (repeatable)
+      --ssh ID[=PATH[,PATH]]
+                         an agent for RUN --mount=type=ssh: an agent's named
+                         pipe, or key files; default alone is SSH_AUTH_SOCK's,
+                         or Windows's OpenSSH agent (repeatable)
       --platform P       linux/amd64, the only one
   -m, --memory SIZE      each RUN step's memory; half this machine's by default
       --cpus N           each RUN step's vCPUs; the host's, up to 4, by default
@@ -53,7 +57,7 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
 
 func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlags("build", buildUsage)
-	var tags, buildArgs, hosts, labels, secrets listFlag
+	var tags, buildArgs, hosts, labels, secrets, sshs listFlag
 	fs.Var(&tags, "t", "")
 	fs.Var(&tags, "tag", "")
 	file := fs.String("f", "", "")
@@ -69,6 +73,7 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.Var(&hosts, "add-host", "")
 	fs.Var(&labels, "label", "")
 	fs.Var(&secrets, "secret", "")
+	fs.Var(&sshs, "ssh", "")
 	platform := fs.String("platform", "", "")
 	memory := fs.String("m", "", "")
 	fs.StringVar(memory, "memory", "", "")
@@ -192,6 +197,22 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defer cleanup()
 		opts.Secrets[sec.id] = build.Secret{Path: sec.path}
 	}
+	var specs []sshSpec
+	for _, s := range sshs {
+		spec, err := parseSSH(s)
+		if err != nil {
+			errorf("%v", err)
+			return 2
+		}
+		specs = append(specs, spec)
+	}
+	agents, closeAgents, err := openSSH(specs)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	defer closeAgents()
+	opts.SSH = agents
 
 	out := io.Writer(stderr)
 	if *quiet {

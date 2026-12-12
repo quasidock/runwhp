@@ -363,7 +363,8 @@ RUN --mount=type=cache,target=/root/.cache,uid=1000 --mount=type=tmpfs,target=/t
 		t.Errorf("env %q", p.Env)
 	}
 	for _, c := range []struct{ line, want string }{
-		{"RUN --mount=type=ssh true", "ssh is not supported"},
+		{"RUN --mount=type=ssh,id=nope,required true", "unset ssh forward key nope"},
+		{"RUN --mount=type=ssh,source=x true", "ssh does not support source"},
 		{"RUN --mount=type=secret,id=nope,required true", "secret nope: not found"},
 		{"RUN --mount=type=bind,source=.,target=/x true", "needs a build context"},
 		{"RUN --mount=type=bind,from=x,target=/x true", "from= is not supported"},
@@ -384,6 +385,49 @@ RUN --mount=type=cache,target=/root/.cache,uid=1000 --mount=type=tmpfs,target=/t
 	var le *LocatedError
 	if !errors.As(err, &le) || le.Line != 2 || !strings.Contains(le.Excerpt(), ">>> RUN echo out; exit 3") {
 		t.Errorf("located: %+v", le)
+	}
+}
+
+// TestRunSSH mounts --ssh's agents as BuildKit does: each at its target or
+// /run/buildkit/ssh_agent.N, root's 0600 unless asked, SSH_AUTH_SOCK naming
+// the first unless the image sets it, and a mount whose id was not given
+// left out, though it still counts. The key holds ids and targets, not the
+// agents.
+func TestRunSSH(t *testing.T) {
+	agents := map[string]SSH{"default": {Pipe: `\\.\pipe\a`}, "other": {Pipe: `\\.\pipe\b`}}
+	w := newFakeWorker()
+	cache := newMemCache()
+	df := dockerfile(`
+FROM alpine:3.20
+RUN --mount=type=ssh,id=nope --mount=type=ssh --mount=type=ssh,id=other,target=/tmp/s,uid=100,gid=101,mode=0644 true
+`)
+	run(t, w, cache, Options{Dockerfile: df, SSH: agents})
+	p := w.steps[0].Run
+	if len(p.Mounts) != 2 {
+		t.Fatalf("mounts %+v", p.Mounts)
+	}
+	if m := p.Mounts[0]; m.Kind != "ssh" || m.Target != "/run/buildkit/ssh_agent.1" || m.Source != `\\.\pipe\a` || *m.Mode != 0o600 || m.UID != nil {
+		t.Errorf("the default agent: %+v", m)
+	}
+	if m := p.Mounts[1]; m.Target != "/tmp/s" || m.Source != `\\.\pipe\b` || *m.Mode != 0o644 || *m.UID != 100 || *m.GID != 101 {
+		t.Errorf("the other agent: %+v", m)
+	}
+	if !slices.Contains(p.Env, "SSH_AUTH_SOCK=/run/buildkit/ssh_agent.0") {
+		t.Errorf("env %q", p.Env)
+	}
+	// Other agents, or none, keep the step cached.
+	n := w.count()
+	run(t, w, cache, Options{Dockerfile: df, SSH: map[string]SSH{"default": {Pipe: `\\.\pipe\c`}}})
+	run(t, w, cache, Options{Dockerfile: df})
+	if w.count() != n {
+		t.Errorf("another agent ran the step again: %d steps, want %d", w.count(), n)
+	}
+
+	// An image's own SSH_AUTH_SOCK stands.
+	w = newFakeWorker()
+	run(t, w, newMemCache(), Options{Dockerfile: dockerfile("FROM alpine:3.20\nENV SSH_AUTH_SOCK=/mine\nRUN --mount=type=ssh true\n"), SSH: agents})
+	if p := w.steps[0].Run; slices.Contains(p.Env, "SSH_AUTH_SOCK=/run/buildkit/ssh_agent.0") || len(p.Mounts) != 1 {
+		t.Errorf("with the image's SSH_AUTH_SOCK: env %q, mounts %+v", p.Env, p.Mounts)
 	}
 }
 

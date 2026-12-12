@@ -581,6 +581,7 @@ type Build struct {
 	Labels     map[string]string
 	Hosts      []string          // NAME:IP
 	Secrets    map[string]string // id, and the file that holds it
+	SSH        []string          // --ssh's specs: ID, or ID=PATH
 	Tags       []string          // the image's names: the service's image first
 }
 
@@ -597,8 +598,12 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 	if strings.Contains(bc.Context, "://") || strings.HasPrefix(bc.Context, "git@") || strings.HasSuffix(bc.Context, ".git") {
 		refuse("from a git or URL context")
 	}
-	if len(bc.SSH) > 0 {
-		refuse("ssh")
+	for _, k := range bc.SSH {
+		spec := k.ID
+		if k.Path != "" {
+			spec += "=" + k.Path
+		}
+		b.SSH = append(b.SSH, spec)
 	}
 	if len(bc.AdditionalContexts) > 0 {
 		refuse("additional_contexts")

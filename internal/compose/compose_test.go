@@ -253,6 +253,28 @@ services:
 	}
 }
 
+// TestTranslateBuild translates a build section's ssh into --ssh's specs.
+func TestTranslateBuild(t *testing.T) {
+	p, dir := project(t, map[string]string{"compose.yaml": `
+services:
+  app:
+    build:
+      context: .
+      ssh:
+        - default
+        - key=./id_ed25519
+`}, LoadOptions{})
+	var pr Problems
+	b := TranslateBuild(p, p.Services["app"], &pr)
+	if err := pr.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"default", "key=" + filepath.Join(dir, "id_ed25519")}
+	if !slices.Equal(b.SSH, want) {
+		t.Errorf("ssh %q, want %q", b.SSH, want)
+	}
+}
+
 // TestSharedNetworkMode translates network_mode service: and container:,
 // which joins no network of the project's.
 func TestSharedNetworkMode(t *testing.T) {

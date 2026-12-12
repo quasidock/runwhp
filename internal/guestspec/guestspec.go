@@ -427,7 +427,9 @@ type Mount struct {
 	// size, mode, uid, gid and nr_inodes as tmpfs takes them.
 	Options string `json:"options,omitempty"`
 	// Init, if set, gives a volume's _data directory this owner and mode
-	// when init makes it, as a new RUN --mount=type=cache volume's.
+	// when init makes it, as a new RUN --mount=type=cache volume's, or a
+	// socket its owner and mode, as a RUN --mount=type=ssh's, in place of
+	// root's 0660.
 	Init *MountInit `json:"init,omitempty"`
 	// Pipe is a socket's named pipe on the host, as in
 	// \\.\pipe\runwhp_engine, for the host's side; Source is what the

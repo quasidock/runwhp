@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -81,5 +82,20 @@ func TestListenSocket(t *testing.T) {
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	if got, err := io.ReadAll(c); len(got) != 0 || err != nil {
 		t.Errorf("read %q, %v: want the connection closed", got, err)
+	}
+
+	// An ssh mount's socket has the owner and mode it asks for.
+	spec.Mounts = append(spec.Mounts, guestspec.Mount{Kind: guestspec.MountSocket, Target: "/run/buildkit/ssh_agent.0", File: true, Pipe: `\\.\pipe\agent`,
+		Init: &guestspec.MountInit{UID: 100, GID: 101, Mode: 0o600}})
+	p, err = listenSocket(spec, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err = os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := fi.Sys().(*syscall.Stat_t); fi.Mode().Perm() != 0o600 || st.Uid != 100 || st.Gid != 101 {
+		t.Errorf("the ssh socket: %v %d:%d", fi.Mode(), st.Uid, st.Gid)
 	}
 }

@@ -662,6 +662,20 @@ func (c *composeCtx) buildService(ctx context.Context, ref string, b *compose.Bu
 	if err != nil {
 		return err
 	}
+	var specs []sshSpec
+	for _, s := range b.SSH {
+		spec, err := parseSSH(s)
+		if err != nil {
+			return fmt.Errorf("building %s: %w", ref, err)
+		}
+		specs = append(specs, spec)
+	}
+	agents, closeAgents, err := openSSH(specs)
+	if err != nil {
+		return fmt.Errorf("building %s: %w", ref, err)
+	}
+	defer closeAgents()
+	req.opts.SSH = agents
 	release, err := c.gcHold()
 	if err != nil {
 		return err

@@ -136,6 +136,7 @@ func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.Run
 func (b *builder) runMounts(s *stage, c *instructions.RunCommand) ([]Mount, []string, []string, error) {
 	var out []Mount
 	var key, env []string
+	sshIndex, sshTarget := 0, ""
 	for _, m := range instructions.GetMounts(c) {
 		target := m.Target
 		if target != "" && !path.IsAbs(target) {
@@ -214,12 +215,54 @@ func (b *builder) runMounts(s *stage, c *instructions.RunCommand) ([]Mount, []st
 			}
 			out = append(out, Mount{Kind: "secret", Target: target, Source: sec.Path, ReadOnly: true, UID: m.UID, GID: m.GID, Mode: m.Mode})
 		case instructions.MountTypeSSH:
-			return nil, nil, nil, errors.New("RUN --mount=type=ssh is not supported by runwhp build")
+			// As BuildKit's dispatchSSH and llb's exec: the agent of --ssh's
+			// id, default by default, at the target or the next
+			// /run/buildkit/ssh_agent.N, root's 0600 unless asked otherwise.
+			// A mount whose id --ssh did not give is left out unless
+			// required, but still counts, and still names SSH_AUTH_SOCK.
+			if m.Source != "" {
+				return nil, nil, nil, errors.New("ssh does not support source")
+			}
+			id := m.CacheID
+			if id == "" {
+				id = "default"
+			}
+			if target == "" {
+				target = fmt.Sprintf("/run/buildkit/ssh_agent.%d", sshIndex)
+			}
+			sshIndex++
+			if sshTarget == "" {
+				sshTarget = target
+			}
+			mode := uint64(0o600)
+			if m.Mode != nil {
+				mode = *m.Mode
+			}
+			key = append(key, "ssh", id, target, fmt.Sprint(derefOr(m.UID, 0), derefOr(m.GID, 0), mode))
+			src, ok := b.o.SSH[id]
+			if !ok {
+				if m.Required {
+					return nil, nil, nil, fmt.Errorf("unset ssh forward key %s", id)
+				}
+				continue
+			}
+			out = append(out, Mount{Kind: "ssh", Target: target, Source: src.Pipe, UID: m.UID, GID: m.GID, Mode: &mode})
 		default:
 			return nil, nil, nil, fmt.Errorf("RUN --mount=type=%s is not supported by runwhp build", m.Type)
 		}
 	}
+	if sshTarget != "" && !slices.ContainsFunc(s.env.list(), func(e string) bool { return strings.HasPrefix(e, "SSH_AUTH_SOCK=") }) {
+		env = append(env, "SSH_AUTH_SOCK="+sshTarget)
+	}
 	return out, key, env, nil
+}
+
+// derefOr is *p, or def if p is nil.
+func derefOr(p *uint64, def uint64) uint64 {
+	if p == nil {
+		return def
+	}
+	return *p
 }
 
 // CacheVolume names the volume of a cache mount's id.
