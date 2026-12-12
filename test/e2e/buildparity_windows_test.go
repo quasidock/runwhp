@@ -186,7 +186,16 @@ func gitServer(t *testing.T, files map[string][]byte) (string, string) {
 	if err != nil {
 		t.Skipf("no git: %v", err)
 	}
-	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend.exe")
+	dir := strings.TrimSpace(string(execPath))
+	if strings.HasPrefix(dir, "/") {
+		// MSYS's git gives its own path; cygpath, beside it, gives Windows's.
+		w, err := exec.Command("cygpath", "-w", dir).Output()
+		if err != nil {
+			t.Skipf("no Windows path for git's %s: %v", dir, err)
+		}
+		dir = strings.TrimSpace(string(w))
+	}
+	backend := filepath.Join(dir, "git-http-backend.exe")
 	if _, err := os.Stat(backend); err != nil {
 		t.Skipf("no git http-backend: %v", err)
 	}
