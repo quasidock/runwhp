@@ -54,6 +54,8 @@ Commands:
   images [SERVICE...]              list the images the containers use
   port [--index N] SERVICE PORT    print the host address of a published port
   ls [-a] [-q] [--format FMT]      list projects
+  watch [flags] [SERVICE...]       bring the services up, then sync, restart or rebuild them
+                                   as their develop.watch rules say when their files change
   version                          print the version
 
 Run 'runwhp compose COMMAND -h' for a command's flags. The project is
@@ -155,6 +157,8 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.cmdPort(rest)
 	case "ls":
 		return c.cmdLs(rest)
+	case "watch":
+		return c.cmdWatch(rest)
 	case "version":
 		fmt.Fprintf(stdout, "runwhp compose version %s (compose-go)\n", compose.Version())
 		return 0

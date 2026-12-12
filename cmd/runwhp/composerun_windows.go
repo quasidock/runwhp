@@ -674,6 +674,11 @@ func (c *composeCtx) cmdBuild(args []string) int {
 // buildService builds a service's image, with BuildKit's progress on
 // stdout, as Docker Compose shows it.
 func (c *composeCtx) buildService(ctx context.Context, ref string, b *compose.Build, noCache, pull bool) error {
+	return c.buildServiceTo(ctx, ref, b, noCache, pull, c.stdout)
+}
+
+// buildServiceTo is buildService, with BuildKit's progress on out.
+func (c *composeCtx) buildServiceTo(ctx context.Context, ref string, b *compose.Build, noCache, pull bool, out io.Writer) error {
 	req, done, err := buildRequestOf(ctx, c.root, b, noCache, pull)
 	if err != nil {
 		return fmt.Errorf("building %s: %w", ref, err)
@@ -699,7 +704,7 @@ func (c *composeCtx) buildService(ctx context.Context, ref string, b *compose.Bu
 	}
 	defer release()
 	c.event("Image", ref, "Building")
-	if _, err := buildImage(ctx, c.root, req, c.stdout); err != nil {
+	if _, err := buildImage(ctx, c.root, req, out); err != nil {
 		c.event("Image", ref, "Error "+err.Error())
 		return fmt.Errorf("building %s: %w", ref, err)
 	}

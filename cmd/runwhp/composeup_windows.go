@@ -1373,34 +1373,10 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 			return 1
 		}
 	case "restart":
-		restart := func(ct *container.Container) error {
-			c.event("Container", ct.Name, "Restarting")
-			if err := stopContainer(c.store, ct.ID, stopTimeout(*timeout)); err != nil {
-				return err
-			}
-			if err := startContainerIO(ctx, c.store, ct.ID, false); err != nil {
-				return err
-			}
-			c.event("Container", ct.Name, "Started")
-			return nil
-		}
 		if c.project == nil {
-			return each(restart)
+			return each(func(ct *container.Container) error { return c.restartContainer(ctx, ct, *timeout) })
 		}
-		// Service by service, as Docker Compose restarts them, so that a
-		// member starts again once its host runs.
-		byService := map[string][]*container.Container{}
-		for _, ct := range cs {
-			byService[serviceOf(ct)] = append(byService[serviceOf(ct)], ct)
-		}
-		err := graph.InDependencyOrder(ctx, c.project, func(ctx context.Context, name string, _ types.ServiceConfig) error {
-			g, _ := errgroup.WithContext(ctx)
-			for _, ct := range byService[name] {
-				g.Go(func() error { return restart(ct) })
-			}
-			return g.Wait()
-		}, graph.WithMaxConcurrency(numCPU()))
-		if err != nil {
+		if err := c.restartContainers(ctx, cs, *timeout); err != nil {
 			errorf("%v", err)
 			return 1
 		}
@@ -1446,6 +1422,36 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 		})
 	}
 	return 0
+}
+
+// restartContainer stops a container and starts it again.
+func (c *composeCtx) restartContainer(ctx context.Context, ct *container.Container, timeout int) error {
+	c.event("Container", ct.Name, "Restarting")
+	if err := stopContainer(c.store, ct.ID, stopTimeout(timeout)); err != nil {
+		return err
+	}
+	if err := startContainerIO(ctx, c.store, ct.ID, false); err != nil {
+		return err
+	}
+	c.event("Container", ct.Name, "Started")
+	return nil
+}
+
+// restartContainers restarts the project's containers cs service by
+// service, as Docker Compose restarts them, so that a member starts again
+// once its host runs.
+func (c *composeCtx) restartContainers(ctx context.Context, cs []*container.Container, timeout int) error {
+	byService := map[string][]*container.Container{}
+	for _, ct := range cs {
+		byService[serviceOf(ct)] = append(byService[serviceOf(ct)], ct)
+	}
+	return graph.InDependencyOrder(ctx, c.project, func(ctx context.Context, name string, _ types.ServiceConfig) error {
+		g, _ := errgroup.WithContext(ctx)
+		for _, ct := range byService[name] {
+			g.Go(func() error { return c.restartContainer(ctx, ct, timeout) })
+		}
+		return g.Wait()
+	}, graph.WithMaxConcurrency(numCPU()))
 }
 
 // waitKilled waits up to d for a container sent SIGKILL to stop running, as

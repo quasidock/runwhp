@@ -65,6 +65,17 @@ func (u *Usage) Unused() *Plan {
 	return p
 }
 
+// Unlisted plans the removal of the layers of diffIDs that nothing lists
+// any more: what an image replaced under its name leaves, once no
+// container uses it, unless the build cache keeps it.
+func (u *Usage) Unlisted(diffIDs []string) *Plan {
+	only := map[string]bool{}
+	for _, d := range diffIDs {
+		only[d] = true
+	}
+	return &Plan{Layers: u.unrooted(nil, only)}
+}
+
 // RemoveImages plans the removal of the images args name, by reference or
 // by ID, as docker rmi removes them, and of their layers that nothing else
 // lists. Without force, it refuses an image a container was made from, and
