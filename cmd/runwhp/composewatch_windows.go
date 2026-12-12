@@ -123,6 +123,12 @@ func (c *composeCtx) newWatcher(services []string, prune, quiet bool, log func(s
 func (w *composeWatcher) run(ctx context.Context) {
 	w.initialSync(ctx)
 	w.log("Watch enabled")
+	w.watch(ctx)
+}
+
+// watch acts on the changes to the rules' files until ctx is done. While
+// it acts, attached up goes on, though no container runs.
+func (w *composeWatcher) watch(ctx context.Context) {
 	var roots []string
 	for _, r := range w.rules {
 		if !slices.ContainsFunc(roots, func(p string) bool { return strings.EqualFold(p, r.Path) }) {
@@ -138,10 +144,42 @@ func (w *composeWatcher) run(ctx context.Context) {
 			}
 			w.c.mu.Unlock()
 		}
+		w.c.changing.Add(1)
+		defer w.c.changing.Add(-1)
 		if err := w.handle(ctx, evs); err != nil && ctx.Err() == nil {
 			w.c.warn("Error handling changed files: %v", err)
 		}
 	})
+}
+
+// watchPrefix is what Docker Compose's up --watch puts before the lines of
+// its watcher, and of the builds it runs, green, as it is on a console or
+// not.
+const watchPrefix = "\x1b[92m        ⦿ \x1b[0m"
+
+// watchLines is a writer that writes each line with watchPrefix before
+// it, whole, under c.mu.
+type watchLines struct {
+	c   *composeCtx
+	buf []byte
+}
+
+func (l *watchLines) Write(b []byte) (int, error) {
+	l.buf = append(l.buf, b...)
+	for {
+		i := bytes.IndexByte(l.buf, '\n')
+		if i < 0 {
+			return len(b), nil
+		}
+		l.line(string(bytes.TrimSuffix(l.buf[:i], []byte("\r"))))
+		l.buf = l.buf[i+1:]
+	}
+}
+
+func (l *watchLines) line(s string) {
+	l.c.mu.Lock()
+	defer l.c.mu.Unlock()
+	io.WriteString(l.c.stdout, watchPrefix+s+"\n")
 }
 
 // mapping is a host path, and where a sync rule has it in the container.

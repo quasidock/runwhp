@@ -62,13 +62,15 @@ image has is made again.
       --no-log-prefix       do not prefix each line with its container's name
       --no-color            do not colour the prefixes
       --timestamps          print the time each line was written
+  -w, --watch               follow the files of the services' develop.watch rules
+                            and sync, restart or rebuild as compose watch does
 `
 
 // upOptions are up's and create's flags.
 type upOptions struct {
 	detach, build, noBuild, forceRecreate, noRecreate, noDeps, noStart bool
 	removeOrphans, wait, abort, noLogPrefix, timestamps, quietPull     bool
-	renewAnon, attachDeps                                              bool
+	renewAnon, attachDeps, watch                                       bool
 	pull, exitCodeFrom                                                 string
 	attach, noAttach                                                   []string
 	scale                                                              map[string]int
@@ -114,6 +116,10 @@ func (c *composeCtx) cmdUp(args []string, create bool) int {
 	fs.BoolVar(&o.attachDeps, "attach-dependencies", false, "")
 	fs.Var((*listFlag)(&o.attach), "attach", "")
 	fs.Var((*listFlag)(&o.noAttach), "no-attach", "")
+	if !create {
+		fs.BoolVar(&o.watch, "w", false, "")
+		fs.BoolVar(&o.watch, "watch", false, "")
+	}
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -139,7 +145,7 @@ func (c *composeCtx) cmdUp(args []string, create bool) int {
 	if o.wait {
 		o.detach = true
 	}
-	if o.detach && (o.abort || len(o.attach) > 0 || o.attachDeps) {
+	if o.detach && (o.abort || len(o.attach) > 0 || o.attachDeps || o.watch) {
 		errorf("--detach cannot be combined with --abort-on-container-exit, --abort-on-container-failure, --attach, --attach-dependencies or --watch")
 		return 1
 	}
@@ -192,6 +198,15 @@ func (c *composeCtx) up(ctx context.Context, second <-chan struct{}, o upOptions
 			return 1
 		}
 	}
+	var w *composeWatcher
+	if o.watch {
+		lines := &watchLines{c: c}
+		if w, err = c.newWatcher(o.services, false, false, lines.line); err != nil {
+			printErr(err)
+			return 1
+		}
+		w.build = lines
+	}
 	if err := c.prepare(ctx, plan, o.build, o.noBuild, o.pull, o.quietPull); err != nil {
 		return c.failed(ctx, err)
 	}
@@ -214,6 +229,13 @@ func (c *composeCtx) up(ctx context.Context, second <-chan struct{}, o upOptions
 	}
 	if o.detach {
 		return 0
+	}
+	if w != nil {
+		watchCtx, stopWatch := context.WithCancel(ctx)
+		defer stopWatch()
+		w.initialSync(watchCtx)
+		w.log("Watch enabled")
+		go w.watch(watchCtx)
 	}
 	return c.attached(ctx, second, plan, o, started)
 }

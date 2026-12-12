@@ -186,3 +186,23 @@ func TestWatcherRefusals(t *testing.T) {
 		t.Errorf("no develop: %v", err)
 	}
 }
+
+func TestWatchLines(t *testing.T) {
+	var out bytes.Buffer
+	c := &composeCtx{stdout: &out}
+	l := &watchLines{c: c}
+	fmt.Fprint(l, "#1 [internal] load\r\n#1 DONE")
+	fmt.Fprint(l, " 0.0s\n\npartial")
+	const want = watchPrefix + "#1 [internal] load\n" + watchPrefix + "#1 DONE 0.0s\n" + watchPrefix + "\n"
+	if out.String() != want {
+		t.Errorf("got %q, want %q", out.String(), want)
+	}
+	p := compose.NewPrefixer(compose.Width([]string{"b-1"}), false, true)
+	p.AtLeast(6)
+	w := p.Writer("b-1", &out)
+	out.Reset()
+	fmt.Fprint(w, "bee\n")
+	if out.String() != "b-1     | bee\n" {
+		t.Errorf("padded: %q", out.String())
+	}
+}

@@ -29,6 +29,14 @@ func NewPrefixer(width int, colour, prefix bool) *Prefixer {
 	return &Prefixer{width: width, colour: colour, prefix: prefix, colours: map[string]string{}}
 }
 
+// AtLeast makes the names at least width long, as Docker Compose's up
+// --watch pads them, to line up with its watcher's lines.
+func (p *Prefixer) AtLeast(width int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.width = max(p.width, width)
+}
+
 // Width is the longest of names, for NewPrefixer.
 func Width(names []string) int {
 	w := 0

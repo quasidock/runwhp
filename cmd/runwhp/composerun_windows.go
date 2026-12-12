@@ -474,6 +474,9 @@ func (c *composeCtx) attached(ctx context.Context, second <-chan struct{}, plan 
 	logCtx, stopLogs := context.WithCancel(context.Background())
 	defer stopLogs()
 	f := c.newFollower(names, !o.noLogPrefix, container.LogFilter{Tail: -1, Since: since.Add(-time.Second), Timestamps: o.timestamps}, true)
+	if o.watch {
+		f.prefix.AtLeast(6)
+	}
 
 	// show acts on what a look found, under tmu, and passes on the
 	// containers that have stopped for good. Each run of a container is
