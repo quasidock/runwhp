@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -85,6 +86,26 @@ type composeCtx struct {
 	name    string
 	colour  bool
 	mu      sync.Mutex // orders progress lines
+
+	// replacing, while attached up follows output, hears of each container
+	// that up or watch has stopped to replace it; changing counts the
+	// changes watch has under way, during which attached up goes on though
+	// no container runs.
+	replacing func(*container.Container)
+	changing  atomic.Int32
+}
+
+// stoppedToReplace tells attached up of a container stopped to be replaced.
+func (c *composeCtx) stoppedToReplace(ct *container.Container) {
+	c.mu.Lock()
+	h := c.replacing
+	c.mu.Unlock()
+	if h == nil {
+		return
+	}
+	if fresh, err := c.store.Get(ct.ID); err == nil {
+		h(fresh)
+	}
 }
 
 // cmdCompose runs runwhp compose. It returns 1 when a command fails, 2 for

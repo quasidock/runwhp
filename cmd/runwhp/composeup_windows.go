@@ -56,6 +56,9 @@ image has is made again.
       --abort-on-container-exit  stop every container once one stops
       --exit-code-from SERVICE   exit with this service's exit code; implies
                             --abort-on-container-exit
+      --attach SERVICE      follow only this service's output (repeatable)
+      --attach-dependencies follow the output of what the services depend on too
+      --no-attach SERVICE   do not follow this service's output (repeatable)
       --no-log-prefix       do not prefix each line with its container's name
       --no-color            do not colour the prefixes
       --timestamps          print the time each line was written
@@ -65,8 +68,9 @@ image has is made again.
 type upOptions struct {
 	detach, build, noBuild, forceRecreate, noRecreate, noDeps, noStart bool
 	removeOrphans, wait, abort, noLogPrefix, timestamps, quietPull     bool
-	renewAnon                                                          bool
+	renewAnon, attachDeps                                              bool
 	pull, exitCodeFrom                                                 string
+	attach, noAttach                                                   []string
 	scale                                                              map[string]int
 	timeout                                                            int
 	waitTimeout                                                        time.Duration
@@ -107,7 +111,9 @@ func (c *composeCtx) cmdUp(args []string, create bool) int {
 	fs.BoolVar(&o.noLogPrefix, "no-log-prefix", false, "")
 	noColor := fs.Bool("no-color", false, "")
 	fs.BoolVar(&o.timestamps, "timestamps", false, "")
-	fs.Bool("attach-dependencies", false, "")
+	fs.BoolVar(&o.attachDeps, "attach-dependencies", false, "")
+	fs.Var((*listFlag)(&o.attach), "attach", "")
+	fs.Var((*listFlag)(&o.noAttach), "no-attach", "")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -133,9 +139,13 @@ func (c *composeCtx) cmdUp(args []string, create bool) int {
 	if o.wait {
 		o.detach = true
 	}
-	if o.abort && o.detach {
-		errorf("--abort-on-container-exit and --detach are incompatible")
-		return 2
+	if o.detach && (o.abort || len(o.attach) > 0 || o.attachDeps) {
+		errorf("--detach cannot be combined with --abort-on-container-exit, --abort-on-container-failure, --attach, --attach-dependencies or --watch")
+		return 1
+	}
+	if len(o.attach) > 0 && o.attachDeps {
+		errorf("cannot combine --attach and --attach-dependencies")
+		return 1
 	}
 	o.scale = map[string]int{}
 	for _, s := range scales {
@@ -175,6 +185,12 @@ func (c *composeCtx) up(ctx context.Context, second <-chan struct{}, o upOptions
 	if err != nil {
 		printErr(err)
 		return 1
+	}
+	if !o.detach && !o.noStart {
+		if _, err := attachedServices(plan, o); err != nil {
+			printErr(err)
+			return 1
+		}
 	}
 	if err := c.prepare(ctx, plan, o.build, o.noBuild, o.pull, o.quietPull); err != nil {
 		return c.failed(ctx, err)
@@ -826,6 +842,7 @@ func (c *composeCtx) recreate(ctx context.Context, plan *upPlan, name string, i 
 	if err := stopContainer(c.store, old.ID, stopTimeout(o.timeout)); err != nil {
 		return err
 	}
+	c.stoppedToReplace(old)
 	cname := old.Name
 	if err := c.store.Rename(old, old.ID[:12]+"_"+cname); err != nil {
 		return err

@@ -70,9 +70,15 @@ func (p *Prefixer) head(name string) string {
 // Exited writes Docker Compose's line for a container that has stopped,
 // to w.
 func (p *Prefixer) Exited(w io.Writer, name string, code int) {
+	p.Status(w, name, fmt.Sprintf("exited with code %d", code))
+}
+
+// Status writes Docker Compose's line for something that happened to a
+// container, "web-1 has been recreated", to w.
+func (p *Prefixer) Status(w io.Writer, name, msg string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	line := fmt.Sprintf("\r\x1b[K%s exited with code %d\n", name, code)
+	line := fmt.Sprintf("\r\x1b[K%s %s\n", name, msg)
 	if p.colour {
 		line = "\x1b[" + p.colourOf(name) + "m" + line + "\x1b[0m"
 	}

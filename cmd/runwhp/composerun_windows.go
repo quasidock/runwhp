@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +101,67 @@ func (f *follower) add(ctx context.Context, ct *container.Container, forGood boo
 			}
 		}
 	}()
+}
+
+// addRun follows one run of a container's log: what it wrote from since
+// until the run it is in, or starts next, ends, as the store tells. done
+// is closed once the last of that run's output is printed.
+func (f *follower) addRun(ctx context.Context, ct *container.Container, since time.Time) (done <-chan struct{}) {
+	name := f.c.shortName(ct)
+	out, errs := f.prefix.Writer(name, f.c.stdout), f.prefix.Writer(name, f.c.stderr)
+	filter := f.filter
+	filter.Since = since
+	// The run ends once the store has it finish after both since and its
+	// start: a container restarting has not yet started the run.
+	mark := since
+	if ct.State.StartedAt.After(mark) {
+		mark = ct.State.StartedAt
+	}
+	ch := make(chan struct{})
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		defer close(ch)
+		defer out.Close()
+		defer errs.Close()
+		pause := func() bool {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(100 * time.Millisecond):
+				return true
+			}
+		}
+		var p *container.LogPrinter
+		for {
+			var err error
+			if p, err = container.NewLogPrinter(ct.Dir(), out, errs, filter); err == nil {
+				break
+			}
+			if _, gerr := f.c.store.Get(ct.ID); gerr != nil || !pause() {
+				return
+			}
+		}
+		defer p.Close()
+		for {
+			now, gerr := f.c.store.Get(ct.ID)
+			ended := gerr != nil || now.State.FinishedAt.After(mark)
+			if ended && gerr == nil {
+				p.Filter.Until = now.State.FinishedAt
+			}
+			if _, err := p.Copy(); err != nil {
+				errorf("container %s: %v", ct.Short(), err)
+				return
+			}
+			if ended || p.Done || !pause() {
+				if ctx.Err() != nil {
+					p.Copy()
+				}
+				return
+			}
+		}
+	}()
+	return ch
 }
 
 // wait waits for every log followed to be done.
@@ -193,65 +256,292 @@ func (c *composeCtx) cmdLogs(args []string) int {
 	return 0
 }
 
-// attached follows the output of up's containers until they stop: by
-// themselves, or stopped by Ctrl+C or, with --abort-on-container-exit,
-// once one does.
-func (c *composeCtx) attached(ctx context.Context, second <-chan struct{}, plan *upPlan, o upOptions, since time.Time) int {
-	var services []string
-	for _, n := range plan.names {
-		if plan.plans[n].Attach || slices.Contains(o.services, n) {
-			services = append(services, n)
+// attachedServices are the services whose output attached up follows:
+// --attach's; else with --attach-dependencies every one up runs; else
+// those named; else every one up runs. Less --no-attach's, and less those
+// whose attach is false, unless named.
+func attachedServices(plan *upPlan, o upOptions) ([]string, error) {
+	var missing []string
+	for _, n := range o.attach {
+		if !slices.Contains(plan.names, n) {
+			missing = append(missing, n)
 		}
 	}
-	cs, err := c.serviceContainers(services, false)
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("cannot attach to services not included in up: %s", strings.Join(missing, ","))
+	}
+	var out []string
+	for _, n := range plan.names {
+		var in bool
+		switch named := slices.Contains(o.services, n); {
+		case len(o.attach) > 0:
+			in = slices.Contains(o.attach, n)
+		case len(o.services) > 0 && !o.attachDeps:
+			in = named
+		default:
+			in = plan.plans[n].Attach || named
+		}
+		if in && !slices.Contains(o.noAttach, n) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// attachTracker makes, of each look at the store, what attached up prints
+// of its containers: whom to follow, who has stopped, who has been made
+// again, as Docker Compose's up prints them.
+type attachTracker struct {
+	since     time.Time
+	shortName func(*container.Container) string
+	cts       map[string]*attachedCt // by ID
+	slots     map[string]string      // service/number → the ID of its latest container
+	names     map[string]string      // service/number → the short name it goes by
+	looked    bool
+	// stopping says up itself stops them all, so that a container stopped
+	// by hand is not waited on to start again.
+	stopping bool
+}
+
+type attachedCt struct {
+	slot, name string
+	fin        time.Time // the end of its last run, already told
+	following  bool
+	// from is when the run followed began, or the end of the one before.
+	from     time.Time
+	replaced bool
+	held     int                  // the looks its end has waited, stopped by hand, to see if it starts again
+	last     *container.Container // as the last look saw it
+}
+
+// attachEvent is one thing a look found: a container to follow, a line to
+// print of it, the end of a run, and whether it stopped for good: neither
+// started again nor replaced, which --abort-on-container-exit counts.
+type attachEvent struct {
+	ct     *container.Container
+	name   string
+	line   string
+	follow bool
+	from   time.Time // the output to follow, from
+	exit   bool
+	again  bool      // the container has started again, or is about to
+	fin    time.Time // the run's end
+	ended  bool
+}
+
+// holdLooks is how many looks the end of a container stopped by hand waits
+// to see if it starts again, as compose restart starts it: Docker Compose
+// then says it is restarting.
+const holdLooks = 3
+
+func newAttachTracker(since time.Time, shortName func(*container.Container) string) *attachTracker {
+	return &attachTracker{since: since, shortName: shortName, cts: map[string]*attachedCt{},
+		slots: map[string]string{}, names: map[string]string{}}
+}
+
+// tempName says whether name is the one up gives a container while it
+// replaces another: the old one's ID's first 12 digits, _, the name.
+func tempName(name string) bool {
+	if len(name) < 14 || name[12] != '_' {
+		return false
+	}
+	_, err := hex.DecodeString(name[:12])
+	return err == nil
+}
+
+// look takes the followed services' containers as the store has them now,
+// and says what happened to them since the last look, and whether any
+// still runs, or is made and about to.
+func (t *attachTracker) look(cs []*container.Container) (evs []attachEvent, alive bool) {
+	first := !t.looked
+	t.looked = true
+	present := map[string]bool{}
+	for _, ct := range cs {
+		present[ct.ID] = true
+		a := t.cts[ct.ID]
+		if a == nil {
+			a = &attachedCt{slot: serviceOf(ct) + "/" + strconv.Itoa(numberOf(ct))}
+			t.cts[ct.ID] = a
+			prev, held := t.slots[a.slot]
+			switch {
+			case !held, first && !tempName(ct.Name):
+				t.slots[a.slot] = ct.ID
+			case !first:
+				if p := t.cts[prev]; p != nil {
+					p.replaced = true
+				}
+				t.slots[a.slot] = ct.ID
+				evs = append(evs, attachEvent{ct: ct, name: t.names[a.slot], line: "has been recreated"})
+			}
+		}
+		if !tempName(ct.Name) {
+			a.name = t.shortName(ct)
+			t.names[a.slot] = a.name
+		} else if a.name == "" {
+			a.name = cmp.Or(t.names[a.slot], t.shortName(&container.Container{Name: ct.Name[13:]}))
+		}
+		switch {
+		case !a.following && !tempName(ct.Name) && (first || !ct.State.StartedAt.IsZero()):
+			a.following, a.from = true, t.since.Add(-time.Second)
+			evs = append(evs, attachEvent{ct: ct, name: a.name, follow: true, from: a.from})
+		case a.following && a.from.Before(a.fin) && ct.State.StartedAt.After(a.fin):
+			// Started again after its end was told.
+			a.from = a.fin
+			evs = append(evs, attachEvent{ct: ct, name: a.name, follow: true, from: a.from})
+		}
+		evs = append(evs, t.exit(ct, a)...)
+		a.last = ct
+		alive = alive || ct.State.Active() || a.held > 0
+	}
+	for id, a := range t.cts {
+		if !present[id] {
+			if a.held > 0 {
+				// Gone while its end waited: told as it was last seen.
+				a.held = holdLooks
+				evs = append(evs, t.exit(a.last, a)...)
+			}
+			delete(t.cts, id)
+			if t.slots[a.slot] == id {
+				delete(t.slots, a.slot)
+			}
+		}
+	}
+	return evs, alive
+}
+
+// stoppedToReplace takes a container up has stopped to replace, as it is
+// now, before the store loses it.
+func (t *attachTracker) stoppedToReplace(ct *container.Container) []attachEvent {
+	a := t.cts[ct.ID]
+	if a == nil {
+		return nil
+	}
+	a.replaced = true
+	return t.exit(ct, a)
+}
+
+// exit tells of a container's run that has ended since the last look.
+func (t *attachTracker) exit(ct *container.Container, a *attachedCt) []attachEvent {
+	fin := ct.State.FinishedAt
+	if !fin.After(t.since) || fin.Equal(a.fin) {
+		return nil
+	}
+	again := ct.State.Active() || ct.State.StartedAt.After(fin) // starting again, or started
+	if !again && ct.State.ManuallyStopped && !a.replaced && !t.stopping && a.held < holdLooks {
+		a.held++
+		return nil
+	}
+	a.fin, a.held = fin, 0
+	line := fmt.Sprintf("exited with code %d", ct.State.ExitCode)
+	if again {
+		line += " (restarting)"
+		a.from = fin
+	}
+	return []attachEvent{{ct: ct, name: a.name, line: line, exit: true, again: again, fin: fin, ended: !again && !a.replaced}}
+}
+
+// attached follows the output of up's containers until they stop: by
+// themselves, or stopped by Ctrl+C or, with --abort-on-container-exit,
+// once one does. It follows the containers made later too: those that
+// replace them, and more replicas.
+func (c *composeCtx) attached(ctx context.Context, second <-chan struct{}, plan *upPlan, o upOptions, since time.Time) int {
+	services, err := attachedServices(plan, o)
 	if err != nil {
 		errorf("%v", err)
 		return 1
 	}
-	var names []string
-	for _, ct := range cs {
-		names = append(names, c.shortName(ct))
+	containers := func() ([]*container.Container, error) {
+		if len(services) == 0 {
+			return nil, nil
+		}
+		return c.serviceContainers(services, false)
 	}
+	cs, err := containers()
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	t := newAttachTracker(since, c.shortName)
+	first, _ := t.look(cs)
+	var names []string
+	for _, e := range first {
+		if e.follow {
+			names = append(names, e.name)
+		}
+	}
+	slices.Sort(names)
 	fmt.Fprintf(c.stdout, "Attaching to %s\n", strings.Join(names, ", "))
 	logCtx, stopLogs := context.WithCancel(context.Background())
 	defer stopLogs()
 	f := c.newFollower(names, !o.noLogPrefix, container.LogFilter{Tail: -1, Since: since.Add(-time.Second), Timestamps: o.timestamps}, true)
-	for _, ct := range cs {
-		f.add(logCtx, ct, true)
-	}
 
-	// Watch them stop.
-	exited := make(chan *container.Container, len(cs))
-	go func() {
-		seen := map[string]time.Time{}
-		for {
-			running := 0
-			for _, ct := range cs {
-				now, err := c.store.Get(ct.ID)
-				if err != nil {
-					continue
-				}
-				fin := now.State.FinishedAt
-				if now.State.Status == container.Stopped || now.State.Status == container.Restarting {
-					if fin.After(since) && !fin.Equal(seen[ct.ID]) {
-						seen[ct.ID] = fin
-						time.Sleep(150 * time.Millisecond) // the last of its output
-						f.prefix.Exited(c.stdout, c.shortName(ct), now.State.ExitCode)
-						exited <- now
+	// show acts on what a look found, under tmu, and passes on the
+	// containers that have stopped for good. Each run of a container is
+	// followed on its own, so that the line of its end comes after the
+	// last of its output, and before the next run's.
+	var tmu sync.Mutex
+	exited := make(chan *container.Container, 16)
+	runs := map[string]<-chan struct{}{}
+	show := func(evs []attachEvent) {
+		for _, e := range evs {
+			if e.follow {
+				runs[e.ct.ID] = f.addRun(logCtx, e.ct, e.from)
+			}
+			if e.exit {
+				if run := runs[e.ct.ID]; run != nil {
+					select {
+					case <-run:
+					case <-time.After(2 * time.Second):
 					}
 				}
-				if now.State.Active() {
-					running++
+			}
+			if e.line != "" {
+				f.prefix.Status(c.stdout, e.name, e.line)
+			}
+			if e.again {
+				runs[e.ct.ID] = f.addRun(logCtx, e.ct, e.fin)
+			}
+			if e.ended {
+				select {
+				case exited <- e.ct:
+				case <-logCtx.Done():
 				}
 			}
-			if running == 0 {
-				close(exited)
-				return
-			}
+		}
+	}
+	show(first)
+	c.mu.Lock()
+	c.replacing = func(ct *container.Container) {
+		tmu.Lock()
+		defer tmu.Unlock()
+		show(t.stoppedToReplace(ct))
+	}
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.replacing = nil
+		c.mu.Unlock()
+	}()
+
+	// Look again every 200 ms, until none runs.
+	go func() {
+		for {
 			select {
 			case <-logCtx.Done():
 				return
 			case <-time.After(200 * time.Millisecond):
+			}
+			cs, err := containers()
+			if err != nil {
+				continue
+			}
+			tmu.Lock()
+			evs, alive := t.look(cs)
+			show(evs)
+			tmu.Unlock()
+			if !alive && c.changing.Load() == 0 {
+				close(exited)
+				return
 			}
 		}
 	}()
@@ -275,6 +565,9 @@ func (c *composeCtx) attached(ctx context.Context, second <-chan struct{}, plan 
 		f.wait()
 	}
 	stopAll := func(why string) {
+		tmu.Lock()
+		t.stopping = true
+		tmu.Unlock()
 		c.mu.Lock()
 		fmt.Fprintf(c.stderr, " Compose Stopping %s\n", why)
 		c.mu.Unlock()
