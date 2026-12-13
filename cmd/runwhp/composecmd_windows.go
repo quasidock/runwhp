@@ -88,11 +88,25 @@ type composeCtx struct {
 	mu      sync.Mutex // orders progress lines
 
 	// replacing, while attached up follows output, hears of each container
-	// that up or watch has stopped to replace it; changing counts the
-	// changes watch has under way, during which attached up goes on though
-	// no container runs.
+	// that up or watch has stopped to replace it, and relook has it look at
+	// the store at once, as one is made to replace another; changing counts
+	// the changes watch has under way, during which attached up goes on
+	// though no container runs.
 	replacing func(*container.Container)
+	relook    func()
 	changing  atomic.Int32
+}
+
+// madeToReplace has attached up look at the store, so that it tells of a
+// container made to replace another before the other stops, as Docker
+// Compose does.
+func (c *composeCtx) madeToReplace() {
+	c.mu.Lock()
+	h := c.relook
+	c.mu.Unlock()
+	if h != nil {
+		h()
+	}
 }
 
 // stoppedToReplace tells attached up of a container stopped to be replaced.

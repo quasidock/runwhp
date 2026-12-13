@@ -901,6 +901,7 @@ func (c *composeCtx) recreate(ctx context.Context, plan *upPlan, name string, i 
 	if err != nil {
 		return err
 	}
+	c.madeToReplace()
 	if err := stopContainer(c.store, old.ID, stopTimeout(o.timeout)); err != nil {
 		deleteContainer(c.store, rec.ID, true, false)
 		return err

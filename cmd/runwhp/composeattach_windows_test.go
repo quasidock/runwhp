@@ -105,8 +105,14 @@ func TestAttachTracker(t *testing.T) {
 	// to replace it, the old one is told of by the hook.
 	newTemp := fakeCt(fresh, old[:12]+"_p-web-1", "web", 1, container.State{Status: container.Created})
 	look([]string{"web-1 has been recreated"}, true, db(running(3)), fakeCt(old, "p-web-1", "web", 1, running(1)), newTemp)
+	if !tr.replacing() {
+		t.Errorf("not replacing, the new one made")
+	}
 	if got := said(tr.stoppedToReplace(fakeCt(old, "p-web-1", "web", 1, stopped(1, 4, 137)))); !reflect.DeepEqual(got, []string{"web-1 exited with code 137"}) {
 		t.Errorf("stoppedToReplace: %q", got)
+	}
+	if tr.replacing() {
+		t.Errorf("still replacing, the old one's end told")
 	}
 	// The look after: the old one gone, the new one renamed and started:
 	// followed, and the old one's end not told again.

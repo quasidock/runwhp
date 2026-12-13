@@ -415,6 +415,17 @@ func (t *attachTracker) look(cs []*container.Container) (evs []attachEvent, aliv
 	return evs, alive
 }
 
+// replacing says whether a container is being replaced: one made to
+// replace it, the old one's end not yet told.
+func (t *attachTracker) replacing() bool {
+	for _, a := range t.cts {
+		if a.replaced && !a.fin.After(a.from) {
+			return true
+		}
+	}
+	return false
+}
+
 // stoppedToReplace takes a container up has stopped to replace, as it is
 // now, before the store loses it.
 func (t *attachTracker) stoppedToReplace(ct *container.Container) []attachEvent {
@@ -525,20 +536,30 @@ func (c *composeCtx) attached(ctx context.Context, second <-chan struct{}, plan 
 		defer tmu.Unlock()
 		show(t.stoppedToReplace(ct))
 	}
+	c.relook = func() {
+		if cs, err := containers(); err == nil {
+			tmu.Lock()
+			defer tmu.Unlock()
+			evs, _ := t.look(cs)
+			show(evs)
+		}
+	}
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		c.replacing = nil
+		c.replacing, c.relook = nil, nil
 		c.mu.Unlock()
 	}()
 
-	// Look again every 200 ms, until none runs.
+	// Look again every 200 ms, until none runs; every 10 ms while a
+	// container is being replaced, to see it stop before it goes.
 	go func() {
+		pause := 200 * time.Millisecond
 		for {
 			select {
 			case <-logCtx.Done():
 				return
-			case <-time.After(200 * time.Millisecond):
+			case <-time.After(pause):
 			}
 			cs, err := containers()
 			if err != nil {
@@ -547,6 +568,10 @@ func (c *composeCtx) attached(ctx context.Context, second <-chan struct{}, plan 
 			tmu.Lock()
 			evs, alive := t.look(cs)
 			show(evs)
+			pause = 200 * time.Millisecond
+			if t.replacing() {
+				pause = 10 * time.Millisecond
+			}
 			tmu.Unlock()
 			if !alive && c.changing.Load() == 0 {
 				close(exited)
