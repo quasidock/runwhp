@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -229,6 +230,29 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// gitClone makes dst in dir a bare clone of src. Under the matrix's load,
+// something holding the files git has just written, Defender scanning them
+// say, can fail git's replacing its new config ("could not write config
+// file ...: Permission denied"), as it can runwhp's store renames: the
+// clone is tried again, from nothing, up to three times.
+func gitClone(t *testing.T, dir, src, dst string) {
+	t.Helper()
+	for try := 1; ; try++ {
+		cmd := exec.Command("git", "-c", "core.autocrlf=false", "clone", "-q", "--bare", src, dst)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return
+		}
+		if try == 3 || !strings.Contains(string(out), "Permission denied") {
+			t.Fatalf("git clone %s %s: %v\n%s", src, dst, err, out)
+		}
+		t.Logf("git clone %s, try %d: %s", dst, try, strings.TrimSpace(string(out)))
+		os.RemoveAll(filepath.Join(dir, dst))
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 // gitBlob puts a file of git's mode in dir's index, as git has it on
 // Linux, whatever Windows can hold.
 func gitBlob(t *testing.T, dir, mode, name, data string) {
@@ -267,7 +291,7 @@ func TestBuildRemote(t *testing.T) {
 	gitRun(t, mod, "init", "-q")
 	gitBlob(t, mod, "100644", "m.txt", "module\n")
 	gitRun(t, mod, "commit", "-q", "-m", "m")
-	gitRun(t, repos, "clone", "-q", "--bare", mod, "mod.git")
+	gitClone(t, repos, mod, "mod.git")
 	modHead := gitRun(t, mod, "rev-parse", "HEAD")
 
 	work := t.TempDir()
@@ -282,7 +306,7 @@ func TestBuildRemote(t *testing.T) {
 	gitBlob(t, work, "100644", ".gitmodules", "[submodule \"sub/mod\"]\n\tpath = sub/mod\n\turl = ../mod.git\n")
 	gitRun(t, work, "update-index", "--add", "--cacheinfo", "160000,"+modHead+",sub/mod")
 	gitRun(t, work, "commit", "-q", "-m", "other")
-	gitRun(t, repos, "clone", "-q", "--bare", work, "r.git")
+	gitClone(t, repos, work, "r.git")
 
 	repo := srv + "/git/r.git"
 	want := "run-ok\nrun.sh\nmodule\n755\n644\n"
@@ -327,7 +351,7 @@ func TestBuildRemoteAPI(t *testing.T) {
 	gitBlob(t, work, "100644", "d/Dockerfile.api", "FROM "+base+"\nCOPY x /x\n")
 	gitBlob(t, work, "100644", "d/x", "api\n")
 	gitRun(t, work, "commit", "-q", "-m", "api")
-	gitRun(t, repos, "clone", "-q", "--bare", work, "api.git")
+	gitClone(t, repos, work, "api.git")
 
 	q := url.Values{"remote": {srv + "/git/api.git#main:d"}, "dockerfile": {"Dockerfile.api"}, "t": {"apiremote:1"}}
 	resp, err := d.client().Post("http://runwhp/v1.56/build?"+q.Encode(), "application/x-tar", nil)
