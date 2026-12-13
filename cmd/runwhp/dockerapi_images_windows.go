@@ -32,10 +32,12 @@ import (
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/dockerapi"
+	"github.com/quasidock/runwhp/internal/emulator"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/layer"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -142,11 +144,12 @@ func shortDiffID(d string) string {
 
 func (s *apiServer) postImagesCreate(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
-	if p := q.Get("platform"); p != "" && p != "linux" && p != "linux/amd64" {
-		return badRequest("runwhp runs linux/amd64 images only, not %s", p)
+	want, err := apiPlatform(q.Get("platform"))
+	if err != nil {
+		return err
 	}
 	if src := q.Get("fromSrc"); src != "" {
-		return s.importImage(w, r, src)
+		return s.importImage(w, r, src, want)
 	}
 	from := q.Get("fromImage")
 	if from == "" {
@@ -209,10 +212,17 @@ func (s *apiServer) postImagesCreate(w http.ResponseWriter, r *http.Request) err
 			stream.Status("", "Digest: "+e.Digest, nil)
 		}
 	}
-	img, err := is.Pull(r.Context(), ref)
+	img, err := is.PullPlatform(r.Context(), ref, want)
 	if err == nil {
-		// Containers boot runwhp's kernel, which comes with the first pull.
+		// Containers boot runwhp's kernel, which comes with the first pull,
+		// and those of other platforms the emulators.
 		_, err = vmm.ResolveKernel(r.Context(), s.root, "", image.PullMissing)
+	}
+	if err == nil && emulator.Needed(img.Platform()) {
+		var pin emulator.Pin
+		if pin, err = emulator.FromEnv(); err == nil {
+			_, err = emulator.Open(s.root).Ensure(r.Context(), pin, true)
+		}
 	}
 	if err != nil {
 		stream.Error(err)
@@ -227,11 +237,15 @@ func (s *apiServer) postImagesCreate(w http.ResponseWriter, r *http.Request) err
 	} else {
 		stream.Status("", "Status: Downloaded newer image for "+shown, nil)
 	}
+	// One image, not an index, of another platform, as Docker's pull ends.
+	if want != nil && !platform.Strict(*want).Match(img.Platform()) {
+		stream.Status("", fmt.Sprintf("WARNING: %v", &image.PlatformError{Ref: shown, Have: img.Platform(), Want: *want}), nil)
+	}
 	s.emit(events.ImageEventType, events.ActionPull, shown, map[string]string{"name": shown})
 	return nil
 }
 
-func (s *apiServer) importImage(w http.ResponseWriter, r *http.Request, src string) error {
+func (s *apiServer) importImage(w http.ResponseWriter, r *http.Request, src string, plat *ocispec.Platform) error {
 	if src != "-" {
 		return badRequest("runwhp imports from the request's body only (fromSrc=-), not %s: download it first", src)
 	}
@@ -250,7 +264,7 @@ func (s *apiServer) importImage(w http.ResponseWriter, r *http.Request, src stri
 		return err
 	}
 	defer release()
-	img, err := image.Open(s.root).Import(tarStream, ref, q["changes"], q.Get("message"), nil, time.Now())
+	img, err := image.Open(s.root).Import(tarStream, ref, q["changes"], q.Get("message"), plat, time.Now())
 	if err != nil {
 		return badRequest("%v", err)
 	}
@@ -658,6 +672,9 @@ func (s *apiServer) postImagesLoad(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return badRequest("%v", err)
 	}
+	if a.Platform, err = apiPlatforms(r.URL.Query()["platform"]); err != nil {
+		return err
+	}
 	release, err := gcHold(s.root)
 	if err != nil {
 		return err
@@ -699,13 +716,23 @@ func (s *apiServer) getImagesSave(w http.ResponseWriter, r *http.Request) error 
 }
 
 func (s *apiServer) saveImages(w http.ResponseWriter, r *http.Request, names []string) error {
+	want, err := apiPlatforms(r.URL.Query()["platform"])
+	if err != nil {
+		return err
+	}
 	for _, n := range names {
-		if _, err := s.findImageRecords(n); err != nil {
+		recs, err := s.findImageRecords(n)
+		if err != nil {
 			return err
+		}
+		// An image is of one platform: save --platform of another has
+		// nothing to write, in Docker's words.
+		if want != nil && !platform.Strict(*want).Match(recs[0].Image.Platform()) {
+			return notFound("no suitable export target found for platform %s", platform.Format(*want))
 		}
 	}
 	started := false
-	_, err := s.jobs.run(r.Context(), "save", names, nil, writerFunc(func(p []byte) (int, error) {
+	_, err = s.jobs.run(r.Context(), "save", names, nil, writerFunc(func(p []byte) (int, error) {
 		if !started {
 			w.Header().Set("Content-Type", "application/x-tar")
 			w.WriteHeader(http.StatusOK)

@@ -463,7 +463,11 @@ type runSpec struct {
 	// platform is the image's platform asked for, with --platform or
 	// DOCKER_DEFAULT_PLATFORM; nil takes the tag's image, of any platform.
 	platform *ocispec.Platform
-	command  []string // replaces the image's Cmd when not empty
+	// artifactPolicy is how runwhp's own artifacts, the emulators, are
+	// fetched, if not as the image is: the API's create pulls no image,
+	// its client does, but fetches them. Empty means as the image.
+	artifactPolicy image.Policy
+	command        []string // replaces the image's Cmd when not empty
 	// entrypoint replaces the image's entrypoint when entrypointSet; empty,
 	// it removes it.
 	entrypoint    []string
@@ -694,7 +698,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		if err != nil {
 			return nil, err
 		}
-		if err := resolvePlatform(ctx, root, cfg, img, s.platform, policy, out); err != nil {
+		if err := resolvePlatform(ctx, root, cfg, img, s.platform, cmp.Or(s.artifactPolicy, policy), out); err != nil {
 			return nil, err
 		}
 		cf, err := img.ConfigFile()

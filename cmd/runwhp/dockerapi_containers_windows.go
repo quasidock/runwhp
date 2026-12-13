@@ -33,6 +33,7 @@ import (
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/netstack"
 	"github.com/quasidock/runwhp/internal/network"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/rootfs"
 	"github.com/quasidock/runwhp/internal/vmm"
 	"github.com/quasidock/runwhp/internal/volume"
@@ -103,8 +104,9 @@ func (s *apiServer) postContainerCreate(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 	q := r.URL.Query()
-	if p := q.Get("platform"); p != "" && p != "linux" && p != "linux/amd64" {
-		return badRequest("runwhp runs linux/amd64 containers only, not %s", p)
+	want, err := apiPlatform(q.Get("platform"))
+	if err != nil {
+		return err
 	}
 	name := strings.TrimPrefix(q.Get("name"), "/")
 	if name != "" {
@@ -123,6 +125,7 @@ func (s *apiServer) postContainerCreate(w http.ResponseWriter, r *http.Request) 
 	// Docker's socket in the container reaches this server, on its own
 	// pipe, whatever other pipes it serves.
 	spec.apiPipe = s.pipe
+	spec.platform, spec.artifactPolicy = want, image.PullMissing
 	// The image must be here already, the client pulls it; runwhp's kernel
 	// is fetched if it has to be, as run fetches it.
 	if _, err := vmm.ResolveKernel(r.Context(), s.root, "", image.PullMissing); err != nil {
@@ -133,7 +136,11 @@ func (s *apiServer) postContainerCreate(w http.ResponseWriter, r *http.Request) 
 	rec, _, err := createContainer(r.Context(), s.root, &spec, createOptions{
 		name: name, policy: image.PullNever, stdinOnce: stdinOnce, diag: &diag,
 	})
+	var mismatch *image.PlatformError
 	switch {
+	case errors.As(err, &mismatch):
+		// The docker CLI pulls the platform asked for, and creates again.
+		return notFound("%v", err)
 	case errors.Is(err, image.ErrNotPresent):
 		return notFound("No such image: %s", familiarRef(spec.image))
 	case errors.Is(err, container.ErrNameInUse):
@@ -151,6 +158,13 @@ func (s *apiServer) postContainerCreate(w http.ResponseWriter, r *http.Request) 
 			return badRequest("%v", err)
 		}
 		return err
+	}
+	if want == nil && rec.Config.Platform != "" {
+		if p, err := platform.Parse(rec.Config.Platform); err == nil {
+			if warning := platformWarning(p, nil); warning != "" {
+				warnings = append(warnings, warning)
+			}
+		}
 	}
 	if warnings == nil {
 		warnings = []string{}
