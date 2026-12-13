@@ -40,7 +40,7 @@ const usage = `Usage:
   runwhp update [flags] CONTAINER...            change containers' restart policy and resources
   runwhp port CONTAINER [PORT]                  list a container's published ports, as bound
   runwhp container prune [-f]                   remove stopped and created containers
-  runwhp pull IMAGE                             pull an image, and runwhp's kernel, into the local store
+  runwhp pull [--platform P] IMAGE              pull an image, and runwhp's kernel, into the local store
   runwhp images [-q] [REPOSITORY[:TAG]]         list images
   runwhp rmi [-f] IMAGE...                      remove images
   runwhp tag SOURCE TARGET                      name an image anew

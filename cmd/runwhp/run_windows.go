@@ -22,6 +22,7 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
@@ -52,6 +53,7 @@ type runOptions struct {
 	pidsLimit   int64
 	hostname    string
 	pull        string
+	platform    string
 	kernel      string
 	debug       bool
 	networks    listFlag
@@ -126,6 +128,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.Int64Var(&o.pidsLimit, "pids-limit", 0, "")
 	fs.StringVar(&o.hostname, "hostname", "", "")
 	fs.StringVar(&o.pull, "pull", "missing", "")
+	fs.StringVar(&o.platform, "platform", "", "")
 	fs.StringVar(&o.kernel, "kernel", "", "")
 	fs.BoolVar(&o.debug, "debug", false, "")
 	fs.Var(&o.networks, "network", "")
@@ -269,6 +272,9 @@ Flags:
                          -1 never), keeping N files (default 5) (repeatable)
       --pull POLICY      when to pull the image: missing, always or never (default missing);
                          never also keeps runwhp from fetching its own kernel
+      --platform P       the image's platform, os/arch[/variant], such as linux/arm64
+                         (default DOCKER_DEFAULT_PLATFORM, else the tag's image's); other
+                         platforms than amd64 and 386 run under QEMU's emulation
       --kernel PATH      Linux bzImage to boot instead of runwhp's own kernel
       --debug            show the kernel console and VMM diagnostics on stderr
 `)
@@ -453,8 +459,11 @@ func guestShape(s *runSpec) vmm.GuestShape {
 // parsed, or a compose service, translated. resolveSpec turns it into the
 // container's configuration.
 type runSpec struct {
-	image   string   // the image reference; empty with layers
-	command []string // replaces the image's Cmd when not empty
+	image string // the image reference; empty with layers
+	// platform is the image's platform asked for, with --platform or
+	// DOCKER_DEFAULT_PLATFORM; nil takes the tag's image, of any platform.
+	platform *ocispec.Platform
+	command  []string // replaces the image's Cmd when not empty
 	// entrypoint replaces the image's entrypoint when entrypointSet; empty,
 	// it removes it.
 	entrypoint    []string
@@ -544,6 +553,9 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 		s.image, s.command = args[0], args[1:]
 	}
 	var err error
+	if s.platform, err = runPlatform(o.platform); err != nil {
+		return s, err
+	}
 	if s.memory, err = parseMemory(o.memory); err != nil {
 		return s, err
 	}
@@ -678,8 +690,11 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	} else {
 		store := image.Open(root)
 		store.Progress = out
-		img, err := store.Ensure(ctx, s.image, policy)
+		img, err := store.EnsurePlatform(ctx, s.image, policy, s.platform)
 		if err != nil {
+			return nil, err
+		}
+		if err := resolvePlatform(ctx, root, cfg, img, s.platform, policy, out); err != nil {
 			return nil, err
 		}
 		cf, err := img.ConfigFile()
