@@ -530,8 +530,14 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 		t.Errorf("the workspace as the host sees it: %q, %v", b, err)
 	}
 	if name == "docker-outside-of-docker" {
+		// The feature relays Docker's socket to its user through socat,
+		// which closes a connection 0.5 s after one side shuts its writes,
+		// as the docker CLI's attach does at once: an attached run whose
+		// output comes later prints nothing, with Docker 29 as with runwhp,
+		// so the nested container's output is read from its logs.
 		ex := d.run(ws, temp, node, js, "exec", "--workspace-folder", ws, "--docker-path", d.docker,
-			"sh", "-c", "id -un; docker ps --format '{{.Label \"devcontainer.local_folder\"}}'; docker run --rm "+alpine+" echo nested")
+			"sh", "-c", "id -un; docker ps --format '{{.Label \"devcontainer.local_folder\"}}'; "+
+				"id=$(docker run -d "+alpine+" echo nested) && docker wait $id >/dev/null && docker logs $id && docker rm $id >/dev/null")
 		// The label has the folder as Dev Containers spells it, its
 		// drive letter in lower case.
 		if ex.code != 0 || !strings.Contains(ex.stdout, "vscode\n") || !strings.Contains(strings.ToLower(ex.stdout), strings.ToLower(ws)) ||
