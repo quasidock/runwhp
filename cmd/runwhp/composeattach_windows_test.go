@@ -144,6 +144,23 @@ func TestAttachTracker(t *testing.T) {
 	look([]string{"web-2 exited with code 0!"}, false, fakeCt(fresh, "p-web-1", "web", 1, stopped(5, 13, 0)), fakeCt("c3", "p-web-2", "web", 2, stopped(6, 14, 0)))
 }
 
+// TestAttachFirstLook: of the containers up has started, one that up
+// stopped and started again before it attached is followed from then on,
+// its end not told; one that has already ended by itself is.
+func TestAttachFirstLook(t *testing.T) {
+	since := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	tr := newAttachTracker(since, func(ct *container.Container) string { return strings.TrimPrefix(ct.Name, "p-") })
+	restarted := container.State{Status: container.Running, StartedAt: since.Add(2 * time.Second), FinishedAt: since.Add(time.Second)}
+	quick := container.State{Status: container.Stopped, StartedAt: since.Add(time.Second), FinishedAt: since.Add(2 * time.Second), ExitCode: 2}
+	evs, alive := tr.look([]*container.Container{fakeCt("w1", "p-web-1", "web", 1, restarted), fakeCt("j1", "p-job-1", "job", 1, quick)})
+	if got := said(evs); !reflect.DeepEqual(got, []string{"+web-1", "+job-1", "job-1 exited with code 2!"}) || !alive {
+		t.Errorf("first look: %q alive %v", got, alive)
+	}
+	if !evs[0].from.Equal(restarted.FinishedAt) || !evs[1].from.Equal(since.Add(-time.Second)) {
+		t.Errorf("followed from %v and %v", evs[0].from, evs[1].from)
+	}
+}
+
 func TestTempName(t *testing.T) {
 	for name, want := range map[string]bool{"0123456789ab_p-web-1": true, "p-web-1": false, "0123456789ab_": false, "0123456789xy_p-web-1": false} {
 		if tempName(name) != want {

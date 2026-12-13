@@ -639,8 +639,11 @@ func (c *composeCtx) converge(ctx context.Context, plan *upPlan, o upOptions) er
 		for _, ct := range have {
 			if again(ct) {
 				// As Docker Compose does, the containers that share the
-				// service's network stop before it is made again.
-				if err := c.stopMembers(ctx, name, o.timeout); err != nil {
+				// service's network, and those of the services that depend
+				// on it with restart: true, stop before it is made again;
+				// up starts them after it.
+				stop := append(membersOf(c.project, []string{name}), restartDependents(plan.project, name)...)
+				if err := c.stopRunning(ctx, stop, o.timeout); err != nil {
 					return err
 				}
 				break
@@ -719,14 +722,24 @@ func withMembers(p *types.Project, services []string) []string {
 	return append(slices.Clone(services), membersOf(p, services)...)
 }
 
-// stopMembers stops the running containers of the services that share the
-// network of the service name.
-func (c *composeCtx) stopMembers(ctx context.Context, name string, timeout int) error {
-	members := membersOf(c.project, []string{name})
-	if len(members) == 0 {
+// restartDependents are the services of p that depend on name with
+// restart: true.
+func restartDependents(p *types.Project, name string) []string {
+	var out []string
+	for _, n := range slices.Sorted(maps.Keys(p.Services)) {
+		if d, ok := p.Services[n].DependsOn[name]; ok && d.Restart {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// stopRunning stops the services' containers that run.
+func (c *composeCtx) stopRunning(ctx context.Context, services []string, timeout int) error {
+	if len(services) == 0 {
 		return nil
 	}
-	cs, err := c.serviceContainers(members, false)
+	cs, err := c.serviceContainers(services, false)
 	if err != nil {
 		return err
 	}

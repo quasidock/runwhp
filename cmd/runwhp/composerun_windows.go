@@ -383,6 +383,12 @@ func (t *attachTracker) look(cs []*container.Container) (evs []attachEvent, aliv
 		switch {
 		case !a.following && !tempName(ct.Name) && (first || !ct.State.StartedAt.IsZero()):
 			a.following, a.from = true, t.since.Add(-time.Second)
+			if fin := ct.State.FinishedAt; first && ct.State.Active() && fin.After(a.from) {
+				// Up stopped and started it before it attached, as
+				// it restarts what depends on a service it made again:
+				// neither that end nor what came before it is told.
+				a.fin, a.from = fin, fin
+			}
 			evs = append(evs, attachEvent{ct: ct, name: a.name, follow: true, from: a.from})
 		case a.following && a.from.Before(a.fin) && ct.State.StartedAt.After(a.fin):
 			// Started again after its end was told.
