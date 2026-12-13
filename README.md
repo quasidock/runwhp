@@ -29,7 +29,10 @@ line and are rotated. A container has half the
 machine's memory by default, but takes only what it uses, and gives back
 what it frees. Images, containers and volumes can be listed, measured and
 pruned as Docker's can, and images tagged, imported, and saved to and
-loaded from archives Docker takes, with the same IDs. A container's files
+loaded from archives Docker takes, with the same IDs. Images of other
+platforms than the host's, arm64, arm, riscv64, ppc64le and s390x, run,
+pull and build under QEMU, as on Docker Desktop, and 386 natively. A
+container's files
 can be copied in and out, running or stopped, exported, listed as its
 changes and committed to an image, and a container paused. Images are
 built from Dockerfiles, as BuildKit builds them, each step in a guest of
@@ -231,6 +234,7 @@ A container's files:
 | `--tmpfs` | | `PATH[:OPTIONS]`: mount a tmpfs, `noexec`, `nosuid` and `nodev` unless the options say `exec`, `suid` or `dev`; repeatable. See [Volumes](#volumes) |
 | `--storage-opt` | `size=64g` | `size=SIZE`: how large the container's writable layer may grow, `1g` to `16t`. See [Storage](#storage) |
 | `--pull` | `missing` | When to pull the image: `missing`, `always` or `never`. `never` also keeps runwhp from fetching its kernel |
+| `--platform` | the image's, or `DOCKER_DEFAULT_PLATFORM` | The image's platform, such as `linux/arm64`; see [Other platforms](#other-platforms) |
 | `--kernel` | runwhp's own | bzImage to boot instead; see [Kernel](#kernel) |
 | `--debug` | off | Kernel console, init's steps and VMM statistics on stderr |
 
@@ -255,7 +259,8 @@ Images, layers and runwhp's kernel are cached in `%LOCALAPPDATA%\runwhp`, or
 in `RUNWHP_ROOT` when it is set. `runwhp pull` fetches the kernel as well as
 the image, so a machine prepared with it can run that image offline.
 Registry credentials come from Docker's configuration and credential helpers.
-Only `linux/amd64` images run. `runwhp images` lists what is cached,
+Images of other platforms run too; see [Other platforms](#other-platforms).
+`runwhp images` lists what is cached,
 and `rmi`, the prunes and `system df` keep it in check; see
 [Cleaning up](#cleaning-up).
 
@@ -1559,13 +1564,16 @@ and come into it from them, keeping their IDs, as well as by `pull`.
   in the store's `tmp` first: Docker's `manifest.json`, or an OCI image
   layout alone, as skopeo and buildah write it, with layers plain or
   compressed with gzip or zstd. Images keep their IDs, and come with their
-  layers' metadata, so they can be saved again as they were. Only
-  linux/amd64 images are taken.
+  layers' metadata, so they can be saved again as they were. Images of
+  any linux platform are taken: of an index of several, `--platform`'s,
+  else the host's, else the first; with `--platform`, an archive without
+  that platform loads nothing, as Docker's does.
 - **import** makes an image of one layer from a tar of a root file system,
   plain or compressed with gzip, zstd or bzip2, as `docker import` does:
   `-c` takes Dockerfile instructions for its configuration (`CMD`,
   `ENTRYPOINT`, `ENV`, `EXPOSE`, `LABEL`, `ONBUILD`, `STOPSIGNAL`, `USER`,
-  `VOLUME` and `WORKDIR`), and `-m` its history's comment.
+  `VOLUME` and `WORKDIR`), `-m` its history's comment, and `--platform`
+  the image's platform, linux/amd64 by default.
 - **Names.** An image tagged, loaded or imported has no registry digest,
   so `images --digests` shows `<none>`, as Docker does. One loaded or
   imported without a name is listed as `<none>:<none>`, and named by its
@@ -1598,11 +1606,64 @@ and come into it from them, keeping their IDs, as well as by `pull`.
 | Command | |
 | --- | --- |
 | `save [-o FILE] IMAGE...` | Write images to an archive, to stdout unless `-o`; refuses a console. `image save` too |
-| `load [-i FILE] [-q]` | Load the images in an archive, from stdin unless `-i`; `-q` prints only what was loaded. `image load` too |
-| `import [-c CHANGE]... [-m MESSAGE] FILE\|- [REPOSITORY[:TAG]]` | Make an image of one layer from a root file system's tar, and print its ID. `image import` too |
+| `load [-i FILE] [-q] [--platform P]` | Load the images in an archive, from stdin unless `-i`; `-q` prints only what was loaded, `--platform` which image of an index. `image load` too |
+| `import [-c CHANGE]... [-m MESSAGE] [--platform P] FILE\|- [REPOSITORY[:TAG]]` | Make an image of one layer from a root file system's tar, and print its ID. `image import` too |
 | `tag SOURCE TARGET` | Name an image anew, replacing what TARGET named. `image tag` too |
 | `history [-H=false] [--no-trunc] [-q] [--format table\|json] IMAGE` | Show how an image was built. `image history` too |
 | `push [-a] [-q] NAME[:TAG]` | Push an image to its registry; `-a` every tag of the repository. `image push` too |
+
+### Other platforms
+
+`run`, `create` and `pull` take `--platform`, or `DOCKER_DEFAULT_PLATFORM`,
+as Docker's do, and run images of these platforms:
+
+| Platform | How it runs |
+| --- | --- |
+| `linux/amd64` | Natively |
+| `linux/386` | Natively, through the kernel's 32-bit support |
+| `linux/arm64`, `linux/arm/v7`, `linux/arm/v6`, `linux/riscv64`, `linux/ppc64le`, `linux/s390x` | Under QEMU's user-mode emulation |
+
+```
+runwhp run --rm --platform linux/arm64 alpine uname -m
+```
+
+- **One platform per tag**, as in Docker's own image store: `pull
+  --platform linux/arm64 alpine` makes `alpine` the arm64 image. A run
+  that asks for another platform than its tag's image's pulls the one
+  asked, or with `--pull never` fails with Docker's words; a run that
+  asks for none, of an image of another platform than the host's, warns
+  as Docker does. A platform the image lacks fails as Docker's pull does.
+- **The emulators** are QEMU 10.2.3's, as
+  [tonistiigi/binfmt](https://github.com/tonistiigi/binfmt) builds them,
+  pinned by digest (`qemu-v10.2.3-68`). The first container that needs
+  them fetches them from Docker Hub, 30 MB, in about 6.5 s, and the store
+  keeps them beside its kernels, 78 MB; `pull --platform` fetches them
+  too, so that the machine can then run offline. `RUNWHP_EMULATOR` names
+  a mirror's repository that holds the same image, or another image by
+  digest. `system prune` removes emulators other than those in use, as it
+  removes kernels. QEMU is GPL-2.0 licensed: runwhp fetches the binaries
+  tonistiigi/binfmt publishes, and ships none.
+- **In the guest**, a container of another platform gets the emulators as
+  a read-only disk, and its init registers them with the kernel's
+  `binfmt_misc`, flags `POCF`, before the container starts, so that none
+  is among the container's files. `exec`, healthchecks and restarts run
+  emulated too. An emulated program runs about 11 times slower than a
+  native one, as under Docker Desktop's QEMU; `run --rm` takes about
+  16 ms more. A container of another platform in an amd64 container's
+  network, `--network container:NAME`, registers its own platform's
+  emulator in NAME's guest.
+- **Building.** `build --platform P` builds P's image: `RUN` steps of a
+  stage of P run emulated, `FROM --platform=$BUILDPLATFORM` stages
+  natively, and `TARGETPLATFORM`, `BUILDPLATFORM` and the rest are
+  BuildKit's. A base of another platform than its tag's image's is kept
+  apart, unlisted, so that the tag stays the image pulled, and `builder
+  prune -a` removes it. Several platforms are refused, as buildx's docker
+  driver refuses them with Docker's own store. Compose's `platform:` and
+  a `build.platforms` of one platform work as Docker Compose's.
+- **buildx's** builder lists the emulated platforms, and BuildKit runs
+  their steps through its own emulators. A build of several platforms
+  pushes an index of all of them; the store keeps one, the host's, else
+  the first, and the progress says which.
 
 ### Building images
 
@@ -1740,6 +1801,7 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
 | `--ssh ID[=PIPE\|KEY[,KEY]]` | An SSH agent for `RUN --mount=type=ssh`; `default` alone is the user's agent |
 | `--build-context NAME=DIR\|docker-image://REF\|URL` | A named context, for `FROM`, `COPY --from` and `RUN --mount from=` |
 | `-o`, `--output DIR\|-\|type=local,dest=DIR\|type=tar[,dest=FILE]\|type=image` | Export the target's files rather than record an image; repeatable |
+| `--platform P` | The image's platform, the host's or `DOCKER_DEFAULT_PLATFORM`'s by default; one only. See [Other platforms](#other-platforms) |
 | `-m`, `--memory`, `--cpus` | Each `RUN` guest's memory and vCPUs, as `run` takes them |
 
 | Command | |
@@ -1885,8 +1947,8 @@ which Docker Compose's do not.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, a network's `ipam` config, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
-| Refused, before anything is made | `network_mode` `host`, and other than `none`, `bridge`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, IPAM drivers other than `default`, and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to` and other platforms; lifecycle hooks, `provider`, `models` and `jobs` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, a network's `ipam` config, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
+| Refused, before anything is made | `network_mode` `host`, and other than `none`, `bridge`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, IPAM drivers other than `default`, and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
 | Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
@@ -1953,7 +2015,7 @@ prints a create's warnings:
 | | |
 | --- | --- |
 | Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias` and `--ip`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths, platforms other than `linux/amd64` |
+| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, IPv6 addresses, `--dns` included, relative bind paths |
 | Warned of | `--init` (runwhp's init is always there), `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI
@@ -2033,11 +2095,14 @@ server's, `runwhp_buildkit`:
   digest. `--push`, `--output type=local|tar|oci|docker`, the registry
   cache, secrets, `RUN --mount=type=cache` and `type=bind,from=`,
   `--network=none` and builds at once are tested, and work as BuildKit's
-  do; ssh mounts, `# syntax=` frontends and multi-platform builds are
-  untried. Only the linux/amd64 image of a multi-platform build would be
-  loaded.
+  do; ssh mounts and `# syntax=` frontends are untried. The builder lists
+  the platforms its BuildKit emulates, and runs their steps through its
+  own emulators; of a build of several platforms, pushed as an index of
+  all, the store keeps the host's image, else the first, and the
+  progress says which. A `--load` of several is buildx's to refuse.
 - **FROM** finds an image in runwhp's store first, built, loaded or
-  pulled, as Docker's BuildKit finds Docker's, unless `--pull`, and fetches
+  pulled, if it is of the platform being built, as Docker's BuildKit finds
+  Docker's, unless `--pull`, and fetches
   it into BuildKit's content store, through `save`, the first time a build
   uses it; a FROM missing from the store is pulled from its registry by
   BuildKit.

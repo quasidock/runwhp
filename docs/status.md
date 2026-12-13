@@ -1,5 +1,24 @@
 # Status
 
+- **Iteration 48** (2026-12-13): other platforms. `run`, `create`,
+  `pull`, `build` and runwhp's compose take `--platform`,
+  `DOCKER_DEFAULT_PLATFORM` and `platform:`, as Docker's do, and run images
+  of linux/arm64, arm/v7, arm/v6, riscv64, ppc64le and s390x under QEMU's
+  user-mode emulation, as Docker Desktop does, and linux/386 natively. The
+  emulators, QEMU 10.2.3 as tonistiigi/binfmt builds it, pinned by digest,
+  are fetched on first use, in about 6.5 s, and the guest of a container of
+  another platform registers them before the container starts. The store
+  keeps one platform per tag, as Docker's own does, with Docker's warnings
+  and errors; the Engine API, image I/O and inspect carry platforms.
+  runwhp's builder builds for another platform, its `RUN` steps emulated
+  and its bases kept apart from the user's tags, and buildx's builder
+  lists the emulated platforms and pushes an index of several. An arm64
+  `run --rm` takes 16 ms more than an amd64 one, an emulated loop what
+  WSL's QEMU takes, and a ten-`RUN` arm64 build 1.2 s, against 2.9 s for
+  buildx in WSL; `run` and `compose up` cost what they did. The matrix
+  found two failures under load, fixed: containers created at once that
+  share a volume, and git's config in a build from a git URL. See
+  [Iteration 48 results](#iteration-48-results).
 - **Iteration 47** (2026-12-13): compose watch, and `up`'s loose ends.
   `runwhp compose watch` and `up --watch` act on `develop.watch` as
   Docker Compose 5's do, with its lines: `sync`, `rebuild`, `restart`,
@@ -4751,3 +4770,141 @@ WSL's kernel, with 9 skipped. The first failed:
   container; under the matrix's load the output came later. Docker 29 in
   WSL, through the same relay, loses output that comes 0.3 s on. The
   test reads the nested container's output from its logs.
+
+## Iteration 48 results
+
+Iteration 48 took on other platforms, as the user chose: images of
+linux/arm64, arm/v7, arm/v6, riscv64, ppc64le and s390x run, pull and
+build under QEMU's user-mode emulation, as on Docker Desktop, and
+linux/386 natively. The store keeps one platform per tag, as Docker's own
+does; the emulators are tonistiigi/binfmt's, pinned by digest; runwhp's
+builder and buildx's both build other platforms. nerdctl was left out.
+
+- **What Docker does.** Docker 29.10 on overlay2 in WSL, behind a proxy
+  logging its API calls, was asked how it pulls, runs, creates, saves,
+  loads, imports and builds images of other platforms, with its texts and
+  statuses. WSL's own QEMU handlers, registered without `F`, cannot run a
+  container's binaries, so the emulators' cost there was taken with
+  tonistiigi's QEMU run by hand. buildx was run against iteration 47's
+  API.
+  [Findings](findings.md) has it; [gaps](gaps.md) the differences left.
+- **Platforms.** `internal/platform` parses, normalizes and matches
+  platforms as containerd does: `aarch64` is arm64, `armhf` arm/v7, an
+  arm/v7 platform takes arm/v6 images, and the host is linux/amd64 at its
+  CPU's level, v3 on the test machine. The store pulls one platform of an
+  index; `load` takes `--platform`'s, else the host's, else the first;
+  `import --platform` and `commit` give one; records hold any linux
+  platform.
+- **The emulators.** `internal/emulator` fetches the first layer of the
+  pinned `tonistiigi/binfmt:qemu-v10.2.3-68`, nine static `qemu-*`, into
+  the store as an ext4 disk of 78 MB, trying three times, as the kernel is
+  fetched; `RUNWHP_EMULATOR` names a mirror or another image. gc keeps the
+  pin's and those containers use, and `system prune` removes the others.
+- **In the guest.** A container of another platform's image gets the
+  emulators as the last partition of its layer disk; its init mounts
+  `binfmt_misc` and registers eight handlers, flags `POCF`, before it
+  enters the root, in under 10 ms. A member of another container's network
+  copies its own platform's emulator to a tmpfs of the host's guest and
+  registers it there, as its disk is unplugged when it ends; a handler
+  registered already is fine.
+- **`run`, `create` and `pull`.** `--platform` and
+  `DOCKER_DEFAULT_PLATFORM` choose the image, which is pulled again when
+  the tag's is of another platform, unless `--pull never`; Docker's
+  warning, errors and `WARNING` status are printed as Docker prints them,
+  and the emulators are fetched as the kernel is.
+- **The Engine API.** create, pull, import, load, save and the classic
+  build take `platform`, with Docker's 404 on a create whose platform the
+  tag's image lacks, after which the docker CLI pulls.
+- **compose.** A service's `platform:`, or `DOCKER_DEFAULT_PLATFORM` from
+  the project's environment, reaches pull and create, and `up` pulls a tag
+  of another platform again, as Docker Compose does; `build.platforms`
+  builds the service's one platform, with Compose's text when it lacks
+  it, and buildx's refusal of two.
+- **runwhp's builder.** `--platform` sets the target and `TARGET*`; a
+  stage's platform is its `FROM --platform`'s, or the build's, and a stage
+  FROM a stage takes that stage's. `RUN` steps of a stage of another
+  platform boot with the emulators. A base of another platform than its
+  tag's image's is pulled into an unlisted base record, so that the tag
+  stays the user's, as BuildKit keeps its bases apart; `system df` counts
+  it with the build cache, and `builder prune -a` removes it. Cache keys
+  for the host's platform are what they were. The image's platform is the
+  one the build names, else its target stage's, as BuildKit's.
+- **BuildKit's guest.** The worker lists the platforms of the
+  `buildkit-qemu-*` its image bundles, which BuildKit runs steps through;
+  runwhp's store serves a FROM only for the platform BuildKit resolves,
+  which the worker passes it; and the moby exporter loads any platform,
+  of an index the host's or the first, its progress naming which.
+- **Inspect.** `runwhp image inspect` shows the image's variant, as
+  Docker's does.
+- **e2e.** Eight tests, on a mirrored alpine:3.20 of four platforms and
+  the mirrored emulators: runs, exec, healthchecks and restarts of arm64,
+  arm/v7 and 386 containers; pulls into one tag, with Docker's warnings
+  and errors; save, load, commit, push and import; arm64 members of an
+  amd64 container's network; builds with runwhp's builder and compose;
+  compose's `platform:`; and the docker CLI and buildx.
+
+| | Iteration 47 | Iteration 48 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 155.4 ms | 156.0 ms |
+| The same, `--platform linux/arm64` | none | 173.7 ms |
+| A busy loop of 1e6, arm64 | none | 23.3 s |
+| Ten-`RUN` build, `--platform linux/arm64`, `--no-cache` | none | 1.23 s |
+| The emulators' first fetch, 78 MB | none | 6.5 s |
+| `compose up -d`, ten services | 702 ms | 672 ms |
+
+Medians of 100 `run`s interleaved with iteration 47's build, twice, whose
+mean is shown; 100 arm64 `run`s interleaved with amd64's (157.7 ms there);
+10 loops, 5 builds, and 10 `up`s interleaved with iteration 47's
+(`out/bench/i48.sh`). WSL's Docker took 22.2 to 24.2 s for the loop with
+the same QEMU, run by hand, as its handlers cannot run a container's
+binaries, and 2.93 s for the build with a buildx docker-container builder,
+whose BuildKit runs the steps under its own QEMU, as Docker's own BuildKit
+cannot. The targets, `run` within 1.5 ms of iteration 47's, an arm64 `run`
+within 25 ms of amd64's, the loop under 25.6 s, the build no slower than
+WSL's, and `compose up` within 3 %, were met.
+
+The matrix ran 13 times, and its last three passed whole: 327 tests in
+each configuration besides nerdctl's six, with 2 skipped, and 320 on WSL's
+kernel, with 9 skipped. Of the ten before, runs 1, 5, 7 and 8 passed; each
+of the others failed, under the matrix's load, for a cause found and fixed
+but one:
+
+- `TestComposeRecreateDowntime` at 16 vCPUs, twice. Its last probe of a
+  round could miss, a 20 ms dial or a 500 ms read, though the service
+  was answering again, and the round was taken for an outage of an hour:
+  the outage is now the failed probes until the service answers again.
+  Then a round of 443 ms among 187 and 340 ms passed the bound of 400 ms
+  that tells making the replacement first from stopping the old first,
+  about 620 ms unloaded against 50 now: the median round is now judged.
+  Beside a guest spinning 16 vCPUs, iteration 47's build and this one are
+  down alike, for seconds.
+- `TestDockerCompose` at 1 vCPU, a race in runwhp. A container being
+  created opened its volume's disk as it booted, but its state named the
+  disk only once its guest was ready; another made at once that needed
+  the volume, as Docker Compose makes db and backup, found the disk held
+  by no container it could name, waited 3 s, and was left without a VM,
+  so the volume was never made shared, and backup's start failed. The
+  state now names the disks as the VM gets them. Beside a guest spinning
+  16 vCPUs, two such creates at once left the volume unshared in 2 of 3
+  rounds before, and in none of 6 after.
+- `TestComposeUpDown` at 16 vCPUs asked the web service once, right after
+  `up -d`, whose `Started` is httpd's start, not its listening, as with
+  Docker: it now waits for an answer.
+- `TestBuildRemote` at 16 vCPUs, in the test's `git clone`, and on WSL's
+  kernel, in runwhp's own `git init` for a git context: "could not write
+  config file ...: Permission denied". Something holding the files git
+  has just written, as it can hold runwhp's store's, kept git from
+  replacing its config. Both run git again then, up to three times.
+- `TestDockerComposeWatch` on WSL's kernel: Compose's watch locks a
+  project with a file of its PID in the user's
+  `LocalAppData\docker-compose`, and leaves it when killed, as the test
+  ends it; Windows had since given that PID to another process, and
+  Compose refused the project. The test's Compose has a folder of its own,
+  through `XDG_RUNTIME_DIR`.
+- `TestRestartLeak` at 16 vCPUs restarted its container 41 times, not 50,
+  in its 2 minutes: every test running then, eight, stopped for about 70 s
+  together and then ended together, though the same tests had run side by
+  side in the run before in seconds. Windows logged nothing then, and the
+  page file had been used little. The last three runs sampled the host
+  every 2 s; none stalled, and its free memory, down to 444 MB at the
+  least, always recovered within seconds.

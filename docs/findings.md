@@ -1724,3 +1724,51 @@
   about 600 ms stopping first, and 30-60 ms creating first. The first
   connection to a port of a container on a user network, made while its
   guest boots, can take about 1 s; iteration 46 does the same.
+- **Docker's own store holds one platform per tag:** with Docker 29.10 on
+  overlay2, `pull --platform linux/arm64` moves the tag, and the old image
+  stays as `<none>`. A run that asks for no platform, of an image of
+  another, warns "The requested image's platform (linux/arm64/v8) does not
+  match the detected host platform (linux/amd64/v3) and no specific
+  platform was requested", the host with its CPU's level. A create whose
+  platform the tag's image lacks answers 404, "image with reference X was
+  found but its platform (P) does not match the specified platform (Q)",
+  and the docker CLI then pulls and creates again. A platform an index
+  lacks fails "no matching manifest for P in the manifest list entries";
+  a one-platform image of another is pulled anyway, with a `WARNING`
+  status. `save` writes no platform; `load --platform` of an archive
+  without it loads nothing and says nothing; `import --platform` takes
+  any os/arch.
+- **WSL's QEMU handlers cannot run a container's binaries:** Ubuntu's
+  `qemu-user-binfmt` registers them without binfmt's `F` flag, so the
+  kernel opens the interpreter in the container's root, where it is not:
+  `exec /bin/uname: no such file or directory`. Docker Desktop's VM
+  registers tonistiigi/binfmt's with `F`. Docker's own BuildKit has no
+  emulators of its own either, so an arm64 `RUN` fails there, exit 255,
+  where a buildx builder's BuildKit falls back to its bundled
+  `buildkit-qemu-*`.
+- **tonistiigi/binfmt's QEMU takes argv0 as its first argument:** built
+  with `QEMU_PRESERVE_ARGV0`, its handlers must have `P`; registered
+  without it, busybox runs under the name `-c`. With `F` the interpreter is
+  open from registration on, so a guest's init can register handlers from
+  a disk of its own and the container never sees it; with `C` a setuid
+  program's credentials are its own. A guest has `binfmt_misc` built in
+  but not mounted; registering eight handlers takes under 10 ms, and a
+  second registration of a name fails `EEXIST`. QEMU's default ARM CPU is
+  a v7, so arm/v6 images see `armv7l`.
+- **Emulation costs what it does in WSL:** a busy loop of 1e6 takes 23.3 s
+  under runwhp, against 22.2-24.2 s in WSL's Docker with the same QEMU,
+  and 2.3 s natively; a `run --rm` takes 16 ms more.
+- **BuildKit takes the store's image whatever its platform:** buildx's
+  docker driver asks BuildKit to prefer local images, and BuildKit then
+  fails on a local image of another platform than the one it resolves,
+  rather than ask the registry. The worker's `ResolveSourceMetadata`
+  knows the platform; the pull that follows names the image by the
+  digest it resolved, which BuildKit checks against the store's.
+- **buildx refuses a multi-platform build Docker's own store cannot
+  keep:** "Multi-platform build is not supported for the docker driver",
+  from buildx and from Docker Compose alike; a multi-platform `--load`,
+  "docker exporter does not currently support exporting manifest lists".
+  A `--push` of several makes an index, with an attestation per image.
+  BuildKit leaves `TARGETVARIANT` empty for arm64, and the image without a
+  variant. Docker's classic builder, `DOCKER_BUILDKIT=0`, builds a local
+  amd64 FROM as amd64 whatever `--platform` asks.

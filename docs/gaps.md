@@ -469,11 +469,13 @@
   disk as the builder starts, and do not follow it as it changes.
 - A FROM image in runwhp's store wins over its registry, as with Docker,
   even when the registry has a newer one, unless `--pull`; a store's
-  image of another platform than a build's is not found, and BuildKit
-  pulls it.
-- Only the linux/amd64 image of a multi-platform build is loaded into the
-  store; ssh mounts, `# syntax=` frontends and multi-platform builds are
-  untried.
+  image of another platform than the one being built is not found, and
+  BuildKit pulls it. As the platform reaches the store only as BuildKit
+  resolves a FROM's metadata, LLB that names a store's image without the
+  Dockerfile frontend gets it whatever its platform.
+- Of a build of several platforms, the store keeps one image, the host's,
+  else the first, as it holds one platform per tag; ssh mounts and
+  `# syntax=` frontends are untried.
 - A privileged container has no CAP_SYS_BOOT, none of the guest's devices
   but FUSE, TUN and the kernel log, and no host devices or `--device`: the
   VM is the container's, not the host's.
@@ -667,9 +669,32 @@
   cannot be rebuilt byte for byte, and `save` fails on it; none of the
   images checked has either. One whose tar replaces a directory with a
   file, or a file with a directory, fails the pull: tar2ext4 refuses it.
-- `load` refuses images other than linux/amd64, where Docker loads them;
-  from a multi-platform index, it takes the linux/amd64 image alone. `import`
+- `load` takes one image of a multi-platform index, `--platform`'s, else
+  the host's, else the first; Docker's own store does the same. `import`
   takes no xz and no URL.
+- Images of other platforms:
+  - The store holds one platform per tag, as Docker's own store does, not
+    the containerd store's several. A pull of another platform replaces
+    the tag's image, which Docker keeps as `<none>`, and runwhp drops, as
+    any pull that moves a tag does.
+  - An amd64 container cannot run another platform's programs, where Docker
+    Desktop's handlers, registered in its whole VM, let any container run
+    them: the emulators go only to the guests of containers of an image
+    of another platform, and to the guest whose network such a container
+    joins.
+  - `tonistiigi/binfmt --install` in a privileged container registers
+    handlers in that container's own guest only.
+  - arm/v6 runs on QEMU's default ARM CPU, so `uname -m` is `armv7l`, as
+    under Docker Desktop's QEMU.
+  - The emulators come from Docker Hub on first use, as the kernel does,
+    unless `RUNWHP_EMULATOR` names a mirror; with `--pull never`, a run
+    that needs them fails if they were never fetched.
+  - The emulators take one of a guest's layers, so an image of another
+    platform has room for one layer fewer than a native one.
+  - The legacy build API, `DOCKER_BUILDKIT=0`, builds a local FROM for the
+    platform asked, where Docker's classic builder builds it for the
+    image's own.
+  - nerdctl's `--platform` is left as it was: linux/amd64 only.
 - An image tagged, loaded or imported has no registry digest, as with
   Docker; one loaded or imported without a name is listed as
   `<none>:<none>` and `image prune` removes it unless a container uses
