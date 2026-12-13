@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
@@ -206,17 +207,24 @@ func (r *Remote) fetchGit(ctx context.Context, s string, keepGitDir bool) error 
 	}
 	repo := r.Dir
 	git := func(args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.autocrlf=false", "-c", "core.symlinks=false",
-			"-c", "advice.detachedHead=false", "-c", "init.defaultBranch=main"}, args...)...)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			return out, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		for try := 1; ; try++ {
+			cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.autocrlf=false", "-c", "core.symlinks=false",
+				"-c", "advice.detachedHead=false", "-c", "init.defaultBranch=main"}, args...)...)
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err == nil {
+				return out, nil
+			}
+			msg := strings.TrimSpace(stderr.String())
+			if try < gitTries && heldConfig(msg) && ctx.Err() == nil {
+				time.Sleep(time.Duration(try) * 250 * time.Millisecond)
+				continue
+			}
+			return out, fmt.Errorf("git %s: %w: %s", args[0], err, msg)
 		}
-		return out, nil
 	}
 	if _, err := git("init", "-q"); err != nil {
 		return err
@@ -311,6 +319,19 @@ func (r *Remote) fetchGit(ctx context.Context, s string, keepGitDir bool) error 
 		r.root = repo
 	}
 	return nil
+}
+
+// gitTries is how many times a git command that could not write its
+// repository's config is run.
+const gitTries = 3
+
+// heldConfig reports whether git's error says it could not write or lock
+// the repository's config. Under load, something holding the files git has
+// just written, Windows Defender scanning them say, keeps git from
+// replacing its config with the new one, as it does runwhp's store renames;
+// the command is safe to run again.
+func heldConfig(stderr string) bool {
+	return strings.Contains(stderr, "could not write config file") || strings.Contains(stderr, "could not lock config file")
 }
 
 // isCommit reports whether ref looks like a commit's name, in full or in

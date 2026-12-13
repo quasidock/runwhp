@@ -257,3 +257,19 @@ func TestFetchURL(t *testing.T) {
 		t.Errorf("a 404: %v", err)
 	}
 }
+
+func TestHeldConfig(t *testing.T) {
+	for _, c := range []struct {
+		stderr string
+		held   bool
+	}{
+		{"error: could not write config file C:/x/.git/config: Permission denied\nfatal: could not set 'core.bare' to 'false'", true},
+		{"error: could not lock config file .git/config: Permission denied", true},
+		{"fatal: couldn't find remote ref nope", false},
+		{"git@example.com: Permission denied (publickey).", false},
+	} {
+		if got := heldConfig(c.stderr); got != c.held {
+			t.Errorf("heldConfig(%q) = %v", c.stderr, got)
+		}
+	}
+}
