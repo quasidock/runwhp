@@ -1685,3 +1685,42 @@
   refusing to write to console". runwhp's export reads the image's
   layers as an overlay of their own, mounted detached with `fsmount`,
   since the container's root has init's mounts under it.
+- **Docker Compose's watch waits for 500 ms of quiet:** with Compose
+  5.8.1 and Docker 29.10, each change restarts the wait, so a write every
+  300 ms for 3 s is one sync, 0.5 s after the last; it counts the distinct
+  paths, directories included, in "Syncing service "app" after N changes
+  were detected", and runs one action at a time, a change during a
+  restart waiting for it. A sync goes to every container of the service:
+  an exec of `rm -rf` for what went, a rename's old name included, then
+  an archive upload to `/` of what is there, with no parent entries but
+  changed directories. The service's `.dockerignore` applies to sync
+  rules too; editors' swap files and `.git` are ignored, `node_modules`
+  is not. `initial_sync` uploads every file not ignored, whatever its
+  time, and deletes nothing. A path that does not exist is no error.
+  `sync+exec` runs the hook as root in `/` with the image's environment.
+- **The Compose client starts an exec twice:** it calls attach, then
+  start, so its watch's `rm -rf` sends two `POST /exec/ID/start`. Docker
+  answers the second with 200 and a stdout frame, "exec command ID has
+  already run" or "is already running", or with 409 when detached;
+  runwhp answered 409 to both, so the Compose plugin's deletes failed.
+  On Windows the plugin's tar has every file and directory root's, mode
+  0755.
+- **Docker Compose 5 follows what is made again:** attached `up` tells
+  "NAME has been recreated", then "NAME exited with code 0", then the new
+  container's output, and "(restarting)" on a restart's exit line; exit
+  lines start with `\r` and an erase. Under `up --watch` the watcher's
+  lines start with a green `⦿`. Log prefixes are no longer aligned to
+  the longest name. `up -d --watch` is refused with the `--attach` flags'
+  text. Making a service again stops its `restart: true` dependents first
+  and starts them after it; a plain `depends_on` is left alone.
+- **Compose makes a replacement before stopping the old container:**
+  create as `ID12_NAME`, stop, remove by force, rename, start. In runwhp
+  the replacement parked, without a VM, as its port was held, so
+  creating first gained nothing until a created container on a network of
+  `network create`'s booted and took its ports as it started.
+- **Windows retries a refused localhost connect for about 500 ms:** a
+  probe whose connect may take 200 ms sees any outage shorter than that
+  as about 215 ms. Measured with a 20 ms connect timeout, the outage was
+  about 600 ms stopping first, and 30-60 ms creating first. The first
+  connection to a port of a container on a user network, made while its
+  guest boots, can take about 1 s; iteration 46 does the same.

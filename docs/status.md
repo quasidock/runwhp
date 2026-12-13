@@ -1,5 +1,21 @@
 # Status
 
+- **Iteration 47** (2026-12-13): compose watch, and `up`'s loose ends.
+  `runwhp compose watch` and `up --watch` act on `develop.watch` as
+  Docker Compose 5's do, with its lines: `sync`, `rebuild`, `restart`,
+  `sync+restart` and `sync+exec`, `ignore`, `include`, `initial_sync`
+  and the build context's `.dockerignore`. A one-file change is in the
+  container in 509 ms, against the Docker Compose plugin's 512 through
+  runwhp's API, and a one-`RUN` rebuild has the new container's first
+  line out in 669 ms; the 500 ms of quiet Compose waits for are in both.
+  The plugin's watch, whose deletes failed, works. Attached `up`
+  follows containers made or restarted after it started, as Docker
+  Compose's does, and takes `--attach`, `--no-attach` and
+  `--attach-dependencies`; `up` restarts the `restart: true` dependents of
+  a service it makes again; and it makes a replacement before stopping the
+  old container, so a service publishing a port is down for 46 ms rather
+  than 605. `run` and `compose up` cost what they did. See
+  [Iteration 47 results](#iteration-47-results).
 - **Iteration 46** (2026-12-13): build parity. runwhp's own builder,
   which `runwhp build`, `runwhp compose build` and the Engine API's
   classic build use, takes what it refused: `RUN --mount=type=ssh` with
@@ -4649,3 +4665,89 @@ WSL's kernel, with 9 skipped. The first failed:
   matrix's shell finds MSYS's git first, whose `--exec-path` is a path of
   its own. The tests now ask `cygpath` for Windows's, and runwhp's clones
   pass with MSYS's git as with Git for Windows's.
+
+## Iteration 47 results
+
+Iteration 47 took on compose parity: `watch`, and `up`'s loose ends, as
+the user chose; the missing commands and parallel `compose build` were
+left out. The Docker Compose plugin reaches runwhp through the Engine API,
+which had the routes its watch uses, and gained one fix.
+
+- **What Docker Compose does.** Compose 5.8.1 with Docker 29.10 in WSL,
+  behind a proxy logging its API calls, was asked how its watch batches,
+  syncs, ignores and rebuilds, what attached `up` prints as containers
+  are made again, restarted or left out, and in which order `up` replaces
+  a container. The Compose plugin on Windows was run against iteration
+  46's API. [Findings](findings.md) has it; [gaps](gaps.md) the
+  differences left.
+- **Watching folders.** A watcher of its own, `internal/dirwatch`, reads
+  a folder's changes, its subfolders' included, with
+  `ReadDirectoryChangesW`, takes a rename as the old name's removal and
+  the new one's change, reads the whole folder again when Windows loses
+  changes, and gathers them until 500 ms pass without one. It is tested
+  on ReFS and NTFS.
+- **`watch`.** compose-go's `develop.watch` becomes rules with a matcher
+  of Compose's editor files, `.git`, the build context's `.dockerignore`,
+  `ignore` and `include`, and Compose's refusals. `runwhp compose watch`
+  `up -d`s the services, unless `--no-up`, then acts on each batch, one
+  service at a time: `rm -rf` and a tar upload to each container for
+  `sync`, a restart, an exec of the rule's command, or a build and the
+  service made again alone, `--prune` removing the old image's layers.
+  `up --watch` runs it beside the containers' output, its lines marked
+  with Compose's green `⦿`.
+- **Attached `up`.** It looks at the store every 200 ms, every 10 while
+  it replaces a container, and follows each run of each container of
+  the services it attaches to on its own, so a container made again,
+  restarted by its policy or by `compose restart`, or scaled up after it
+  started keeps printing, its exit lines in Docker Compose's order and
+  words. `--attach`, `--no-attach` and `--attach-dependencies` choose the
+  services, with Compose's refusals.
+- **`restart: true`.** Before `up` makes a service again, it stops the
+  services that depend on it so, with their members, and starts them
+  after it, as Compose does.
+- **Replacing a container.** `up` makes the replacement first, as
+  Compose 5 does, under `ID12_NAME`, then stops the old, removes it,
+  and renames and starts the new. A created container used to park,
+  without a VM, while another held its port, so this alone gained
+  nothing: a created container on a network of `network create`'s now
+  boots, and takes its ports as it starts. A container with volumes, an
+  `ipv4_address`, or in another's network is still stopped first.
+- **The API's exec.** A second start of an exec answers as Docker 29's,
+  200 and a stream frame when attached, 409 when not, so the Compose
+  plugin's watch deletes files.
+- **e2e.** Six tests: watch's actions, ignores, replicas, initial sync
+  and rebuild; `up --watch` printing the rebuilt container; `--attach`,
+  `--no-attach` and a restart during attached `up`; `restart: true`; the
+  outage of a replaced service, under 400 ms; and the Compose plugin's
+  watch through the API.
+
+| | Iteration 46 | Iteration 47 |
+| --- | --- | --- |
+| One-file sync, write to the container seeing it, `watch` | none | 509 ms |
+| The same, the Compose plugin through the API | 508 ms, deletes failing | 512 ms |
+| 1,000 new files, then a marker: the marker seen | none | 628 ms |
+| One-`RUN` rebuild, write to the new container's first line | none | 669 ms |
+| A port-published service's outage, `up -d --force-recreate` | 605 ms | 46 ms |
+| `compose up -d`, ten services | 663 ms | 651 ms |
+| `run --rm -m 512m alpine:3.20 true` | 155.1 ms | 155.5 ms |
+
+Medians of 20 syncs, 10 batches and rebuilds, 6 recreates, 10 `up`s and
+100 `run`s (`out/bench/i47.sh`), the last three interleaved with iteration
+46's build. Each watch figure holds the 500 ms of quiet Compose waits
+for. The targets, a sync within 20 ms of the plugin's, a batch within 2 s
+of the quiet, a rebuild within 2.0 s, an outage under 120 ms, `compose up`
+within 3 % and `run` within 1.5 ms of iteration 46's, were met. A
+service with a volume is down about 600 ms, as in iteration 46.
+
+The matrix ran four times, and its last three passed whole: 319 tests
+in each configuration besides nerdctl's six, with 2 skipped, and 312 on
+WSL's kernel, with 9 skipped. The first failed:
+
+- `TestDevcontainerCLI` at 1 vCPU: the dev container's `docker run --rm
+  alpine echo nested` printed nothing, and exited 0. The
+  docker-outside-of-docker feature relays Docker's socket to its user
+  through socat, which closes a connection 0.5 s after one side shuts
+  its writes, as the docker CLI's attach does before it starts the
+  container; under the matrix's load the output came later. Docker 29 in
+  WSL, through the same relay, loses output that comes 0.3 s on. The
+  test reads the nested container's output from its logs.

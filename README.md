@@ -302,8 +302,10 @@ A created container's VM is booted as it is made, which takes its volumes'
 disks, its published ports and its addresses. If a running container has one
 of them, the new one stays `created` without a VM, and boots as it is
 started, as when Docker Compose makes a service's new container before it
-stops the old. If it still cannot have what it needs, `start` says what holds
-it, and the container stays created.
+stops the old. A published port is the exception on a network of `network
+create`'s: the container boots without it and takes it as it starts. If it
+still cannot have what it needs, `start` says what holds it, and the
+container stays created.
 
 States are runc's: `creating`, `created`, `running` and `stopped`, and
 runwhp's own `restarting`, for a container waiting to be started again by
@@ -1806,7 +1808,8 @@ lowercased.
 
 | Command | |
 | --- | --- |
-| `up [-d] [--build] [--no-build] [--pull P] [--force-recreate] [--no-recreate] [--no-deps] [--no-start] [--remove-orphans] [--scale S=N]... [--wait] [--wait-timeout S] [--abort-on-container-exit] [--exit-code-from S] [-t S] [--no-log-prefix] [--no-color] [--timestamps] [-V] [SERVICE...]` | Build and pull what is missing, make the networks and volumes, create each service's containers in dependency order, and start them, each once what it `depends_on` is started, healthy or completed successfully. Without `-d`, follow their output, `NAME  \| line`, until they stop or Ctrl+C stops them, a second Ctrl+C killing them. A container made again keeps its anonymous volumes; `-V` gives it new ones |
+| `up [-d] [--build] [--no-build] [--pull P] [--force-recreate] [--no-recreate] [--no-deps] [--no-start] [--remove-orphans] [--scale S=N]... [--wait] [--wait-timeout S] [--abort-on-container-exit] [--exit-code-from S] [--attach S]... [--no-attach S]... [--attach-dependencies] [-w] [-t S] [--no-log-prefix] [--no-color] [--timestamps] [-V] [SERVICE...]` | Build and pull what is missing, make the networks and volumes, create each service's containers in dependency order, and start them, each once what it `depends_on` is started, healthy or completed successfully. Without `-d`, follow their output, `NAME  \| line`, until they stop or Ctrl+C stops them, a second Ctrl+C killing them: the services named, or all, `--attach`'s alone, all but `--no-attach`'s, or with what they depend on too. Containers made or started again meanwhile, by `up`, `restart` or `watch`, are followed too, with Docker Compose's lines: `NAME exited with code 0 (restarting)`, `NAME has been recreated`. `-w` watches as `watch` does, beside. A container made again keeps its anonymous volumes; `-V` gives it new ones |
+| `watch [--no-up] [--prune] [--quiet] [SERVICE...]` | `up -d` the services, unless `--no-up`, then act on their `develop.watch` rules as files change; see **Watching for changes** |
 | `down [-v] [--rmi local\|all] [--remove-orphans] [-t S]` | Stop the containers, dependents first, and remove them and the networks the project made; `-v` its volumes and its containers' anonymous ones too, `--rmi` its images |
 | `create`, `start`, `stop [-t S]`, `restart [-t S]`, `kill [-s SIG]`, `pause`, `unpause`, `rm [-f] [-s] [-v]` | As their Docker Compose namesakes, on the services named or all. `restart` restarts service by service in dependency order, with the services that depend on those named with `restart: true`, as Docker Compose's; `start` and `stop` take the services in a named one's network too, as below |
 | `ps [-a] [-q] [--services] [--status S] [--format table\|json] [SERVICE...]` | List the project's containers, running ones without `-a` |
@@ -1827,10 +1830,47 @@ it when its output is not a console, a line each:
 **Changes.** `up` makes again a container whose service changed, as the
 `config-hash` label tells, or whose image did, and leaves the others, as
 Docker Compose does; `--force-recreate` and `--no-recreate` say otherwise.
-A container made again is stopped first, then renamed aside, made anew and
-removed, since a runwhp volume and address are one VM's at a time; Docker
-Compose makes the new one first. Containers of services the project no
-longer has are warned of, and `--remove-orphans` removes them.
+A container made again is made first, as Docker Compose's is, under
+`ID12_NAME`, its VM booted, then the old one is stopped and removed, and
+the new one renamed and started: a service publishing a port is down for
+about 50 ms. A runwhp volume and address are one VM's at a time, so a
+container with volumes or an `ipv4_address`, or in another's network, is
+stopped first, then renamed aside, made anew and removed, and is down for
+its new VM's boot too, about 0.6 s. The services that depend on one made
+again with `restart: true` are stopped before it and started after it.
+Containers of services the project no longer has are warned of, and
+`--remove-orphans` removes them.
+
+**Watching for changes.** `watch`, and `up --watch`, act on the services'
+`develop.watch` rules as Docker Compose 5's do, with its lines:
+
+```yaml
+services:
+  web:
+    build: .
+    develop:
+      watch:
+        - {path: ./src, target: /app/src, action: sync, ignore: ["*.tmp"]}
+        - {path: ./package.json, action: rebuild}
+        - {path: ./conf, target: /etc/app, action: sync+restart}
+        - {path: ./schema, target: /app/schema, action: sync+exec, exec: {command: [./migrate]}}
+```
+
+Changes are gathered until none has come for 500 ms, then each service's
+rules act, one service at a time. `sync` deletes what went with `rm -rf`
+in each of the service's containers, then copies in what changed, as the
+Engine API's archive upload does, root's and mode 0755, as Docker Compose
+on Windows sends them: a one-file change is in the container 510 ms after
+it is written, and 1,000 new files 130 ms after the 500. `restart`,
+`sync+restart` and `sync+exec` restart the containers or run `exec` in
+them after. `rebuild` builds the image and makes the service's containers
+again, alone, in 0.17 s after the 500 for a one-`RUN` change; `--prune`
+removes the layers only the old image had. `initial_sync` copies every
+file the rules take as `watch` starts. Editors' swap and backup files,
+`.git`, and the build context's `.dockerignore` are left out, then
+`ignore`'s patterns, and `include` keeps only what it matches. The
+directories are watched as bind mounts are, with `ReadDirectoryChangesW`,
+so Windows refuses to rename the directory above one while `watch` runs.
 
 **Shared networks.** A service with `network_mode: service:NAME` runs in
 the guest of NAME's first container, as `--network container:` does, and
@@ -1845,9 +1885,9 @@ which Docker Compose's do not.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, a network's `ipam` config, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `profiles`, `extends`, `include` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases` and `ipv4_address`, a network's `ipam` config, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform: linux/amd64`, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
 | Refused, before anything is made | `network_mode` `host`, and other than `none`, `bridge`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; IPv6 and link-local addresses; network drivers other than `bridge`, IPAM drivers other than `default`, and IPv6 networks; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to` and other platforms; lifecycle hooks, `provider`, `models` and `jobs` |
-| Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `develop`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
+| Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
 `--module`, and with half this machine's memory and up to 4 vCPUs unless a

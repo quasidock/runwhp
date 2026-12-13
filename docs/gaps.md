@@ -364,30 +364,40 @@
   may still find its address, and their frames for it are dropped; and
   for up to 2 s after one starts, a name or alias others already find
   elsewhere, a scaled service's say, may be answered without it.
-- `compose up` stops a container it makes again before making the new one,
-  as an address is one VM's at a time, so a service is down while it is
-  replaced; Docker Compose makes the new one first.
+- `compose up` makes a container's replacement first, as Docker Compose
+  does, but for a container with volumes, an `ipv4_address`, or in
+  another's network: as a volume and an address are one VM's at a time,
+  it stops that one first, and the service is down for the new VM's boot
+  too, about 0.6 s rather than 50 ms. On the default network, a new
+  container whose port the old one holds waits for its start to boot, and
+  so is down as long.
 - `compose` takes no volume driver option but `shared`.
 - `compose` publishes ports on 127.0.0.1, or `RUNWHP_PUBLISH_ADDRESS`,
   unless an address is given, where Docker publishes them on every
   address.
 - `compose build` builds one service after another, where BuildKit builds
   them at once; each service's independent stages are built at once.
-- There is no `compose watch`, `top`, `events`, `cp`, `attach`, `stats`,
-  `wait`, `scale`, `export`, `commit`, `publish` or `alpha`, and no
-  animated progress: compose writes Docker Compose's plain progress lines,
-  as it does when its output is not a console. `depends_on`'s `restart:
-  true` counts for `restart` alone: `up` making a service again restarts
-  none of the services that depend on it so, but those in its network,
-  which it makes again.
+- There is no `compose top`, `events`, `cp`, `attach`, `stats`, `wait`,
+  `scale`, `export`, `commit`, `publish` or `alpha`, and no animated
+  progress: compose writes Docker Compose's plain progress lines, as it
+  does when its output is not a console.
+- `compose watch` copies files in as root's with mode 0755, as Docker
+  Compose on Windows does, where on Linux it keeps their owners and modes.
+  `--prune` removes the layers only the replaced image had, after the new
+  container is made, as runwhp keeps no dangling image to remove. While it
+  runs, each directory it watches is held open, so Windows refuses to
+  rename the directory above it.
 - A foreground `compose run` of a service with `use_api_socket` gets
   Docker's socket but not the docker CLI's credentials, which `up` and
   `run -d` copy into the container before starting it: a foreground run
   boots its container itself.
 - `compose` reads compose files with compose-go v2.16.2; Docker Compose
   5.8 has v2.17.0, which needs a newer Go than runwhp's.
-- Attached `compose up` shows the containers' output from when it started,
-  not their earlier logs, and follows the containers there were then.
+- Attached `compose up` aligns its containers' names to the longest,
+  where Docker Compose 5 leaves them as they come. Of a
+  container that another `compose` makes again, it may leave out the old
+  one's exit line, which it does not see before the old one goes: it
+  looks at the store every 200 ms.
   `compose logs -f` follows the containers there were when it started.
   `--timestamps` prints UTC times, where Docker Compose's are local.
 - `compose`'s containers boot runwhp's kernel, or `RUNWHP_KERNEL`'s, never
