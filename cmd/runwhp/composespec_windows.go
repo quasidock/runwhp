@@ -30,6 +30,9 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 		lookupEnv: os.LookupEnv,
 	}
 	var err error
+	if s.platform, err = parsePlatform(c.Platform); err != nil {
+		return s, err
+	}
 	memory := ""
 	if c.Memory > 0 {
 		memory = strconv.FormatInt(c.Memory, 10)

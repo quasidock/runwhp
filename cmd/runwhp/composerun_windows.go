@@ -24,6 +24,7 @@ import (
 	"github.com/quasidock/runwhp/internal/compose"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -1057,25 +1058,41 @@ func (c *composeCtx) cmdPull(args []string) int {
 		errorf("%v", err)
 		return 1
 	}
-	var refs []string
+	var items []pullItem
 	for _, n := range compose.ServicesOf(c.project, fs.Args()) {
 		s := c.project.Services[n]
 		if s.Image == "" || s.Build != nil && *ignoreBuildable {
 			continue
 		}
-		if !slices.Contains(refs, s.Image) {
-			refs = append(refs, s.Image)
+		if item := (pullItem{ref: s.Image, platform: compose.ServicePlatform(c.project, s)}); !slices.Contains(items, item) {
+			items = append(items, item)
 		}
 	}
-	if err := c.pullImages(ctx, refs, !*quiet); err != nil {
+	if err := c.pullImages(ctx, items, !*quiet); err != nil {
 		return c.failed(ctx, err)
 	}
 	return 0
 }
 
+// pullItem is an image to pull: its reference, and its platform, as
+// --platform takes it, if the service names one.
+type pullItem struct {
+	ref, platform string
+}
+
+// serves reports whether img, the tag's image, is of the item's platform,
+// or the item names none.
+func (p pullItem) serves(img *image.Image) bool {
+	if p.platform == "" {
+		return true
+	}
+	want, err := platform.Parse(p.platform)
+	return err != nil || platform.Strict(want).Match(img.Platform())
+}
+
 // pullImages pulls images, four at a time.
-func (c *composeCtx) pullImages(ctx context.Context, refs []string, events bool) error {
-	if len(refs) == 0 {
+func (c *composeCtx) pullImages(ctx context.Context, items []pullItem, events bool) error {
+	if len(items) == 0 {
 		return nil
 	}
 	release, err := c.gcHold()
@@ -1085,12 +1102,17 @@ func (c *composeCtx) pullImages(ctx context.Context, refs []string, events bool)
 	defer release()
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(4)
-	for _, ref := range refs {
+	for _, item := range items {
+		ref := item.ref
 		g.Go(func() error {
 			if events {
 				c.event("Image", ref, "Pulling")
 			}
-			if _, err := image.Open(c.root).Ensure(gctx, ref, image.PullAlways); err != nil {
+			want, err := parsePlatform(item.platform)
+			if err == nil {
+				_, err = image.Open(c.root).EnsurePlatform(gctx, ref, image.PullAlways, want)
+			}
+			if err != nil {
 				c.event("Image", ref, "Error "+err.Error())
 				return err
 			}

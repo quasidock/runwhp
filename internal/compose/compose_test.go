@@ -176,7 +176,7 @@ func TestTranslate(t *testing.T) {
 		StorageSize: "8g",
 		Labels:      map[string]string{"tier": "front", "from": "base"},
 		LogDriver:   "local", LogOpts: []string{"max-file=3", "max-size=10m"},
-		PullPolicy: "always", Replicas: 1, Attach: true,
+		PullPolicy: "always", Platform: "linux/amd64", Replicas: 1, Attach: true,
 	}
 	if !reflect.DeepEqual(web, want) {
 		t.Errorf("web:\n got %+v\nwant %+v", web, want)
@@ -320,6 +320,28 @@ services:
 	}
 }
 
+// A service's platform is its own, else DOCKER_DEFAULT_PLATFORM's, from
+// the environment or .env.
+func TestPlatform(t *testing.T) {
+	p, _ := project(t, map[string]string{
+		"compose.yaml": `
+services:
+  arm: {image: a, platform: linux/arm64}
+  plain: {image: a}
+`,
+		".env": "DOCKER_DEFAULT_PLATFORM=linux/riscv64\n",
+	}, LoadOptions{})
+	var pr Problems
+	Check(p, ServicesOf(p, nil), &pr)
+	arm, plain := Translate(p, p.Services["arm"], &pr), Translate(p, p.Services["plain"], &pr)
+	if err := pr.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if arm.Platform != "linux/arm64" || plain.Platform != "linux/riscv64" {
+		t.Errorf("platforms %q and %q", arm.Platform, plain.Platform)
+	}
+}
+
 func TestRefused(t *testing.T) {
 	p, _ := project(t, map[string]string{"compose.yaml": `
 services:
@@ -329,7 +351,6 @@ services:
   gpu: {image: a, gpus: all}
   vf: {image: a, volumes_from: [dev]}
   pid: {image: a, pid: host}
-  arm: {image: a, platform: linux/arm64}
   sctp: {image: a, ports: ["132:132/sctp"]}
   range: {image: a, ports: ["8000-8001:80-81"]}
   ok: {image: a, links: [range]}
@@ -363,7 +384,7 @@ secrets:
 		`service "gpu": gpus is not supported`,
 		`service "vf": volumes_from is not supported`,
 		`service "pid": pid host is not supported`,
-		`service "arm": platform linux/arm64 is not supported: runwhp runs linux/amd64 only`,
+
 		`service "sctp": port 132/sctp cannot be published: runwhp publishes TCP and UDP ports`,
 		`service "sub": /v: volume subpath is not supported`,
 		`service "envsecret": secret es: only secrets from a file are supported`,

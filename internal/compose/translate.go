@@ -79,8 +79,11 @@ type Container struct {
 	LogDriver         string            // local or none
 	LogOpts           []string          // KEY=VALUE, as --log-opt takes them
 	PullPolicy        string            // missing, always, never or build
-	Replicas          int
-	Attach            bool // up follows its output
+	// Platform is the image's platform, as --platform takes it: the
+	// service's, else DOCKER_DEFAULT_PLATFORM's; empty for neither.
+	Platform string
+	Replicas int
+	Attach   bool // up follows its output
 }
 
 // Attachment is a network a container joins: its name in the store, and
@@ -148,6 +151,17 @@ func (p *Problems) Err() error { return errors.Join(p.Errors...) }
 
 // Translate turns a service into the container runwhp makes for it,
 // noting in pr what runwhp cannot do as the service asks.
+// DefaultPlatformEnv is the variable, of the project's environment, whose
+// platform services without one of their own take, as Docker Compose
+// takes it.
+const DefaultPlatformEnv = "DOCKER_DEFAULT_PLATFORM"
+
+// ServicePlatform is the platform a service's image is of: its own, else
+// DOCKER_DEFAULT_PLATFORM's; empty for neither, which is the tag's image's.
+func ServicePlatform(p *types.Project, s types.ServiceConfig) string {
+	return cmp.Or(s.Platform, p.Environment[DefaultPlatformEnv])
+}
+
 func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container {
 	c := Container{
 		Service: s.Name, Image: ImageName(p.Name, s),
@@ -205,9 +219,6 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	}
 	if len(s.PreStart) > 0 || len(s.PostStart) > 0 || len(s.PreStop) > 0 {
 		refuse("lifecycle hooks", "not implemented")
-	}
-	if pl := strings.ToLower(s.Platform); pl != "" && pl != "linux/amd64" && pl != "linux/x86_64" {
-		refuse("platform "+s.Platform, "runwhp runs linux/amd64 only")
 	}
 
 	// What runwhp leaves out, and the service may do without.
@@ -316,6 +327,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	}
 	c.LogDriver, c.LogOpts = logging(s, pr)
 	c.PullPolicy = pullPolicy(s, pr)
+	c.Platform = ServicePlatform(p, s)
 
 	networks(p, s, &c, pr)
 	for _, port := range s.Ports {

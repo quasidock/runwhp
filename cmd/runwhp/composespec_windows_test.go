@@ -77,6 +77,12 @@ func TestSpecOf(t *testing.T) {
 	if s, _ := specOf(compose.Container{Image: "a", NoNetwork: true, Restart: "no"}, nil); len(s.network.attach) != 1 || s.network.attach[0].name != "none" {
 		t.Errorf("none: %+v", s.network)
 	}
+	if s, err := specOf(compose.Container{Image: "a", Restart: "no", Platform: "linux/arm64"}, nil); err != nil || s.platform == nil || s.platform.Architecture != "arm64" {
+		t.Errorf("platform: %+v, %v", s.platform, err)
+	}
+	if s, _ := specOf(compose.Container{Image: "a", Restart: "no"}, nil); s.platform != nil {
+		t.Errorf("no platform: %+v", s.platform)
+	}
 	for _, c := range []struct {
 		c    compose.Container
 		want string
@@ -86,6 +92,7 @@ func TestSpecOf(t *testing.T) {
 		{compose.Container{Image: "a", Restart: "no", Mounts: []compose.Mount{{Kind: compose.MountBind, Source: dir, Target: "relative"}}}, "not absolute"},
 		{compose.Container{Image: "a", Restart: "no", StopSignal: "SIGNOPE"}, "Invalid signal"},
 		{compose.Container{Image: "a", Restart: "no", Memory: 1 << 20}, "memory must be between"},
+		{compose.Container{Image: "a", Restart: "no", Platform: "bogus"}, "unknown operating system or architecture"},
 	} {
 		if _, err := specOf(c.c, nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%+v: %v, want %q", c.c, err, c.want)

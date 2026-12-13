@@ -341,7 +341,7 @@ func (c *composeCtx) prepare(ctx context.Context, plan *upPlan, build, noBuild b
 			return err
 		}
 	}
-	var toPull []string
+	var toPull []pullItem
 	for _, n := range plan.names {
 		if plan.builds[n] != nil {
 			continue
@@ -350,14 +350,16 @@ func (c *composeCtx) prepare(ctx context.Context, plan *upPlan, build, noBuild b
 		if pull != "" && pull != "policy" {
 			policy = pull
 		}
-		ref := plan.plans[n].Image
-		if policy == "never" || slices.Contains(toPull, ref) {
+		item := pullItem{ref: plan.plans[n].Image, platform: plan.plans[n].Platform}
+		if policy == "never" || slices.Contains(toPull, item) {
 			continue
 		}
-		if _, err := is.Get(ref); err == nil && policy != "always" {
+		// A tag's image of another platform than the service's is pulled
+		// again, as Docker Compose pulls it.
+		if img, err := is.Get(item.ref); err == nil && policy != "always" && item.serves(img) {
 			continue
 		}
-		toPull = append(toPull, ref)
+		toPull = append(toPull, item)
 	}
 	if err := c.pullImages(ctx, toPull, true); err != nil {
 		return err
