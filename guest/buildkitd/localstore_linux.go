@@ -16,6 +16,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images/archive"
 	"github.com/containerd/containerd/v2/core/leases"
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/containerd/platforms"
 	"github.com/moby/buildkit/util/bklog"
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/singleflight"
@@ -48,8 +49,25 @@ func newLocalStore(api *dockerAPI, cs content.Store, lm leases.Manager) *localSt
 
 var _ images.Store = (*localStore)(nil)
 
-// Platform is the only one runwhp's store holds.
-var localPlatform = ocispecs.Platform{OS: "linux", Architecture: "amd64"}
+// platformKey keys the platform being resolved in a context.
+type platformKey struct{}
+
+// withPlatform is ctx for resolving an image of platform p.
+func withPlatform(ctx context.Context, p ocispecs.Platform) context.Context {
+	return context.WithValue(ctx, platformKey{}, platforms.Normalize(p))
+}
+
+// serves reports whether the store gives its image of platform p for
+// what ctx resolves: of the platform being resolved, if ctx says, as
+// Docker's store matches it; else of any linux platform, as for a pull of
+// what the resolution pinned by its digest, which BuildKit checks.
+func serves(ctx context.Context, p ocispecs.Platform) bool {
+	if p.OS != "linux" {
+		return false
+	}
+	want, ok := ctx.Value(platformKey{}).(ocispecs.Platform)
+	return !ok || platforms.Only(want).Match(p)
+}
 
 func (s *localStore) Get(ctx context.Context, name string) (images.Image, error) {
 	info, err := s.api.inspect(ctx, name)
@@ -62,19 +80,21 @@ func (s *localStore) Get(ctx context.Context, name string) (images.Image, error)
 		bklog.G(ctx).Warnf("looking for %s in runwhp's store: %v", name, err)
 		return images.Image{}, fmt.Errorf("image %q: %w", name, cerrdefs.ErrNotFound)
 	}
-	if info.Os != localPlatform.OS || info.Architecture != localPlatform.Architecture {
-		return images.Image{}, fmt.Errorf("image %q is %s/%s: %w", name, info.Os, info.Architecture, cerrdefs.ErrNotFound)
+	p := info.platform()
+	if !serves(ctx, p) {
+		return images.Image{}, fmt.Errorf("image %q is %s: %w", name, platforms.Format(p), cerrdefs.ErrNotFound)
 	}
-	v, err, _ := s.flight.Do(info.ID, func() (any, error) { return s.importImage(ctx, name, info.ID) })
+	v, err, _ := s.flight.Do(info.ID, func() (any, error) { return s.importImage(ctx, name, info.ID, p) })
 	if err != nil {
 		return images.Image{}, err
 	}
 	return images.Image{Name: name, Target: v.(ocispecs.Descriptor)}, nil
 }
 
-// importImage brings an image of runwhp's store into the content store,
-// unless it is there already, and returns its manifest's descriptor.
-func (s *localStore) importImage(ctx context.Context, name, id string) (ocispecs.Descriptor, error) {
+// importImage brings an image of runwhp's store, of platform p, into the
+// content store, unless it is there already, and returns its manifest's
+// descriptor.
+func (s *localStore) importImage(ctx context.Context, name, id string, p ocispecs.Platform) (ocispecs.Descriptor, error) {
 	s.mu.Lock()
 	desc, ok := s.imported[id]
 	s.mu.Unlock()
@@ -111,7 +131,7 @@ func (s *localStore) importImage(ctx context.Context, name, id string) (ocispecs
 	}
 	desc = idx.Manifests[0]
 	desc.Annotations = nil
-	desc.Platform = &localPlatform
+	desc.Platform = &p
 	s.mu.Lock()
 	s.imported[id] = desc
 	s.mu.Unlock()

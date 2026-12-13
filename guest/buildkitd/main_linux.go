@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
@@ -161,6 +162,7 @@ func newController(ctx context.Context, o options, api *dockerAPI, sm *session.M
 	if err != nil {
 		return nil, err
 	}
+	wopt.Platforms = append(wopt.Platforms, emulatedPlatforms(wopt.Platforms, exec.LookPath)...)
 	wopt.GCPolicy = gcPolicy(o)
 	wopt.BuildkitVersion = client.BuildkitVersion{Package: version.Package, Version: version.Version, Revision: version.Revision}
 	wopt.RegistryHosts = hosts

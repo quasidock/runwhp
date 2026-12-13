@@ -13,7 +13,9 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
+	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 // dockerAPI is runwhp's Engine API, as the builder reaches it: through
@@ -45,6 +47,12 @@ type imageInfo struct {
 	RepoDigests  []string
 	Os           string
 	Architecture string
+	Variant      string
+}
+
+// platform is the image's platform, normalized.
+func (i imageInfo) platform() ocispecs.Platform {
+	return platforms.Normalize(ocispecs.Platform{OS: i.Os, Architecture: i.Architecture, Variant: i.Variant})
 }
 
 func (a *dockerAPI) inspect(ctx context.Context, name string) (imageInfo, error) {
@@ -94,10 +102,14 @@ func (a *dockerAPI) tag(ctx context.Context, id, ref string) error {
 	return apiError(resp)
 }
 
-// load loads an archive into the store, and returns once it is there, or
-// the load failed.
-func (a *dockerAPI) load(ctx context.Context, archive io.Reader) error {
-	resp, err := a.do(ctx, http.MethodPost, "/images/load?quiet=1", archive, "application/x-tar")
+// load loads an archive into the store, its image of platform p if p is
+// set, and returns once it is there, or the load failed.
+func (a *dockerAPI) load(ctx context.Context, archive io.Reader, p *ocispecs.Platform) error {
+	path := "/images/load?quiet=1"
+	if p != nil {
+		path += "&platform=" + url.QueryEscape(platforms.Format(*p))
+	}
+	resp, err := a.do(ctx, http.MethodPost, path, archive, "application/x-tar")
 	if err != nil {
 		return err
 	}
