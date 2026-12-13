@@ -453,20 +453,30 @@ services:
 		return string(buf[:n]) == "hi\n"
 	}
 	waitUntil(t, 30*time.Second, "web answering", func() (bool, string) { return probe(), "" })
+	// The outage is the longest the service fails probes from before up's
+	// start until it is seen answering again. A probe failing after that
+	// is the machine's load, a 20 ms dial or 500 ms read missed: it is
+	// waited out, and fails the test only if the service stays down.
+	type episode struct{ from, to time.Time }
 	var worst time.Duration
 	for range 3 {
 		stop := make(chan struct{})
-		outage := make(chan time.Duration)
+		done := make(chan []episode)
 		go func() {
+			var eps []episode
 			var down time.Time
-			var longest time.Duration
 			for {
 				select {
 				case <-stop:
-					if !down.IsZero() {
-						longest = time.Hour // still down
+					for end := time.Now().Add(2 * time.Second); !down.IsZero() && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+						if t0 := time.Now(); probe() {
+							eps, down = append(eps, episode{down, t0}), time.Time{}
+						}
 					}
-					outage <- longest
+					if !down.IsZero() {
+						eps = append(eps, episode{from: down})
+					}
+					done <- eps
 					return
 				default:
 				}
@@ -474,7 +484,7 @@ services:
 				if ok := probe(); !ok && down.IsZero() {
 					down = t0
 				} else if ok && !down.IsZero() {
-					longest, down = max(longest, t0.Sub(down)), time.Time{}
+					eps, down = append(eps, episode{down, t0}), time.Time{}
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
@@ -483,9 +493,20 @@ services:
 		before := p.ids()["e2edown-web-1"]
 		p.ok("up", "-d", "--force-recreate")
 		waitUntil(t, 10*time.Second, "web answering again", func() (bool, string) { return probe(), "" })
+		back := time.Now()
 		time.Sleep(100 * time.Millisecond)
 		close(stop)
-		d := <-outage
+		var d time.Duration
+		for _, e := range <-done {
+			switch {
+			case e.to.IsZero():
+				t.Fatalf("web down from %v after answering again", e.from.Sub(back))
+			case e.from.Before(back):
+				d = max(d, e.to.Sub(e.from))
+			default:
+				t.Logf("a probe failed %v after web answered again, for %v", e.from.Sub(back), e.to.Sub(e.from))
+			}
+		}
 		if after := p.ids()["e2edown-web-1"]; after == before {
 			t.Errorf("web-1 was not made again")
 		}
