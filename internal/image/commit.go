@@ -8,6 +8,8 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+
+	"github.com/quasidock/runwhp/internal/platform"
 )
 
 // Commit describes an image made from a container, as docker commit makes
@@ -45,7 +47,7 @@ func (s *Store) Commit(c Commit, diff io.Reader, ref string) (*Image, error) {
 		}
 		target = r.Name()
 	}
-	cf := &v1.ConfigFile{Architecture: Platform.Architecture, OS: Platform.OS}
+	cf := &v1.ConfigFile{Architecture: platform.Default.Architecture, OS: platform.Default.OS}
 	if c.Parent != nil {
 		cf = c.Parent.DeepCopy()
 	} else {

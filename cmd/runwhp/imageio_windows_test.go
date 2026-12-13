@@ -83,6 +83,16 @@ func TestImportAndLoad(t *testing.T) {
 	if out, code := imageCmd(string(data), "load"); code != 0 || out != "Loaded image: made:1\n" {
 		t.Errorf("load from stdin: exit %d, %q", code, out)
 	}
+	// load --platform of another platform loads nothing, as Docker's does.
+	if out, code := imageCmd("", "load", "--platform", "linux/arm64", "-i", archive); code != 0 || out != "" {
+		t.Errorf("load --platform linux/arm64 of an amd64 image: exit %d, %q", code, out)
+	}
+	// import --platform.
+	if out, code := imageCmd("", "import", "--platform", "linux/arm64", rootfsTar(t), "arm:1"); code != 0 {
+		t.Errorf("import --platform linux/arm64: exit %d, %q", code, out)
+	} else if img, err := is.Get("arm:1"); err != nil || img.Platform().Architecture != "arm64" {
+		t.Errorf("import --platform linux/arm64: %v", err)
+	}
 	if entries, _ := os.ReadDir(filepath.Join(root, "tmp")); len(entries) != 0 {
 		t.Errorf("load left %d files in tmp", len(entries))
 	}
@@ -106,7 +116,9 @@ func TestImportRefused(t *testing.T) {
 	}{
 		{[]string{"import"}, 2},
 		{[]string{"import", "a", "b", "c"}, 2},
-		{[]string{"import", "--platform", "linux/arm64", rootfsTar(t)}, 1},
+		{[]string{"import", "--platform", "windows/amd64", rootfsTar(t)}, 1},
+		{[]string{"import", "--platform", "bogus", rootfsTar(t)}, 1},
+		{[]string{"load", "--platform", "linux/arm64/x/y", "-i", rootfsTar(t)}, 1},
 		{[]string{"import", "https://example.com/rootfs.tar"}, 1},
 		{[]string{"import", xz}, 1},
 		{[]string{"import", "-c", "RUN true", rootfsTar(t)}, 1},

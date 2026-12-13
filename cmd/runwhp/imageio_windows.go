@@ -10,20 +10,26 @@ import (
 	"strings"
 	"time"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
 	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
-const loadUsage = `Usage: runwhp load [-i FILE] [-q]
+const loadUsage = `Usage: runwhp load [-i FILE] [-q] [--platform P]
 
 Load images from an archive, as docker save and runwhp save write it, from
 FILE or stdin: Docker's manifest.json, an OCI image layout, or both, with
 layers plain or compressed with gzip or zstd. Images keep their IDs, and
-their layers the diffIDs they were saved with. Only linux/amd64 images
-are taken.
+their layers the diffIDs they were saved with. Images of any linux
+platform are taken; of an index, the host's platform's image, else the
+first the archive holds.
 
   -i, --input FILE   read FILE instead of stdin
   -q, --quiet        print only what was loaded
+  --platform P       only P's images, as os/arch[/variant]; of an index,
+                     P's image
 `
 
 // cmdLoad runs runwhp load.
@@ -35,9 +41,16 @@ func cmdLoad(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs.StringVar(&input, "input", "", "")
 	fs.BoolVar(&quiet, "q", false, "")
 	fs.BoolVar(&quiet, "quiet", false, "")
+	var plat string
+	fs.StringVar(&plat, "platform", "", "")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
+	}
+	want, err := parsePlatform(plat)
+	if err != nil {
+		errorf("load: %v", err)
+		return 1
 	}
 	root, err := storeRoot()
 	if err != nil {
@@ -70,6 +83,7 @@ func cmdLoad(args []string, stdin io.Reader, stdout io.Writer) int {
 		errorf("load: %v", err)
 		return 1
 	}
+	a.Platform = want
 	_, release, ok := hold()
 	if !ok {
 		return 1
@@ -122,7 +136,7 @@ const importUsage = `Usage: runwhp import [-c CHANGE]... [-m MESSAGE] FILE|- [RE
 
 Make an image of one layer from a tar of a root file system, from FILE or,
 with -, stdin: plain, or compressed with gzip, zstd or bzip2. It is
-linux/amd64, and prints its ID. Without REPOSITORY it has no name, and
+linux/amd64 unless --platform says otherwise, and prints its ID. Without REPOSITORY it has no name, and
 image prune removes it unless a container uses it.
 
   -c, --change CHANGE    a Dockerfile instruction for its configuration:
@@ -130,25 +144,26 @@ image prune removes it unless a container uses it.
                          STOPSIGNAL, USER, VOLUME or WORKDIR; repeatable
   -m, --message MESSAGE  the comment its history gives, "Imported from -"
                          unless this says otherwise
-  --platform linux/amd64 the only platform runwhp runs
+  --platform P           its platform, as os/arch[/variant]
 `
 
 // cmdImport runs runwhp import.
 func cmdImport(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs := newFlags("import", importUsage)
 	var changes listFlag
-	var message, platform string
+	var message, plat string
 	fs.Var(&changes, "c", "")
 	fs.Var(&changes, "change", "")
 	fs.StringVar(&message, "m", "", "")
 	fs.StringVar(&message, "message", "", "")
-	fs.StringVar(&platform, "platform", "", "")
+	fs.StringVar(&plat, "platform", "", "")
 	if fs.Parse(args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
 		fs.Usage()
 		return 2
 	}
-	if platform != "" && platform != image.Platform.OS+"/"+image.Platform.Architecture {
-		errorf("import: runwhp runs only %s/%s images, not %s", image.Platform.OS, image.Platform.Architecture, platform)
+	want, err := parsePlatform(plat)
+	if err != nil {
+		errorf("import: %v", err)
 		return 1
 	}
 	src, ref := fs.Arg(0), fs.Arg(1)
@@ -183,11 +198,23 @@ func cmdImport(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 1
 	}
 	defer release()
-	img, err := image.Open(root).Import(tarStream, ref, changes, message, time.Now())
+	img, err := image.Open(root).Import(tarStream, ref, changes, message, want, time.Now())
 	if err != nil {
 		errorf("import: %v", err)
 		return 1
 	}
 	fmt.Fprintln(stdout, img.ID())
 	return 0
+}
+
+// parsePlatform parses a --platform value; empty is nil.
+func parsePlatform(s string) (*ocispec.Platform, error) {
+	if s == "" {
+		return nil, nil
+	}
+	p, err := platform.Parse(s)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }

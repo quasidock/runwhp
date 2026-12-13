@@ -28,6 +28,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"github.com/quasidock/runwhp/internal/platform"
 )
 
 type entry struct {
@@ -172,12 +175,153 @@ func TestPullAndCache(t *testing.T) {
 	}
 }
 
-func TestPullRejectsOtherArchitectures(t *testing.T) {
+// pushIndex pushes an index of one image for each platform, given as
+// os/arch[/variant], each with a layer naming it, and returns the images.
+func pushIndex(t *testing.T, ref string, plats ...string) map[string]v1.Image {
+	t.Helper()
+	idx := v1.ImageIndex(empty.Index)
+	imgs := map[string]v1.Image{}
+	for _, p := range plats {
+		parts := strings.Split(p, "/")
+		img, err := mutate.AppendLayers(empty.Image, tarLayer(t, entry{name: "platform", body: p}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cf, _ := img.ConfigFile()
+		cf = cf.DeepCopy()
+		cf.OS, cf.Architecture = parts[0], parts[1]
+		if len(parts) > 2 {
+			cf.Variant = parts[2]
+		}
+		if img, err = mutate.ConfigFile(img, cf); err != nil {
+			t.Fatal(err)
+		}
+		vp := &v1.Platform{OS: cf.OS, Architecture: cf.Architecture, Variant: cf.Variant}
+		idx = mutate.AppendManifests(idx, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: vp}})
+		imgs[p] = img
+	}
+	r, err := name.ParseReference(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.WriteIndex(r, idx); err != nil {
+		t.Fatal(err)
+	}
+	return imgs
+}
+
+func TestPullPlatform(t *testing.T) {
 	host, _ := testRegistry(t)
-	ref := host + "/test/arm:1"
-	push(t, ref, "arm64", tarLayer(t, entry{name: "a", body: "x"}))
-	if _, err := Open(t.TempDir()).Pull(context.Background(), ref); err == nil || !strings.Contains(err.Error(), "arm64") {
-		t.Errorf("pull of an arm64 image: %v", err)
+	ctx := context.Background()
+	ref := host + "/test/multi:1"
+	imgs := pushIndex(t, ref, "linux/amd64", "linux/arm64/v8", "linux/arm/v7", "linux/386", "windows/amd64")
+	s := Open(t.TempDir())
+	for _, c := range []struct{ want, got string }{
+		{"", "linux/amd64"},
+		{"linux/arm64", "linux/arm64/v8"},
+		{"linux/arm64/v8", "linux/arm64/v8"},
+		{"linux/arm", "linux/arm/v7"},
+		{"linux/arm/v7", "linux/arm/v7"},
+		{"linux/386", "linux/386"},
+		{"linux/amd64", "linux/amd64"},
+	} {
+		var want *ocispec.Platform
+		if c.want != "" {
+			p, err := platform.Parse(c.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = &p
+		}
+		img, err := s.PullPlatform(ctx, ref, want)
+		if err != nil {
+			t.Errorf("pull for %q: %v", c.want, err)
+			continue
+		}
+		d, _ := imgs[c.got].Digest()
+		if img.Digest != d.String() {
+			t.Errorf("pull for %q: got %s, want %s's", c.want, platform.Format(img.Platform()), c.got)
+		}
+		if got, _ := s.Get(ref); got == nil || got.Digest != d.String() {
+			t.Errorf("pull for %q did not move the tag", c.want)
+		}
+	}
+
+	// A platform the index lacks, in Docker's words.
+	s390x, _ := platform.Parse("linux/s390x")
+	_, err := s.PullPlatform(ctx, ref, &s390x)
+	var nm *NoMatchError
+	if !errors.As(err, &nm) || err.Error() != "no matching manifest for linux/s390x in the manifest list entries" {
+		t.Errorf("pull of a missing platform: %v", err)
+	}
+	arm6, _ := platform.Parse("linux/arm/v6")
+	if _, err := s.PullPlatform(ctx, ref, &arm6); !errors.As(err, &nm) {
+		t.Errorf("arm/v7 served arm/v6: %v", err)
+	}
+	// An index without the host's.
+	armOnly := host + "/test/armonly:1"
+	pushIndex(t, armOnly, "linux/arm64/v8")
+	if _, err := s.Pull(ctx, armOnly); err == nil || err.Error() != "no matching manifest for linux/amd64 in the manifest list entries" {
+		t.Errorf("pull of an index without amd64: %v", err)
+	}
+	// One image of another platform is pulled, as Docker pulls it.
+	single := host + "/test/arm:1"
+	push(t, single, "arm64", tarLayer(t, entry{name: "a", body: "x"}))
+	img, err := s.Pull(ctx, single)
+	if err != nil || img.Platform().Architecture != "arm64" {
+		t.Errorf("pull of one arm64 image: %v", err)
+	}
+	// A Windows image is not.
+	win := host + "/test/win:1"
+	pushIndex(t, win, "windows/amd64")
+	winP, _ := platform.Parse("windows/amd64")
+	if _, err := s.PullPlatform(ctx, win, &winP); err == nil || !strings.Contains(err.Error(), "cannot be used on this platform") {
+		t.Errorf("pull of a windows image: %v", err)
+	}
+}
+
+func TestEnsurePlatform(t *testing.T) {
+	host, requests := testRegistry(t)
+	ctx := context.Background()
+	ref := host + "/test/multi:1"
+	imgs := pushIndex(t, ref, "linux/amd64", "linux/arm64/v8")
+	s := Open(t.TempDir())
+	arm64, _ := platform.Parse("linux/arm64")
+	amd64, _ := platform.Parse("linux/amd64")
+
+	img, err := s.EnsurePlatform(ctx, ref, PullMissing, &arm64)
+	if err != nil || img.Platform().Architecture != "arm64" {
+		t.Fatalf("ensure arm64: %v", err)
+	}
+	// The record serves arm64 again, and any platform without one.
+	before := requests.Load()
+	if _, err := s.EnsurePlatform(ctx, ref, PullMissing, &arm64); err != nil || requests.Load() != before {
+		t.Errorf("ensure arm64 again pulled (err %v)", err)
+	}
+	if img, err := s.Ensure(ctx, ref, PullMissing); err != nil || img.Platform().Architecture != "arm64" || requests.Load() != before {
+		t.Errorf("ensure without a platform: %v", err)
+	}
+	// Never fails with Docker's text, and is ErrNotPresent, as the API's 404.
+	_, err = s.EnsurePlatform(ctx, ref, PullNever, &amd64)
+	var pe *PlatformError
+	if !errors.As(err, &pe) || !errors.Is(err, ErrNotPresent) ||
+		err.Error() != "image with reference "+ref+" was found but its platform (linux/arm64/v8) does not match the specified platform (linux/amd64)" {
+		t.Errorf("ensure amd64 under never: %v", err)
+	}
+	// Missing pulls the platform asked for.
+	img, err = s.EnsurePlatform(ctx, ref, PullMissing, &amd64)
+	d, _ := imgs["linux/amd64"].Digest()
+	if err != nil || img.Digest != d.String() {
+		t.Errorf("ensure amd64: %v", err)
+	}
+	// One image of another platform is pulled, then refused.
+	single := host + "/test/arm:1"
+	push(t, single, "arm64", tarLayer(t, entry{name: "a", body: "x"}))
+	if _, err := s.EnsurePlatform(ctx, single, PullMissing, &amd64); !errors.As(err, &pe) {
+		t.Errorf("ensure amd64 of an arm64 image: %v", err)
+	}
+	if img, err := s.Get(single); err != nil || img.Platform().Architecture != "arm64" {
+		t.Errorf("the arm64 image was not kept: %v", err)
 	}
 }
 

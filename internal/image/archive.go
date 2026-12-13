@@ -17,6 +17,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/klauspost/compress/zstd"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"github.com/quasidock/runwhp/internal/platform"
 )
 
 // Image archives are what `docker save` writes and `docker load` reads: a
@@ -32,6 +35,11 @@ import (
 type Archive struct {
 	f       *os.File
 	entries map[string]archiveEntry
+	// Platform, if set, is the platform Load takes, as load --platform
+	// does: of an index, that platform's image, and of the images, those of
+	// that platform alone. nil takes an index's image for the host, or its
+	// first if it has none, and every image.
+	Platform *ocispec.Platform
 }
 
 type archiveEntry struct{ off, size int64 }
@@ -202,6 +210,44 @@ type ociDescriptor struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
+// pick is the image of an index's that the archive holds and that serves
+// the archive's platform best, or the host's; without a platform, an index
+// with none for the host gives its first image of a known platform, as a
+// one-platform build of another platform loads.
+func (a *Archive) pick(manifests []ociDescriptor) (ociDescriptor, bool) {
+	m := platform.Only(platform.Host())
+	if a.Platform != nil {
+		m = platform.Only(*a.Platform)
+	}
+	best, bestRank, first := -1, -1, -1
+	for i, d := range manifests {
+		if d.Platform == nil || d.Platform.OS == "unknown" {
+			continue
+		}
+		p, err := blobName(d.Digest)
+		if err != nil {
+			continue
+		}
+		if _, ok := a.entries[p]; !ok {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		pl := ocispec.Platform{OS: d.Platform.OS, Architecture: d.Platform.Architecture, Variant: d.Platform.Variant}
+		if rank := m.Rank(pl); rank >= 0 && (best < 0 || rank < bestRank) {
+			best, bestRank = i, rank
+		}
+	}
+	switch {
+	case best >= 0:
+		return manifests[best], true
+	case a.Platform == nil && first >= 0:
+		return manifests[first], true
+	}
+	return ociDescriptor{}, false
+}
+
 func blobName(digest string) (string, error) {
 	alg, h, ok := strings.Cut(digest, ":")
 	if !ok || alg != "sha256" || len(h) != 64 {
@@ -241,6 +287,9 @@ func (a *Archive) ociImages() ([]*ArchiveImage, error) {
 		if err != nil {
 			return nil, err
 		}
+		if img == nil {
+			continue
+		}
 		if tag := ociName(d.Annotations); tag != "" {
 			img.RepoTags = []string{tag}
 		}
@@ -270,8 +319,8 @@ func ociName(ann map[string]string) string {
 	return ""
 }
 
-// ociImage reads an image manifest, or in an image index, the linux/amd64
-// one.
+// ociImage reads an image manifest, or of an image index, the image pick
+// chooses; nil if the index has none of the archive's platform.
 func (a *Archive) ociImage(d ociDescriptor, depth int) (*ArchiveImage, error) {
 	data, err := a.blob(d.Digest)
 	if err != nil {
@@ -290,16 +339,14 @@ func (a *Archive) ociImage(d ociDescriptor, depth int) (*ArchiveImage, error) {
 		if depth > 2 {
 			return nil, fmt.Errorf("image index %s nests too deep", d.Digest)
 		}
-		for _, sub := range m.Manifests {
-			if sub.Platform != nil && sub.Platform.OS == Platform.OS && sub.Platform.Architecture == Platform.Architecture {
-				if p, err := blobName(sub.Digest); err == nil {
-					if _, ok := a.entries[p]; ok {
-						return a.ociImage(sub, depth+1)
-					}
-				}
+		sub, ok := a.pick(m.Manifests)
+		if !ok {
+			if a.Platform != nil {
+				return nil, nil
 			}
+			return nil, fmt.Errorf("image index %s has no image in the archive", d.Digest)
 		}
-		return nil, fmt.Errorf("image index %s has no %s/%s image in the archive", d.Digest, Platform.OS, Platform.Architecture)
+		return a.ociImage(sub, depth+1)
 	}
 	configPath, err := blobName(m.Config.Digest)
 	if err != nil {

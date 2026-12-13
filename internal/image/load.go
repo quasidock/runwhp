@@ -8,8 +8,10 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/quasidock/runwhp/internal/layer"
+	"github.com/quasidock/runwhp/internal/platform"
 )
 
 // Loaded is an image Load stored.
@@ -22,7 +24,9 @@ type Loaded struct {
 // metadata, their configurations, and a record per reference. An image
 // the archive names by no reference gets an untagged record, unless a
 // record already has its ID. Layers already in the store are not read
-// again. The caller holds the store's lock shared.
+// again. With the archive's Platform, images of other platforms are left
+// out, saying nothing, as Docker's load --platform leaves them. The caller
+// holds the store's lock shared.
 func (s *Store) Load(a *Archive) ([]Loaded, error) {
 	imgs, err := a.Images()
 	if err != nil {
@@ -31,9 +35,11 @@ func (s *Store) Load(a *Archive) ([]Loaded, error) {
 	var out []Loaded
 	for _, ai := range imgs {
 		cf := ai.ConfigFile
-		if cf.OS != Platform.OS || cf.Architecture != Platform.Architecture {
-			return out, fmt.Errorf("image %s is for %s/%s; runwhp runs only %s/%s",
-				ai.ConfigDigest, cf.OS, cf.Architecture, Platform.OS, Platform.Architecture)
+		if a.Platform != nil && !platform.Strict(*a.Platform).Match(ConfigPlatform(cf)) {
+			continue
+		}
+		if cf.OS != "" && cf.OS != "linux" {
+			return out, fmt.Errorf("image %s: image operating system %q cannot be used on this platform", ai.ConfigDigest, cf.OS)
 		}
 		var refs []string
 		for _, t := range ai.RepoTags {
@@ -90,9 +96,9 @@ func (s *Store) loadLayer(l ArchiveLayer) error {
 
 // Import makes a one-layer image from a root file system's tar, as
 // `docker import` does, applying changes to its configuration, and records
-// it under ref, or untagged if ref is empty. The caller holds the store's
-// lock shared.
-func (s *Store) Import(tarStream io.Reader, ref string, changes []string, message string, now time.Time) (*Image, error) {
+// it under ref, or untagged if ref is empty. The image is plat's, or
+// linux/amd64's if plat is nil. The caller holds the store's lock shared.
+func (s *Store) Import(tarStream io.Reader, ref string, changes []string, message string, plat *ocispec.Platform, now time.Time) (*Image, error) {
 	var target string
 	if ref != "" {
 		r, err := normalize(ref)
@@ -101,9 +107,18 @@ func (s *Store) Import(tarStream io.Reader, ref string, changes []string, messag
 		}
 		target = r.Name()
 	}
+	p := platform.Default
+	if plat != nil {
+		p = *plat
+	}
+	if p.OS != "linux" {
+		return nil, fmt.Errorf("image operating system %q cannot be used on this platform", p.OS)
+	}
 	cf := &v1.ConfigFile{
-		Architecture: Platform.Architecture,
-		OS:           Platform.OS,
+		Architecture: p.Architecture,
+		OS:           p.OS,
+		Variant:      p.Variant,
+		OSVersion:    p.OSVersion,
 		Created:      v1.Time{Time: now.UTC()},
 	}
 	if err := ApplyChanges(&cf.Config, changes); err != nil {

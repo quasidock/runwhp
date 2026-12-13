@@ -19,6 +19,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/quasidock/runwhp/internal/platform"
 )
 
 // testImage is an image of two layers for arch, built in memory.
@@ -238,11 +240,137 @@ func TestLoadUntagged(t *testing.T) {
 	}
 }
 
+// platformImage is testImage for os/arch[/variant].
+func platformImage(t *testing.T, p string) v1.Image {
+	t.Helper()
+	parts := strings.Split(p, "/")
+	img := testImage(t, parts[1])
+	cf, _ := img.ConfigFile()
+	cf = cf.DeepCopy()
+	cf.OS = parts[0]
+	if len(parts) > 2 {
+		cf.Variant = parts[2]
+	}
+	img, err := mutate.ConfigFile(img, cf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return img
+}
+
+// indexArchive writes an OCI archive whose index.json names, under tag, an
+// index of one image per platform, as docker save of a multi-platform image
+// writes it. Only the platforms in held have their blobs in it; all if nil.
+func indexArchive(t *testing.T, tag string, plats []string, held map[string]bool) (*os.File, map[string]v1.Image) {
+	t.Helper()
+	files := [][2]string{{"oci-layout", `{"imageLayoutVersion":"1.0.0"}`}}
+	seen := map[string]bool{}
+	blob := func(data []byte) string {
+		d := digestOf(data)
+		if !seen[d] {
+			seen[d] = true
+			files = append(files, [2]string{"blobs/sha256/" + strings.TrimPrefix(d, "sha256:"), string(data)})
+		}
+		return d
+	}
+	imgs := map[string]v1.Image{}
+	var children []map[string]any
+	for _, p := range plats {
+		img := platformImage(t, p)
+		imgs[p] = img
+		raw, _ := img.RawManifest()
+		cf, _ := img.ConfigFile()
+		children = append(children, map[string]any{"mediaType": "application/vnd.oci.image.manifest.v1+json",
+			"digest": digestOf(raw), "size": len(raw),
+			"platform": map[string]string{"os": cf.OS, "architecture": cf.Architecture, "variant": cf.Variant}})
+		if held != nil && !held[p] {
+			continue
+		}
+		cfg, _ := img.RawConfigFile()
+		blob(cfg)
+		ls, _ := img.Layers()
+		for _, l := range ls {
+			rc, _ := l.Compressed()
+			data, _ := io.ReadAll(rc)
+			blob(data)
+		}
+		blob(raw)
+	}
+	idx, _ := json.Marshal(map[string]any{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": children})
+	d := blob(idx)
+	index, _ := json.Marshal(map[string]any{"schemaVersion": 2, "manifests": []map[string]any{{
+		"mediaType": "application/vnd.oci.image.index.v1+json", "digest": d, "size": len(idx),
+		"annotations": map[string]string{"io.containerd.image.name": tag}}}})
+	files = append(files, [2]string{"index.json", string(index)})
+	return archiveFile(t, files), imgs
+}
+
+func TestLoadPlatform(t *testing.T) {
+	plats := []string{"linux/arm64/v8", "linux/amd64", "linux/arm/v7"}
+	ref := "index.docker.io/library/app:1"
+	for _, c := range []struct {
+		name, want, got string
+		held            map[string]bool
+	}{
+		{"host's", "", "linux/amd64", nil},
+		{"asked for", "linux/arm64", "linux/arm64/v8", nil},
+		{"variant", "linux/arm", "linux/arm/v7", nil},
+		{"only one held", "", "linux/arm/v7", map[string]bool{"linux/arm/v7": true}},
+		{"missing", "linux/s390x", "", nil},
+		{"not held", "linux/arm64", "", map[string]bool{"linux/amd64": true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := Open(t.TempDir())
+			f, imgs := indexArchive(t, "app:1", plats, c.held)
+			a, err := OpenArchive(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.want != "" {
+				p, err := platform.Parse(c.want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.Platform = &p
+			}
+			loaded, err := s.Load(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.got == "" {
+				// Docker's load --platform loads nothing, and says nothing.
+				if recs, _ := s.List(); len(loaded) != 0 || len(recs) != 0 {
+					t.Errorf("loaded %v", loaded)
+				}
+				return
+			}
+			checkLoaded(t, s, imgs[c.got], ref)
+		})
+	}
+
+	// A Docker archive's image of another platform than load --platform's.
+	s := Open(t.TempDir())
+	a, _ := OpenArchive(dockerArchive(t, testImage(t, "amd64"), []string{"app:1"}, nil, true))
+	arm64, _ := platform.Parse("linux/arm64")
+	a.Platform = &arm64
+	if loaded, err := s.Load(a); err != nil || len(loaded) != 0 {
+		t.Errorf("load --platform linux/arm64 of an amd64 image: %v %v", loaded, err)
+	}
+	// One arm64 image loads without a platform.
+	a, _ = OpenArchive(dockerArchive(t, testImage(t, "arm64"), []string{"app:1"}, nil, true))
+	if _, err := s.Load(a); err != nil {
+		t.Fatal(err)
+	}
+	if img, err := s.Get("app:1"); err != nil || platform.Format(img.Platform()) != "linux/arm64" {
+		t.Errorf("load of an arm64 image: %v", err)
+	}
+}
+
 func TestLoadRefused(t *testing.T) {
 	s := Open(t.TempDir())
-	a, _ := OpenArchive(dockerArchive(t, testImage(t, "arm64"), []string{"app:1"}, nil, true))
-	if _, err := s.Load(a); err == nil || !strings.Contains(err.Error(), "arm64") {
-		t.Errorf("Load of an arm64 image: %v", err)
+	a, _ := OpenArchive(dockerArchive(t, platformImage(t, "windows/amd64"), []string{"app:1"}, nil, true))
+	if _, err := s.Load(a); err == nil || !strings.Contains(err.Error(), `image operating system "windows" cannot be used`) {
+		t.Errorf("Load of a windows image: %v", err)
 	}
 	// A configuration whose name is not its digest.
 	img := testImage(t, "amd64")
@@ -287,7 +415,7 @@ func TestImport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			img, err := s.Import(r, "imported:1", []string{`CMD ["/bin/hello"]`, "ENV A=b"}, "", now)
+			img, err := s.Import(r, "imported:1", []string{`CMD ["/bin/hello"]`, "ENV A=b"}, "", nil, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -308,20 +436,36 @@ func TestImport(t *testing.T) {
 		})
 	}
 	s := Open(t.TempDir())
-	img, err := s.Import(bytes.NewReader(plain), "", nil, "my message", now)
+	// --platform, as Docker takes it: any linux os/arch.
+	for _, c := range []struct{ plat, want string }{{"linux/arm64", "linux/arm64"}, {"linux/arm", "linux/arm"}, {"linux/bogus", "linux/bogus"}} {
+		p, err := platform.Parse(c.plat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := s.Import(bytes.NewReader(plain), "", nil, "", &p, now)
+		if err != nil || platform.Format(img.Platform()) != c.want {
+			t.Errorf("import --platform %s: %v", c.plat, err)
+		}
+	}
+	win, _ := platform.Parse("windows/amd64")
+	if _, err := s.Import(bytes.NewReader(plain), "", nil, "", &win, now); err == nil {
+		t.Error("imported a windows image")
+	}
+	s = Open(t.TempDir())
+	img, err := s.Import(bytes.NewReader(plain), "", nil, "my message", nil, now)
 	if err != nil || !Untagged(img.Ref) || img.Ref != img.ID() {
 		t.Fatalf("untagged import: %+v, %v", img, err)
 	}
 	if cf, _ := img.ConfigFile(); cf.History[0].Comment != "my message" {
 		t.Errorf("message: %s", img.Config)
 	}
-	if _, err := s.Import(bytes.NewReader(plain), "", []string{"RUN true"}, "", now); err == nil {
+	if _, err := s.Import(bytes.NewReader(plain), "", []string{"RUN true"}, "", nil, now); err == nil {
 		t.Error("imported with RUN")
 	}
 	if _, err := Decompress(bytes.NewReader([]byte{0xfd, '7', 'z', 'X', 'Z', 0, 1, 2})); err == nil || !strings.Contains(err.Error(), "xz") {
 		t.Errorf("xz: %v", err)
 	}
-	if _, err := s.Import(strings.NewReader("not a tar, not at all, and long enough to tell............................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................"), "x:1", nil, "", now); err == nil {
+	if _, err := s.Import(strings.NewReader("not a tar, not at all, and long enough to tell............................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................"), "x:1", nil, "", nil, now); err == nil {
 		t.Error("imported junk")
 	}
 	_ = errors.New

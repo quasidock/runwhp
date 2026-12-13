@@ -20,13 +20,12 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/quasidock/runwhp/internal/layer"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/storefile"
 )
-
-// Platform is the only platform runwhp runs.
-var Platform = v1.Platform{OS: "linux", Architecture: "amd64"}
 
 // Store is the local image cache.
 type Store struct {
@@ -109,6 +108,55 @@ func (img *Image) ConfigFile() (*v1.ConfigFile, error) {
 		return nil, fmt.Errorf("image %s: bad configuration: %w", img.Ref, err)
 	}
 	return &cf, nil
+}
+
+// Platform is the platform the image's configuration names, as it names
+// it: Docker Hub's arm64 images say linux/arm64/v8. One whose configuration
+// names none is linux/amd64's.
+func (img *Image) Platform() ocispec.Platform {
+	cf, err := img.ConfigFile()
+	if err != nil {
+		return platform.Default
+	}
+	return ConfigPlatform(cf)
+}
+
+// ConfigPlatform is the platform an image configuration names.
+func ConfigPlatform(cf *v1.ConfigFile) ocispec.Platform {
+	if cf.Architecture == "" {
+		return platform.Default
+	}
+	return ocispec.Platform{OS: cmpOr(cf.OS, "linux"), Architecture: cf.Architecture, Variant: cf.Variant, OSVersion: cf.OSVersion}
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// PlatformError is an image found that is not of the platform asked for,
+// as Docker's daemon answers it, with 404, so that its CLI pulls the
+// platform asked for.
+type PlatformError struct {
+	Ref        string // the reference as given
+	Have, Want ocispec.Platform
+}
+
+func (e *PlatformError) Error() string {
+	return fmt.Sprintf("image with reference %s was found but its platform (%s) does not match the specified platform (%s)",
+		e.Ref, platform.Format(e.Have), platform.Format(e.Want))
+}
+
+func (e *PlatformError) Is(target error) bool { return target == ErrNotPresent }
+
+// NoMatchError is an index with no image of the platform asked for, in
+// Docker's words.
+type NoMatchError struct{ Want ocispec.Platform }
+
+func (e *NoMatchError) Error() string {
+	return fmt.Sprintf("no matching manifest for %s in the manifest list entries", platform.Format(e.Want))
 }
 
 // Layers returns the diffIDs of the layers that hold files, bottom first.
@@ -224,25 +272,61 @@ func (s *Store) Get(ref string) (*Image, error) {
 
 // Ensure returns the image, pulling it as the policy allows.
 func (s *Store) Ensure(ctx context.Context, ref string, policy Policy) (*Image, error) {
+	return s.EnsurePlatform(ctx, ref, policy, nil)
+}
+
+// EnsurePlatform is Ensure for an image of want's platform. A record of
+// another platform is pulled again for want, unless the policy is never,
+// which fails with a PlatformError, as Docker's run pulls once its create
+// has been told the image it found is not of the platform asked for. want
+// nil takes a record of any platform, and pulls the host's.
+func (s *Store) EnsurePlatform(ctx context.Context, ref string, policy Policy, want *ocispec.Platform) (*Image, error) {
 	if policy != PullAlways {
 		img, err := s.Get(ref)
-		if err == nil || !errors.Is(err, ErrNotPresent) {
-			return img, err
+		if err != nil && errors.Is(err, ErrNotPresent) {
+			// An image ID, or a prefix of one, as `docker run` takes it.
+			if recs, ferr := s.Find(ref); ferr == nil && recs[0].Complete {
+				img, err = recs[0].Image, nil
+			}
 		}
-		// An image ID, or a prefix of one, as `docker run` takes it.
-		if recs, err := s.Find(ref); err == nil && recs[0].Complete {
-			return recs[0].Image, nil
+		if err != nil && !errors.Is(err, ErrNotPresent) {
+			return nil, err
 		}
-		if policy == PullNever {
+		if err == nil {
+			if want == nil || platform.Strict(*want).Match(img.Platform()) {
+				return img, nil
+			}
+			if policy == PullNever {
+				return nil, &PlatformError{Ref: ref, Have: img.Platform(), Want: *want}
+			}
+		} else if policy == PullNever {
 			return nil, &notPresentError{ref}
 		}
 	}
-	return s.Pull(ctx, ref)
+	img, err := s.PullPlatform(ctx, ref, want)
+	if err != nil {
+		return nil, err
+	}
+	// One image, not an index, is pulled whatever its platform; Docker's
+	// create then refuses it.
+	if want != nil && !platform.Strict(*want).Match(img.Platform()) {
+		return nil, &PlatformError{Ref: ref, Have: img.Platform(), Want: *want}
+	}
+	return img, nil
 }
 
-// Pull fetches the linux/amd64 image for ref, converts any layers not yet in
-// the layer store, and records the image.
+// Pull fetches ref's image for the host, as PullPlatform does without a
+// platform.
 func (s *Store) Pull(ctx context.Context, ref string) (*Image, error) {
+	return s.PullPlatform(ctx, ref, nil)
+}
+
+// PullPlatform fetches ref's image for want, or for the host if want is
+// nil: of an index, the image whose platform serves want best, as Docker
+// picks one, or a NoMatchError; of one image, that image, whatever its
+// platform, as Docker pulls it. It converts any layers not yet in the layer
+// store, and records the image under ref, in place of what ref named.
+func (s *Store) PullPlatform(ctx context.Context, ref string, want *ocispec.Platform) (*Image, error) {
 	r, err := normalize(ref)
 	if err != nil {
 		return nil, err
@@ -250,11 +334,14 @@ func (s *Store) Pull(ctx context.Context, ref string) (*Image, error) {
 	opts := append([]remote.Option{
 		remote.WithContext(ctx),
 		remote.WithAuthFromKeychain(Keychain),
-		remote.WithPlatform(Platform),
 	}, s.RemoteOptions...)
 	s.progressf("pulling %s", r.Name())
-	remoteImg, err := remote.Image(r, opts...)
+	remoteImg, err := s.remoteImage(r, want, opts)
 	if err != nil {
+		var nm *NoMatchError
+		if errors.As(err, &nm) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("pulling %s: %w", r.Name(), err)
 	}
 	digest, err := remoteImg.Digest()
@@ -274,9 +361,8 @@ func (s *Store) Pull(ctx context.Context, ref string) (*Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cf.OS != Platform.OS || cf.Architecture != Platform.Architecture {
-		return nil, fmt.Errorf("image %s is for %s/%s; runwhp runs only %s/%s",
-			r.Name(), cf.OS, cf.Architecture, Platform.OS, Platform.Architecture)
+	if cf.OS != "" && cf.OS != "linux" {
+		return nil, fmt.Errorf("pulling %s: image operating system %q cannot be used on this platform", r.Name(), cf.OS)
 	}
 
 	layers, err := remoteImg.Layers()
@@ -339,6 +425,45 @@ func (s *Store) Pull(ctx context.Context, ref string) (*Image, error) {
 	s.event(PullEvent{Phase: PullDigest, Digest: img.Digest})
 	s.progressf("pulled %s (%s)", r.Name(), img.Digest)
 	return img, nil
+}
+
+// remoteImage is r's image: of an index, want's, or the host's if want is
+// nil, chosen as containerd's Only matcher ranks them.
+func (s *Store) remoteImage(r name.Reference, want *ocispec.Platform, opts []remote.Option) (v1.Image, error) {
+	d, err := remote.Get(r, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if !d.MediaType.IsIndex() {
+		return d.Image()
+	}
+	idx, err := d.ImageIndex()
+	if err != nil {
+		return nil, err
+	}
+	im, err := idx.IndexManifest()
+	if err != nil {
+		return nil, err
+	}
+	m, named := platform.Only(platform.Host()), platform.Default
+	if want != nil {
+		m, named = platform.Only(*want), *want
+	}
+	var pick *v1.Descriptor
+	best := -1
+	for i, c := range im.Manifests {
+		if c.Platform == nil || !c.MediaType.IsImage() {
+			continue
+		}
+		p := ocispec.Platform{OS: c.Platform.OS, Architecture: c.Platform.Architecture, Variant: c.Platform.Variant, OSVersion: c.Platform.OSVersion}
+		if rank := m.Rank(p); rank >= 0 && (best < 0 || rank < best) {
+			pick, best = &im.Manifests[i], rank
+		}
+	}
+	if pick == nil {
+		return nil, &NoMatchError{Want: named}
+	}
+	return idx.Image(pick.Digest)
 }
 
 // fetchLayer fetches the layer l of repo, whose diffID is diffID, and

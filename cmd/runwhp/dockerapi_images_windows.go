@@ -250,7 +250,7 @@ func (s *apiServer) importImage(w http.ResponseWriter, r *http.Request, src stri
 		return err
 	}
 	defer release()
-	img, err := image.Open(s.root).Import(tarStream, ref, q["changes"], q.Get("message"), time.Now())
+	img, err := image.Open(s.root).Import(tarStream, ref, q["changes"], q.Get("message"), nil, time.Now())
 	if err != nil {
 		return badRequest("%v", err)
 	}
