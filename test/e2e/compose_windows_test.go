@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -149,15 +150,17 @@ networks:
 	if got := p.ok("ps", "--services").stdout; got != "app\ndb\nweb\n" {
 		t.Errorf("ps --services: %q", got)
 	}
-	resp, err := http.Get("http://127.0.0.1:" + port + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if string(body) != "web-ok\n" {
-		t.Errorf("web from the host: %q", body)
-	}
+	// Started is httpd's start, not its listening, as with Docker: under
+	// load a request may come first, and the guest refuses it.
+	waitUntil(t, 30*time.Second, "web answering on the host", func() (bool, string) {
+		resp, err := http.Get("http://127.0.0.1:" + port + "/")
+		if err != nil {
+			return false, err.Error()
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return string(body) == "web-ok\n", strconv.Quote(string(body))
+	})
 	if got := p.ok("exec", "-T", "app", "sh", "-c", "wget -qO- http://www/; nc db 5000 </dev/null").stdout; got != "web-ok\nhi\n" {
 		t.Errorf("web and db from app: %q", got)
 	}
