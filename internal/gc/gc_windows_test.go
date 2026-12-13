@@ -18,6 +18,7 @@ import (
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/disk"
+	"github.com/quasidock/runwhp/internal/emulator"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/kernel"
 	"github.com/quasidock/runwhp/internal/volume"
@@ -378,6 +379,47 @@ func TestKernels(t *testing.T) {
 	}
 	if got, _ := ks.List(); len(got) != 2 {
 		t.Errorf("kernels left %v", got)
+	}
+}
+
+// TestEmulators keeps the pinned emulators, those RUNWHP_EMULATOR names and
+// those a container runs with, and removes others with old kernels; an
+// image prune leaves them all.
+func TestEmulators(t *testing.T) {
+	root := testRoot(t)
+	es := emulator.Open(root)
+	put := func(digest string) string {
+		dir, err := es.Dir(digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.MkdirAll(filepath.Join(dir, "sha256"), 0o755)
+		p := filepath.Join(dir, "sha256", strings.Repeat("e", 64)+".ext4")
+		os.WriteFile(p, make([]byte, 64<<10), 0o644)
+		return p
+	}
+	old, given, mirrored := digestOf("old emulators"), digestOf("given emulators"), digestOf("mirrored emulators")
+	put(emulator.Default.Digest)
+	put(old)
+	put(mirrored)
+	path := put(given)
+	t.Setenv(emulator.EnvVar, "localhost:5000/binfmt@"+mirrored)
+	f := &fixture{t, root}
+	f.container("ec", container.Stopped, func(cfg *container.Config) { cfg.Emulator = path })
+
+	u := load(t, root)
+	if p := u.Unused(); len(p.Layers) != 0 || len(p.Kernels) != 0 {
+		t.Errorf("image prune -a plans %+v", p)
+	}
+	p := u.OldKernels()
+	if len(p.Kernels) != 1 || p.Kernels[0].Digest != old || !p.Kernels[0].Emulator || p.Kernels[0].Size < 64<<10 {
+		t.Fatalf("old emulators %+v", p.Kernels)
+	}
+	if r := u.Apply(p); !reflect.DeepEqual(r.Kernels, []string{old}) || r.Freed != p.Kernels[0].Size {
+		t.Errorf("report %+v", r)
+	}
+	if got, _ := es.List(); len(got) != 3 {
+		t.Errorf("emulators left %v", got)
 	}
 }
 

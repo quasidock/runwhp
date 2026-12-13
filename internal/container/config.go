@@ -141,6 +141,10 @@ type Config struct {
 	// Kernel is the bzImage --kernel or RUNWHP_KERNEL named. Empty means
 	// runwhp's own kernel, whichever runwhp boots it.
 	Kernel string `json:"kernel,omitempty"`
+	// Emulator is the ext4 image of the QEMU emulators, in the store, for
+	// a container of a platform the host does not run natively; empty for
+	// one it does.
+	Emulator string `json:"emulator,omitempty"`
 	// Development flags: the guest init and kernel modules to use.
 	Init    string   `json:"init,omitempty"`
 	Modules []string `json:"modules,omitempty"`

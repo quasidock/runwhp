@@ -300,7 +300,7 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	} else {
 		warning = append(warning, "  - unused build cache")
 	}
-	warning = append(warning, "  - all kernels other than the one this runwhp boots")
+	warning = append(warning, "  - all kernels and emulators other than those this runwhp uses")
 	if volumes {
 		warning = append(warning, "  - all anonymous volumes not used by at least one container, and the data in them")
 	}

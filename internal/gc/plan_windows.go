@@ -27,7 +27,7 @@ type Plan struct {
 type Report struct {
 	Untagged []string // the references of the records removed, as Docker shows them
 	Deleted  []string // the diffIDs of the layers removed
-	Kernels  []string // the digests of the kernels removed
+	Kernels  []string // the digests of the kernels and emulators removed
 	Volumes  []string // the names of the volumes removed
 	Cache    []string // the keys of the build cache entries removed
 	Freed    int64    // bytes
@@ -134,7 +134,8 @@ func (u *Usage) RemoveImages(args []string, force bool) (*Plan, []error) {
 }
 
 // OldKernels plans the removal of kernels this runwhp does not boot and no
-// container was given.
+// container was given, and of emulators this runwhp does not fetch and no
+// container runs with.
 func (u *Usage) OldKernels() *Plan {
 	p := &Plan{}
 	for _, k := range u.Kernels {
@@ -264,7 +265,11 @@ func (u *Usage) Apply(p *Plan) *Report {
 	}
 	r.Freed += u.sweepBlobs(p.Records, r)
 	for _, k := range p.Kernels {
-		if err := u.kernels.Remove(k.Digest); err != nil {
+		remove := u.kernels.Remove
+		if k.Emulator {
+			remove = u.emulators.Remove
+		}
+		if err := remove(k.Digest); err != nil {
 			r.Errors = append(r.Errors, err)
 			continue
 		}

@@ -24,6 +24,7 @@ import (
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/disk"
+	"github.com/quasidock/runwhp/internal/emulator"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/kernel"
@@ -44,8 +45,9 @@ type Usage struct {
 	Cache        []*CacheEntry
 	CacheVolumes []*Volume
 
-	images  *image.Store
-	kernels *kernel.Store
+	images    *image.Store
+	kernels   *kernel.Store
+	emulators *emulator.Store
 }
 
 // Image is an image record and what uses it.
@@ -96,24 +98,29 @@ type Volume struct {
 	Users []*container.Container
 }
 
-// Kernel is a kernel in the store.
+// Kernel is a kernel in the store, or the QEMU emulators, which are kept
+// beside kernels and go as they go.
 type Kernel struct {
 	Digest string
 	Dir    string
 	Size   int64
 	// Kept is true for the kernel this runwhp boots, and for one a
-	// container was given explicitly from the store.
+	// container was given explicitly from the store; for the emulators this
+	// runwhp fetches, and those a container runs with.
 	Kept bool
+	// Emulator says these are emulators.
+	Emulator bool
 }
 
 // Load reads the store under root. It lists containers as the container
 // store does, which removes what runwhps that died left behind.
 func Load(root string) (*Usage, error) {
 	u := &Usage{
-		Root:    root,
-		Layers:  map[string]*Layer{},
-		images:  image.Open(root),
-		kernels: kernel.Open(root),
+		Root:      root,
+		Layers:    map[string]*Layer{},
+		images:    image.Open(root),
+		kernels:   kernel.Open(root),
+		emulators: emulator.Open(root),
 	}
 
 	cs, err := container.Open(root).List()
@@ -253,6 +260,30 @@ func Load(root string) (*Usage, error) {
 		})
 		for _, c := range cs {
 			if c.Config.Kernel != "" && within(dir, c.Config.Kernel) {
+				k.Kept = true
+			}
+		}
+		u.Kernels = append(u.Kernels, k)
+	}
+
+	pin, err := emulator.FromEnv()
+	if err != nil {
+		pin = emulator.Default
+	}
+	if digests, err = u.emulators.List(); err != nil {
+		return nil, err
+	}
+	for _, d := range digests {
+		dir, _ := u.emulators.Dir(d)
+		k := &Kernel{Digest: d, Dir: dir, Emulator: true, Kept: d == pin.Digest || d == emulator.Default.Digest}
+		filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+			if err == nil && !e.IsDir() {
+				k.Size += allocated(p)
+			}
+			return nil
+		})
+		for _, c := range cs {
+			if c.Config.Emulator != "" && within(dir, c.Config.Emulator) {
 				k.Kept = true
 			}
 		}
