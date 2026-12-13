@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/netstack"
@@ -82,6 +84,11 @@ type userNetworks struct {
 	// while there is one.
 	pub  *netstack.Publisher
 	logf func(string, ...any)
+	// deferPorts, as a container is created, has a port another holds
+	// wait for the start: deferred says one did, and none is published
+	// yet. Compose's up makes a container that replaces another so, the
+	// other still serving its ports.
+	deferPorts, deferred bool
 }
 
 // guestNIC is one network device and what serves it.
@@ -125,7 +132,7 @@ func (nic *guestNIC) close(logf func(string, ...any)) {
 // for a guest serving a stopped container's files, it makes no devices,
 // and tells init only what the container's /etc files say. The caller
 // closes it once the guest has stopped.
-func openNetwork(root string, cfg *container.Config, devices bool, logf func(string, ...any)) (*guestNetwork, error) {
+func openNetwork(root string, cfg *container.Config, devices, deferPorts bool, logf func(string, ...any)) (*guestNetwork, error) {
 	n := &guestNetwork{}
 	switch {
 	case !cfg.Network:
@@ -135,7 +142,7 @@ func openNetwork(root string, cfg *container.Config, devices bool, logf func(str
 			n.resolv = userResolv(root, cfg)
 			return n, nil
 		}
-		if err := n.join(root, cfg, logf); err != nil {
+		if err := n.join(root, cfg, deferPorts, logf); err != nil {
 			n.close(logf)
 			return nil, err
 		}
@@ -286,7 +293,7 @@ func userOptions(cfg *container.Config) []string {
 // join leases the container an address on each of its networks, as its VM
 // boots, and makes a device for each, with a stack for its gateway and a
 // router for its peers.
-func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string, ...any)) error {
+func (n *guestNetwork) join(root string, cfg *container.Config, deferPorts bool, logf func(string, ...any)) error {
 	st := network.Open(root)
 	ln, pipe, err := network.Listen(root, cfg.ID)
 	if err != nil {
@@ -294,7 +301,7 @@ func (n *guestNetwork) join(root string, cfg *container.Config, logf func(string
 	}
 	n.ln = ln
 	u := &userNetworks{st: st, id: cfg.ID, hostname: cfg.Hostname, pipe: pipe, hostGateway: cfg.HostGateway,
-		publish: cfg.Publish, names: &netswitch.Names{}, next: net.DefaultResolver, logf: logf}
+		publish: cfg.Publish, names: &netswitch.Names{}, next: net.DefaultResolver, logf: logf, deferPorts: deferPorts}
 	n.user = u
 	var reqs []network.Request
 	for _, a := range cfg.Networks {
@@ -502,8 +509,13 @@ func (n *guestNetwork) retarget() error {
 		u.pub = nil
 		return nil
 	}
-	if u.pub == nil && len(u.publish) > 0 {
+	if u.pub == nil && len(u.publish) > 0 && !u.deferred {
 		pub, err := netstack.Publish(u.publish, u.logf)
+		if err != nil && u.deferPorts && errors.Is(err, windows.WSAEADDRINUSE) {
+			u.logf("ports wait for the start: %v", err)
+			u.deferred = true
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -791,6 +803,26 @@ func (n *guestNetwork) devices() []virtio.Device {
 // published is what the container publishes on the host, as bound: on
 // user-defined networks, while one reaches beyond its containers; on the
 // default network, through its device's stack.
+// publishDeferred publishes the ports that waited for the start, if any
+// did, and reports whether it did.
+func (n *guestNetwork) publishDeferred() (bool, error) {
+	if n == nil {
+		return false, nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	u := n.user
+	if u == nil || !u.deferred {
+		return false, nil
+	}
+	u.deferred, u.deferPorts = false, false
+	if err := n.retarget(); err != nil {
+		u.deferred, u.deferPorts = true, true
+		return false, err
+	}
+	return true, nil
+}
+
 func (n *guestNetwork) published() []netstack.Port {
 	if n == nil {
 		return nil

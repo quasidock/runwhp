@@ -113,7 +113,7 @@ func liveNetworks(t *testing.T) (root string, st *network.Store, nets map[string
 	cfg := &container.Config{ID: container.NewID(), Hostname: "h", Network: true, NetworkMode: "zz",
 		Publish:  []netstack.Port{{Host: netip.MustParseAddrPort("127.0.0.1:0"), Guest: 80}},
 		Networks: []container.Attachment{{Network: nets["zz"].ID, Name: "zz"}}}
-	n, err := openNetwork(root, cfg, true, t.Logf)
+	n, err := openNetwork(root, cfg, true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestConnectNotLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := openNetwork(root, &container.Config{Network: true}, true, t.Logf)
+	n, err := openNetwork(root, &container.Config{Network: true}, true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}

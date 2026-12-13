@@ -3,12 +3,16 @@
 package vmm
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -21,7 +25,7 @@ import (
 // at 10.0.2.3; a guest serving files gets the resolv.conf but no device.
 func TestOpenDefaultNetwork(t *testing.T) {
 	cfg := &container.Config{Network: true}
-	n, err := openNetwork(t.TempDir(), cfg, true, t.Logf)
+	n, err := openNetwork(t.TempDir(), cfg, true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +38,7 @@ func TestOpenDefaultNetwork(t *testing.T) {
 		t.Errorf("resolv %+v, hostname addresses %q", n.resolv, n.hostnameAddrs)
 	}
 
-	files, err := openNetwork(t.TempDir(), cfg, false, t.Logf)
+	files, err := openNetwork(t.TempDir(), cfg, false, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +46,7 @@ func TestOpenDefaultNetwork(t *testing.T) {
 		t.Errorf("without devices: %+v", files)
 	}
 
-	none, err := openNetwork(t.TempDir(), &container.Config{}, true, t.Logf)
+	none, err := openNetwork(t.TempDir(), &container.Config{}, true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +75,7 @@ func TestOpenUserNetworks(t *testing.T) {
 	}
 	cfg := &container.Config{ID: container.NewID(), Hostname: "h", Network: true, NetworkMode: "beta",
 		Networks: []container.Attachment{{Network: a.ID, Name: "alpha", IPv4: "172.18.0.9"}, {Network: b.ID, Name: "beta", Aliases: []string{"db"}}}}
-	n, err := openNetwork(root, cfg, true, t.Logf)
+	n, err := openNetwork(root, cfg, true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,10 +95,10 @@ func TestOpenUserNetworks(t *testing.T) {
 	}
 	// The same address again is refused while the lease is held.
 	other := &container.Config{ID: container.NewID(), Network: true, Networks: []container.Attachment{{Network: a.ID, Name: "alpha", IPv4: "172.18.0.9"}}}
-	if _, err := openNetwork(root, other, true, t.Logf); err == nil || !strings.Contains(err.Error(), "already in use") {
+	if _, err := openNetwork(root, other, true, false, t.Logf); err == nil || !strings.Contains(err.Error(), "already in use") {
 		t.Errorf("a taken address: %v", err)
 	}
-	files, err := openNetwork(root, cfg, false, t.Logf)
+	files, err := openNetwork(root, cfg, false, false, t.Logf)
 	if err != nil || len(files.devices()) != 0 || files.resolv.Nameservers[0] != "172.18.0.1" || files.resolv.Embedded != "172.18.0.1" || files.hostnameAddrs != nil {
 		t.Errorf("without devices: %+v %v", files, err)
 	}
@@ -104,7 +108,7 @@ func TestOpenUserNetworks(t *testing.T) {
 	}
 	// A network removed meanwhile fails the boot, as Docker's start does.
 	st.Remove("beta")
-	if _, err := openNetwork(root, cfg, true, t.Logf); err == nil || err.Error() != "failed to set up container networking: network beta not found" {
+	if _, err := openNetwork(root, cfg, true, false, t.Logf); err == nil || err.Error() != "failed to set up container networking: network beta not found" {
 		t.Errorf("a removed network: %v", err)
 	}
 	if eps, _ := st.Endpoints(a.ID); len(eps) != 0 {
@@ -129,7 +133,7 @@ func TestOpenInternalNetworks(t *testing.T) {
 	cfg := &container.Config{ID: container.NewID(), Hostname: "h", Network: true, NetworkMode: "inside",
 		Publish:  []netstack.Port{{Host: netip.MustParseAddrPort("127.0.0.1:0"), Guest: 80}},
 		Networks: []container.Attachment{{Network: in.ID, Name: "inside"}, {Network: out.ID, Name: "outside"}}}
-	n, err := openNetwork(root, cfg, true, t.Logf)
+	n, err := openNetwork(root, cfg, true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,13 +143,59 @@ func TestOpenInternalNetworks(t *testing.T) {
 	n.close(t.Logf)
 
 	cfg.Networks = cfg.Networks[:1]
-	n, err = openNetwork(root, cfg, true, t.Logf)
+	n, err = openNetwork(root, cfg, true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer n.close(t.Logf)
 	if n.primary != -1 || n.specs[0].Gateway != "" || len(n.published()) != 0 {
 		t.Errorf("internal alone: primary %d, specs %+v, published %v", n.primary, n.specs, n.published())
+	}
+}
+
+// A port another holds fails a boot; as the container is created, it waits
+// for the start, which publishes it once it is free, or fails while it is
+// not.
+func TestDeferredPorts(t *testing.T) {
+	root := t.TempDir()
+	st := network.Open(root)
+	st.HostPrefixes = func() []netip.Prefix { return nil }
+	nw, err := st.Create("front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	addr := netip.MustParseAddrPort(held.Addr().String())
+	cfg := &container.Config{ID: container.NewID(), Hostname: "h", Network: true, NetworkMode: "front",
+		Publish:  []netstack.Port{{Host: addr, Guest: 80}},
+		Networks: []container.Attachment{{Network: nw.ID, Name: "front"}}}
+	if _, err := openNetwork(root, cfg, true, false, t.Logf); !errors.Is(err, windows.WSAEADDRINUSE) {
+		t.Fatalf("booting: %v", err)
+	}
+	n, err := openNetwork(root, cfg, true, true, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.close(t.Logf)
+	if len(n.published()) != 0 {
+		t.Errorf("published as created: %v", n.published())
+	}
+	if did, err := n.publishDeferred(); did || !errors.Is(err, windows.WSAEADDRINUSE) {
+		t.Errorf("start while held: %v, %v", did, err)
+	}
+	held.Close()
+	if did, err := n.publishDeferred(); !did || err != nil {
+		t.Fatalf("start: %v, %v", did, err)
+	}
+	if ps := n.published(); len(ps) != 1 || ps[0].Host != addr {
+		t.Errorf("published %v, want %v", ps, addr)
+	}
+	if did, err := n.publishDeferred(); did || err != nil {
+		t.Errorf("again: %v, %v", did, err)
 	}
 }
 
@@ -171,7 +221,7 @@ func TestOpenNetworkOptions(t *testing.T) {
 		cfg.Networks = append(cfg.Networks, container.Attachment{Network: nw.ID, Name: c.name})
 	}
 	cfg.NetworkMode = "na"
-	n, err := openNetwork(root, cfg, true, t.Logf)
+	n, err := openNetwork(root, cfg, true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}

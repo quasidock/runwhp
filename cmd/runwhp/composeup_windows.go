@@ -828,9 +828,18 @@ func (c *composeCtx) labelsFor(plan *upPlan, s types.ServiceConfig, number int) 
 // carried are the anonymous volumes it takes over, by target, from the
 // container it replaces.
 func (c *composeCtx) createReplica(ctx context.Context, plan *upPlan, name string, i int, carried map[string]string, events bool) error {
+	_, err := c.createReplicaAs(ctx, plan, name, i, carried, events, "")
+	return err
+}
+
+// createReplicaAs is createReplica, naming the container cname unless it
+// is empty, and giving it.
+func (c *composeCtx) createReplicaAs(ctx context.Context, plan *upPlan, name string, i int, carried map[string]string, events bool, cname string) (*container.Container, error) {
 	spec := plan.specs[name]
 	spec.carriedVolumes = carried
-	cname := compose.ContainerName(c.name, plan.project.Services[name], i)
+	if cname == "" {
+		cname = compose.ContainerName(c.name, plan.project.Services[name], i)
+	}
 	if events {
 		c.event("Container", cname, "Creating")
 	}
@@ -839,7 +848,7 @@ func (c *composeCtx) createReplica(ctx context.Context, plan *upPlan, name strin
 		if events {
 			c.event("Container", cname, "Error "+err.Error())
 		}
-		return err
+		return nil, err
 	}
 	withSharedNetwork(&spec, s)
 	spec.labels = withLabels(spec.labels, c.labelsFor(plan, s, i))
@@ -847,7 +856,7 @@ func (c *composeCtx) createReplica(ctx context.Context, plan *upPlan, name strin
 	if plan.project.Services[name].UseAPISocket {
 		var err error
 		if creds, err = apiSocketCredentials(); err != nil {
-			return err
+			return nil, err
 		}
 		spec.env = slices.Clone(spec.env)
 		withAPISocketConfig(&spec, creds)
@@ -860,20 +869,78 @@ func (c *composeCtx) createReplica(ctx context.Context, plan *upPlan, name strin
 		if events {
 			c.event("Container", cname, "Error "+err.Error())
 		}
-		return err
+		return nil, err
 	}
 	if events {
 		c.event("Container", cname, "Created")
 	}
+	return rec, nil
+}
+
+// recreate makes a service's container again, as Docker Compose does: the
+// new one made first, its VM booted, under the old one's short ID and its
+// name, then the old one stopped and removed, and the new one given its
+// name, ready to start. The new one waits for what the old one holds, an
+// address, a published port, the disk of a volume that is not shared,
+// until it starts. It takes over the old one's anonymous volumes, unless
+// they are to be new too.
+//
+// A container in another's network joins that container's guest as it is
+// made, so the old one is stopped first, and renamed aside.
+func (c *composeCtx) recreate(ctx context.Context, plan *upPlan, name string, i int, old *container.Container, o upOptions) error {
+	c.event("Container", old.Name, "Recreate")
+	var carried map[string]string
+	if !o.renewAnon {
+		carried = anonymousVolumes(old.Config)
+	}
+	cname, temp := old.Name, old.ID[:12]+"_"+old.Name
+	if !createsFirst(plan.project.Services[name], old.Config) {
+		return c.recreateStopFirst(ctx, plan, name, i, old, o, carried)
+	}
+	rec, err := c.createReplicaAs(ctx, plan, name, i, carried, false, temp)
+	if err != nil {
+		return err
+	}
+	if err := stopContainer(c.store, old.ID, stopTimeout(o.timeout)); err != nil {
+		deleteContainer(c.store, rec.ID, true, false)
+		return err
+	}
+	c.stoppedToReplace(old)
+	if _, err := deleteContainer(c.store, old.ID, true, o.renewAnon); err != nil {
+		return err
+	}
+	fresh, err := c.store.Get(rec.ID)
+	if err == nil {
+		err = c.store.Rename(fresh, cname)
+	}
+	if err != nil {
+		return err
+	}
+	c.event("Container", cname, "Recreated")
 	return nil
 }
 
-// recreate makes a service's container again: stopped first, as an
-// address is one VM's at a time, and so is the disk of a volume that is
-// not shared, then renamed aside, made anew, and removed. The new one takes
-// over its anonymous volumes, unless they are to be new too.
-func (c *composeCtx) recreate(ctx context.Context, plan *upPlan, name string, i int, old *container.Container, o upOptions) error {
-	c.event("Container", old.Name, "Recreate")
+// createsFirst says whether up makes the container that replaces old's
+// before old's stops: one whose VM boots beside old's, as old's ports wait
+// for its start. Not one in another's network, which joins that one's guest
+// as it is made; nor one with a volume, whose disk is one VM's at a time,
+// nor one with an address of its own, which old's holds: they would wait
+// for their start without a VM, and boot then.
+func createsFirst(s types.ServiceConfig, old *container.Config) bool {
+	if strings.HasPrefix(s.NetworkMode, types.ServicePrefix) || strings.HasPrefix(s.NetworkMode, types.ContainerPrefix) || len(old.Volumes) > 0 {
+		return false
+	}
+	for _, a := range old.Networks {
+		if a.IPv4 != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// recreateStopFirst is recreate stopping the old container first, then
+// renaming it aside, making the new one, and removing the old.
+func (c *composeCtx) recreateStopFirst(ctx context.Context, plan *upPlan, name string, i int, old *container.Container, o upOptions, carried map[string]string) error {
 	if err := stopContainer(c.store, old.ID, stopTimeout(o.timeout)); err != nil {
 		return err
 	}
@@ -881,10 +948,6 @@ func (c *composeCtx) recreate(ctx context.Context, plan *upPlan, name string, i 
 	cname := old.Name
 	if err := c.store.Rename(old, old.ID[:12]+"_"+cname); err != nil {
 		return err
-	}
-	var carried map[string]string
-	if !o.renewAnon {
-		carried = anonymousVolumes(old.Config)
 	}
 	if err := c.createReplica(ctx, plan, name, i, carried, false); err != nil {
 		if fresh, gerr := c.store.Get(old.ID); gerr == nil {

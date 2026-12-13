@@ -692,6 +692,19 @@ func (s *Supervisor) Start() container.Reply {
 	case container.Restarting:
 		return s.reply() // it starts again by itself, as docker start leaves it
 	case container.Created:
+		// Ports another held as it was made are published now, or the
+		// start fails, as Docker's does, and it stays created.
+		s.mu.Lock()
+		h := b.vm
+		s.mu.Unlock()
+		if h != nil {
+			if did, err := h.network.publishDeferred(); err != nil {
+				return container.Reply{Error: err.Error()}
+			} else if did {
+				ports := h.network.published()
+				s.change(func(st *container.State) { st.Ports = ports })
+			}
+		}
 		b.proxy.queue.send(guestspec.Control{Start: true})
 	}
 	select {

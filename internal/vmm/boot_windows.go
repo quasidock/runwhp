@@ -254,7 +254,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	}
 
 	done = boottrace.Span("open network")
-	network, err := openNetwork(root, cfg, !opts.noNIC, logf)
+	network, err := openNetwork(root, cfg, !opts.noNIC, hooks.creating, logf)
 	done()
 	if err != nil {
 		return fail, err
