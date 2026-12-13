@@ -397,6 +397,35 @@ func TestDockerExec(t *testing.T) {
 	if r := d.docker1("top", "ex", "-o", "pid"); r.code == 0 || !strings.Contains(r.stderr, "not supported") {
 		t.Errorf("top -o pid: %+v", r)
 	}
+	// A second start of an exec, as Docker Compose's watch starts its rm:
+	// attached, the stream, with why on stdout; detached, a conflict.
+	post := func(path, body string) (int, []byte) {
+		t.Helper()
+		resp, err := d.client().Post("http://runwhp/v1.56"+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, data
+	}
+	code, data := post("/containers/ex/exec", `{"Cmd":["true"],"AttachStdout":true,"AttachStderr":true}`)
+	var made struct{ Id string }
+	if json.Unmarshal(data, &made); code != http.StatusCreated || made.Id == "" {
+		t.Fatalf("exec create: %d %s", code, data)
+	}
+	if code, data := post("/exec/"+made.Id+"/start", `{}`); code != http.StatusOK || len(data) != 0 {
+		t.Errorf("exec start: %d %q", code, data)
+	}
+	msg := "exec command " + made.Id + " has already run\r\n"
+	want := append([]byte{1, 0, 0, 0, 0, 0, 0, byte(len(msg))}, msg...)
+	if code, data := post("/exec/"+made.Id+"/start", `{}`); code != http.StatusOK || string(data) != string(want) {
+		t.Errorf("exec started again: %d %q", code, data)
+	}
+	if code, data := post("/exec/"+made.Id+"/start", `{"Detach":true}`); code != http.StatusConflict ||
+		!strings.Contains(string(data), `"message":"exec command `+made.Id+` has already run"`) {
+		t.Errorf("exec started again, detached: %d %s", code, data)
+	}
 	d.dok("stop", "-t", "0", "ex")
 	if r := d.docker1("exec", "ex", "true"); r.code == 0 || !strings.Contains(r.stderr, "not running") {
 		t.Errorf("exec in a stopped container: %+v", r)

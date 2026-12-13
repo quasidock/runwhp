@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -201,6 +202,36 @@ func (s *apiServer) execByID(id string) (*execRecord, error) {
 	return e, nil
 }
 
+// execStartedAgain answers a start of an exec that has started, as Docker
+// 29's daemon does: detached, a conflict; attached, the stream, with why
+// on stdout. Docker Compose's watch starts its rm exec twice, attaching,
+// then starting, and reads the second answer as the exec's output.
+func (s *apiServer) execStartedAgain(w http.ResponseWriter, r *http.Request, e *execRecord, detach, running bool) error {
+	msg := fmt.Sprintf("exec command %s has already run", e.id)
+	if running {
+		msg = fmt.Sprintf("exec command %s is already running", e.id)
+	}
+	if detach {
+		return conflict("%s", msg)
+	}
+	ctype := dockerapiMultiplexed
+	if e.ex.TTY {
+		ctype = dockerapiRaw
+	}
+	conn, _, err := hijack(w, r, ctype)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	line := []byte(msg + "\r\n")
+	if e.ex.TTY {
+		conn.Write(line)
+	} else {
+		conn.Write(container.AppendFrame(nil, container.Stdout, line))
+	}
+	return nil
+}
+
 func (s *apiServer) postExecStart(w http.ResponseWriter, r *http.Request) error {
 	e, err := s.execByID(r.PathValue("id"))
 	if err != nil {
@@ -212,8 +243,9 @@ func (s *apiServer) postExecStart(w http.ResponseWriter, r *http.Request) error 
 	}
 	e.mu.Lock()
 	if e.started {
+		running := e.running
 		e.mu.Unlock()
-		return conflict("Error: Exec command %s has already run", e.id)
+		return s.execStartedAgain(w, r, e, req.Detach, running)
 	}
 	e.started = true
 	e.mu.Unlock()
