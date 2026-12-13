@@ -41,6 +41,9 @@ type Config struct {
 	// ImageID is the image's ID, its configuration's digest, which commit
 	// builds on, and which keeps that configuration in the store.
 	ImageID string `json:"imageID,omitempty"`
+	// Platform is the image's platform, os/arch[/variant], as its
+	// configuration names it; empty for linux/amd64.
+	Platform string `json:"platform,omitempty"`
 	// Layers are the image's layers by diff ID, bottom first. LayerFiles
 	// are ext4 files instead: given with --layer, for development, or a
 	// containerd snapshot's.

@@ -110,6 +110,12 @@ func mountRoot(spec *guestspec.Spec) error {
 	if err != nil {
 		return err
 	}
+	if spec.Emulator != nil {
+		if err := registerEmulators(spec.Emulator); err != nil {
+			return err
+		}
+		stamp("emulators registered")
+	}
 	// Top first: the mounts' layers, above the root's, are no part of it.
 	lower = lower[spec.ExtraLayers:]
 	if err := prepareLayerMounts(spec); err != nil {

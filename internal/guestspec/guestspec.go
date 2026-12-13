@@ -117,6 +117,10 @@ type Spec struct {
 	// ExtraLayers are more layers after Layers, numbered on from them,
 	// which are no part of the root: a MountLayers mount's.
 	ExtraLayers int `json:"extraLayers,omitempty"`
+	// Emulator, for a container of a platform the host does not run, is
+	// the QEMU emulators init registers before the container starts. Their
+	// layer is the last of ExtraLayers.
+	Emulator *Emulator `json:"emulator,omitempty"`
 	// LayerDisk says the layers are partitions of one disk, LayersSerial,
 	// rather than a disk each.
 	LayerDisk bool `json:"layerDisk,omitempty"`
@@ -408,6 +412,43 @@ const (
 	// Init finds whether it is a file.
 	MountLayers = "layers"
 )
+
+// Emulator is the QEMU emulators' layer and their binfmt_misc handlers.
+type Emulator struct {
+	// Layer is the layer's number among Layers and then ExtraLayers.
+	Layer    int      `json:"layer"`
+	Handlers []Binfmt `json:"handlers"`
+	// Copy has init copy each emulator to memory, unless its handler is
+	// registered already, and register the copy: a member's, whose layer
+	// leaves the guest when it ends, while handlers stay the guest's.
+	Copy bool `json:"copy,omitempty"`
+}
+
+// Binfmt is one binfmt_misc handler: the ELF files whose first bytes,
+// masked, are Magic run with Interpreter.
+type Binfmt struct {
+	Name        string `json:"name"`
+	Magic       string `json:"magic"` // hex
+	Mask        string `json:"mask"`  // hex
+	Interpreter string `json:"interpreter"`
+	Flags       string `json:"flags"`
+}
+
+// Register is the line that registers b with binfmt_misc, its interpreter
+// at path: name, type M, offset 0, magic and mask as \x escapes, the path
+// and the flags.
+func (b Binfmt) Register(path string) string {
+	return ":" + b.Name + ":M::" + escapeHex(b.Magic) + ":" + escapeHex(b.Mask) + ":" + path + ":" + b.Flags
+}
+
+func escapeHex(h string) string {
+	var sb strings.Builder
+	for i := 0; i+1 < len(h); i += 2 {
+		sb.WriteString(`\x`)
+		sb.WriteString(h[i : i+2])
+	}
+	return sb.String()
+}
 
 // Mount is one mount in the container, at Target.
 type Mount struct {

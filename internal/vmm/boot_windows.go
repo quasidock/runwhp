@@ -20,6 +20,7 @@ import (
 	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/disk"
+	"github.com/quasidock/runwhp/internal/emulator"
 	"github.com/quasidock/runwhp/internal/fstrace"
 	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -525,6 +526,9 @@ func containerSpec(cfg *container.Config, storage *containerStorage, scratch, ke
 	if network != nil {
 		spec.Networks, spec.Resolv, spec.HostnameAddrs = network.specs, network.resolv, network.hostnameAddrs
 	}
+	if storage.emulator {
+		spec.Emulator = &guestspec.Emulator{Layer: storage.layerCount + storage.extraLayers - 1, Handlers: emulator.Binfmts(nil)}
+	}
 	l := cfg.Limits(cfg.CPUs)
 	if growTo > 0 {
 		l.Memory = growTo
@@ -684,13 +688,15 @@ type containerStorage struct {
 	fs     []virtio.Device
 	layers []virtio.Device
 	// layerCount is how many layers there are, and extraLayers how many
-	// more after them a build step's mounts take; with layerDisk, they
-	// are partitions of the one disk in layers.
+	// more after them a build step's mounts and the emulators take; with
+	// layerDisk, they are partitions of the one disk in layers.
 	layerCount  int
 	extraLayers int
 	layerDisk   bool
-	scratch     virtio.Device
-	volumes     []virtio.Device
+	// emulator says the last of the extra layers is the emulators'.
+	emulator bool
+	scratch  virtio.Device
+	volumes  []virtio.Device
 	// shared lists the volumes served by their servers, whose devices are
 	// virtio-fs rather than disks; direct names those whose disks the
 	// container has.
@@ -723,6 +729,13 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 	extraFiles, err := storePaths(root, cfg.ExtraLayers, cfg.Image)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Emulator != "" {
+		if _, err := os.Stat(cfg.Emulator); err != nil {
+			return nil, fmt.Errorf("the emulators for %s are missing from the store (%w); create the container again", cfg.Platform, err)
+		}
+		extraFiles = append(extraFiles, cfg.Emulator)
+		s.emulator = true
 	}
 	for i, u := range cfg.Volumes {
 		store := volume.Open(cmp.Or(u.Root, root))

@@ -28,6 +28,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/layer"
 	"github.com/quasidock/runwhp/internal/platform"
@@ -369,20 +370,31 @@ var Handlers = []Handler{
 // Interpreter is the emulator's path in the layer.
 func (h Handler) Interpreter() string { return "/usr/bin/" + h.Name }
 
-// Register is the line that registers h with binfmt_misc, its emulator in
-// the layer mounted at dir: name, type M, offset 0, magic and mask as \x
-// escapes, the emulator's path and Flags.
-func (h Handler) Register(dir string) string {
-	return ":" + h.Name + ":M::" + escape(h.Magic) + ":" + escape(h.Mask) + ":" + dir + h.Interpreter() + ":" + Flags
+// Binfmt is h as init registers it.
+func (h Handler) Binfmt() guestspec.Binfmt {
+	return guestspec.Binfmt{Name: h.Name, Magic: h.Magic, Mask: h.Mask, Interpreter: h.Interpreter(), Flags: Flags}
 }
 
-func escape(hexBytes string) string {
-	var b strings.Builder
-	for i := 0; i+1 < len(hexBytes); i += 2 {
-		b.WriteString(`\x`)
-		b.WriteString(hexBytes[i : i+2])
+// Binfmts are the handlers as init registers them: all of them for p nil,
+// as a guest's own container has them, else those that serve p.
+func Binfmts(p *ocispec.Platform) []guestspec.Binfmt {
+	var out []guestspec.Binfmt
+	for _, h := range Handlers {
+		if p == nil || h.serves(*p) {
+			out = append(out, h.Binfmt())
+		}
 	}
-	return b.String()
+	return out
+}
+
+func (h Handler) serves(p ocispec.Platform) bool {
+	p = platform.Normalize(p)
+	for _, a := range h.Architectures {
+		if a == p.Architecture {
+			return true
+		}
+	}
+	return false
 }
 
 // Needed reports whether a container of platform p needs the emulators:
@@ -390,14 +402,4 @@ func escape(hexBytes string) string {
 func Needed(p ocispec.Platform) bool { return !platform.Native(p) }
 
 // Serves reports whether one of the handlers runs p's binaries.
-func Serves(p ocispec.Platform) bool {
-	p = platform.Normalize(p)
-	for _, h := range Handlers {
-		for _, a := range h.Architectures {
-			if a == p.Architecture {
-				return true
-			}
-		}
-	}
-	return false
-}
+func Serves(p ocispec.Platform) bool { return len(Binfmts(&p)) > 0 }

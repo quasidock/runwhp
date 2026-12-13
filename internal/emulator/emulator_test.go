@@ -175,11 +175,18 @@ func TestParse(t *testing.T) {
 }
 
 func TestHandlers(t *testing.T) {
-	h := Handlers[0]
+	b := Handlers[0].Binfmt()
 	want := `:qemu-aarch64:M::\x7f\x45\x4c\x46\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00:` +
 		`\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/emu/usr/bin/qemu-aarch64:POCF`
-	if got := h.Register("/emu"); got != want {
+	if got := b.Register("/emu" + b.Interpreter); got != want {
 		t.Errorf("Register:\n%s\nwant\n%s", got, want)
+	}
+	if all := Binfmts(nil); len(all) != len(Handlers) {
+		t.Errorf("Binfmts(nil) has %d", len(all))
+	}
+	arm, _ := platform.Parse("linux/arm/v6")
+	if bs := Binfmts(&arm); len(bs) != 1 || bs[0].Name != "qemu-arm" {
+		t.Errorf("Binfmts(arm/v6) = %v", bs)
 	}
 	for _, h := range Handlers {
 		if len(h.Magic) != len(h.Mask) || len(h.Magic)%2 != 0 {

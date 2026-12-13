@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/emulator"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/virtio"
 	"github.com/quasidock/runwhp/internal/vm"
 )
@@ -254,6 +256,14 @@ func (h *memberHost) join(ctx context.Context, root string, rec *container.Conta
 	spec := containerSpec(cfg, storage, lr.file != nil, keep, nil, bootHooks{waitStart: req.WaitStart}, guestOpts{}, cfg.Memory, vh.logf)
 	spec.Member = k
 	spec.Trace = req.Trace
+	if spec.Emulator != nil {
+		// A member's layers leave with it, and the handlers it registers
+		// stay the guest's: it registers copies, of its platform's alone.
+		spec.Emulator.Copy = true
+		if p, err := platform.Parse(cfg.Platform); err == nil {
+			spec.Emulator.Handlers = emulator.Binfmts(&p)
+		}
+	}
 	spec.ClockSync = false // the guest's init keeps the clock
 	if cfg.TTY {
 		spec.Rows, spec.Cols = req.Rows, req.Cols

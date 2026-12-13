@@ -81,6 +81,10 @@ func CheckDevices(cfg *container.Config, volumes int) error {
 	if len(cfg.ExtraLayers) > 0 {
 		whose, has = "the step's root's and mounts'", "the step's root and mounts have"
 	}
+	if cfg.Emulator != "" {
+		layers++
+		has += ", with the emulators,"
+	}
 	devices, what := layers, fmt.Sprintf("%s %d layers", whose, layers)
 	if layers > 0 && LayerDisk() {
 		if layers > MaxLayers {
