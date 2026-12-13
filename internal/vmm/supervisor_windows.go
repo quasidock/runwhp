@@ -336,7 +336,22 @@ func (s *Supervisor) hooks(b *vmBoot, waitStart bool) bootHooks {
 			// The ports as bound go in the state, which is recorded as the
 			// guest becomes ready or starts its process.
 			ports := h.network.published()
-			s.change(func(st *container.State) { st.Ports, st.DirectVolumes = ports, h.directVolumes })
+			var early bool
+			s.change(func(st *container.State) {
+				st.Ports, st.DirectVolumes = ports, h.directVolumes
+				early = st.Status == container.Creating && len(h.directVolumes) > 0
+			})
+			if early {
+				// A container being created that needs one of these volumes
+				// looks for its holder in the states recorded: recorded only
+				// once the guest is ready, a slow boot's disks have none it
+				// can name, and it gives up before the volume is shared.
+				s.pending.Add(1)
+				go func() {
+					defer s.pending.Done()
+					s.persist()
+				}()
+			}
 			s.mu.Lock()
 			b.vm = h
 			s.mu.Unlock()
