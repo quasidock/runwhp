@@ -27,6 +27,7 @@ import (
 	"github.com/quasidock/runwhp/internal/dockerapi"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/untar"
 )
 
@@ -79,6 +80,8 @@ type buildArgs struct {
 	Quiet      bool              `json:"quiet,omitempty"`
 	// Remote is a git or URL context to fetch, in place of the body's.
 	Remote string `json:"remote,omitempty"`
+	// Platform is the image's, as os/arch[/variant]; empty for the host's.
+	Platform string `json:"platform,omitempty"`
 }
 
 // postBuild builds an image from the tar of a context, as Docker's
@@ -92,8 +95,10 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 	if v := q.Get("version"); v == "2" {
 		return badRequest("runwhp has no BuildKit session: build with the classic builder (DOCKER_BUILDKIT=0)")
 	}
-	if p := q.Get("platform"); p != "" && p != "linux/amd64" && p != "linux" {
-		return badRequest("runwhp builds linux/amd64 only, not %s", p)
+	// The classic builder's platform is one, as os/arch[/variant].
+	plat, err := buildPlatform(q.Get("platform"))
+	if err != nil {
+		return badRequest("%v", err)
 	}
 	for _, unsupported := range []string{"cachefrom", "outputs", "squash"} {
 		if v := q.Get(unsupported); v != "" && v != "[]" && v != "null" && v != "0" && v != "false" {
@@ -102,6 +107,9 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 	}
 	a := buildArgs{Dockerfile: q.Get("dockerfile"), Target: q.Get("target"), NoCache: boolParam(r, "nocache"),
 		Pull: boolParam(r, "pull"), Quiet: boolParam(r, "q"), Tags: q["t"], Remote: q.Get("remote")}
+	if plat != nil {
+		a.Platform = platform.Format(*plat)
+	}
 	if a.Dockerfile == "" {
 		a.Dockerfile = "Dockerfile"
 	}
@@ -135,7 +143,6 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 			a.Hosts = strings.Split(raw, ",")
 		}
 	}
-	var err error
 	memory := ""
 	if m := q.Get("memory"); m != "" && m != "0" {
 		memory = m
@@ -247,7 +254,11 @@ func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Read
 	defer release()
 	sweepStore(root, func(string, ...any) {})
 
-	opts := rbuild.Options{Target: a.Target, NoCache: a.NoCache, NoNetwork: a.NoNetwork, Hosts: a.Hosts,
+	plat, err := buildPlatform(a.Platform)
+	if err != nil {
+		return nil, badRequest("%v", err)
+	}
+	opts := rbuild.Options{Target: a.Target, NoCache: a.NoCache, NoNetwork: a.NoNetwork, Hosts: a.Hosts, Platform: plat,
 		BuildArgs: map[string]string{}, Labels: map[string]string{}, Secrets: map[string]rbuild.Secret{}}
 	for k, v := range a.BuildArgs {
 		opts.BuildArgs[k] = v

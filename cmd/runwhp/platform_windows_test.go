@@ -20,6 +20,44 @@ import (
 	"github.com/quasidock/runwhp/internal/platform"
 )
 
+// TestBuildPlatform: a build takes one platform, from lists as buildx's
+// --platform takes them, and refuses two as buildx's docker driver does.
+func TestBuildPlatform(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{""}, ""},
+		{[]string{"linux/arm64"}, "linux/arm64"},
+		{[]string{"linux/arm64, linux/aarch64"}, "linux/arm64"},
+		{[]string{"linux/arm/v7", "linux/arm/v7"}, "linux/arm/v7"},
+		{[]string{"linux/386"}, "linux/386"},
+	} {
+		p, err := buildPlatform(c.in...)
+		got := ""
+		if p != nil {
+			got = platform.Format(*p)
+		}
+		if err != nil || got != c.want {
+			t.Errorf("buildPlatform(%q) = %q, %v; want %q", c.in, got, err, c.want)
+		}
+	}
+	for _, in := range [][]string{{"linux/amd64,linux/arm64"}, {"linux/amd64", "linux/arm64"}} {
+		if _, err := buildPlatform(in...); !errors.Is(err, errMultiPlatform) {
+			t.Errorf("buildPlatform(%q): %v", in, err)
+		}
+	}
+	if want := "Multi-platform build is not supported for the docker driver.\nSwitch to a different driver, or turn on the containerd image store, and try again.\nLearn more at https://docs.docker.com/go/build-multi-platform/"; errMultiPlatform.Error() != want {
+		t.Errorf("the refusal: %q", errMultiPlatform)
+	}
+	for _, in := range []string{"bogus", "windows/amd64"} {
+		if p, err := buildPlatform(in); err == nil {
+			t.Errorf("buildPlatform(%q) = %v", in, p)
+		}
+	}
+}
+
 func TestRunPlatform(t *testing.T) {
 	t.Setenv(defaultPlatformEnv, "")
 	for _, c := range []struct{ flag, env, want string }{

@@ -12,14 +12,19 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+
+	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/buildtrace"
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/emulator"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/layer"
 	"github.com/quasidock/runwhp/internal/netstack"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/rootfs"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
@@ -101,9 +106,10 @@ func (v *VM) Close() error {
 	return nil
 }
 
-// Image is Worker's.
-func (v *VM) Image(ctx context.Context, ref string) (string, []byte, error) {
-	img, err := v.Images.Ensure(ctx, ref, v.Policy)
+// Image is Worker's: the tag's image, if it is of platform p; else a base
+// record of p's, so that the tag stays as it is.
+func (v *VM) Image(ctx context.Context, ref string, p ocispecs.Platform) (string, []byte, error) {
+	img, err := v.Images.EnsureBase(ctx, ref, v.Policy, p)
 	if err != nil {
 		return "", nil, err
 	}
@@ -186,6 +192,9 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 		if err := v.process(cfg, s.Run); err != nil {
 			return Layer{}, err
 		}
+		if err := v.emulate(ctx, cfg, s.Platform); err != nil {
+			return Layer{}, err
+		}
 	}
 	if err := vmm.CheckDevices(cfg, len(cfg.Volumes)); err != nil {
 		return Layer{}, err
@@ -239,6 +248,31 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 	end()
 	end = func() {}
 	return Layer{DiffID: d, Empty: empty}, nil
+}
+
+// emulatorMu has stages that build at once fetch the emulators once.
+var emulatorMu sync.Mutex
+
+// emulate gives cfg the emulators, fetched if need be, if p is a platform
+// the host does not run natively.
+func (v *VM) emulate(ctx context.Context, cfg *container.Config, p ocispecs.Platform) error {
+	if p.Architecture == "" || !emulator.Needed(p) {
+		return nil
+	}
+	pin, err := emulator.FromEnv()
+	if err != nil {
+		return err
+	}
+	es := emulator.Open(v.Root)
+	es.Progress = v.Images.Progress
+	emulatorMu.Lock()
+	path, err := es.Ensure(ctx, pin, v.Policy != image.PullNever)
+	emulatorMu.Unlock()
+	if err != nil {
+		return err
+	}
+	cfg.Emulator, cfg.Platform = path, platform.Format(p)
+	return nil
 }
 
 // process sets cfg up to run p.

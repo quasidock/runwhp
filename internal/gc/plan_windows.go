@@ -21,6 +21,7 @@ type Plan struct {
 	Volumes      []*Volume
 	Cache        []*CacheEntry
 	CacheVolumes []*Volume
+	Bases        []*image.Record
 }
 
 // Report is what a removal removed.
@@ -158,10 +159,10 @@ func (u *Usage) UnusedVolumes(all bool) *Plan {
 	return p
 }
 
-// BuildCache plans the removal of the build cache: with all, every entry
-// and cache mount, as docker builder prune -a; without, the entries whose
-// layer no image or container uses. Their layers that nothing else lists
-// go with them.
+// BuildCache plans the removal of the build cache: with all, every entry,
+// cache mount and base record, as docker builder prune -a; without, the
+// entries whose layer no image or container uses. Their layers that
+// nothing else lists go with them.
 func (u *Usage) BuildCache(all bool) *Plan {
 	p := &Plan{}
 	for _, e := range u.Cache {
@@ -170,7 +171,7 @@ func (u *Usage) BuildCache(all bool) *Plan {
 		}
 	}
 	if all {
-		p.CacheVolumes = u.CacheVolumes
+		p.CacheVolumes, p.Bases = u.CacheVolumes, u.Bases
 	}
 	only := map[string]bool{}
 	for _, e := range p.Cache {
@@ -178,7 +179,15 @@ func (u *Usage) BuildCache(all bool) *Plan {
 			only[e.DiffID] = true
 		}
 	}
-	p.Layers = u.unrootedWith(nil, p.Cache, only)
+	for _, rec := range p.Bases {
+		if rec.Image != nil {
+			layers, _ := rec.Layers()
+			for _, d := range layers {
+				only[d] = true
+			}
+		}
+	}
+	p.Layers = u.unrootedWith(p.Bases, p.Cache, only)
 	return p
 }
 
@@ -213,6 +222,9 @@ func (u *Usage) unrootedWith(removed []*image.Record, cache []*CacheEntry, only 
 				break
 			}
 		}
+		for _, rec := range l.Bases {
+			kept = kept || !gone[strings.ToLower(rec.Path)]
+		}
 		if !kept {
 			out = append(out, l)
 		}
@@ -243,6 +255,11 @@ func (u *Usage) Apply(p *Plan) *Report {
 			r.Untagged = append(r.Untagged, image.Familiar(rec.Ref))
 		}
 	}
+	for _, rec := range p.Bases {
+		if err := u.images.Remove(rec); err != nil {
+			r.Errors = append(r.Errors, err)
+		}
+	}
 	cache := buildcache.Open(u.Root)
 	for _, e := range p.Cache {
 		if err := cache.Remove(e.Key); err != nil {
@@ -263,7 +280,7 @@ func (u *Usage) Apply(p *Plan) *Report {
 			r.Freed += l.Size
 		}
 	}
-	r.Freed += u.sweepBlobs(p.Records, r)
+	r.Freed += u.sweepBlobs(append(slices.Clip(p.Records), p.Bases...), r)
 	for _, k := range p.Kernels {
 		remove := u.kernels.Remove
 		if k.Emulator {
@@ -318,6 +335,11 @@ func (u *Usage) sweepBlobs(removed []*image.Record, r *Report) int64 {
 			kept[img.ID()] = true
 		}
 	}
+	for _, rec := range u.Bases {
+		if rec.Image != nil && !gone[strings.ToLower(rec.Path)] {
+			kept[rec.ID()] = true
+		}
+	}
 	// A container keeps its image's, which commit builds on, even once
 	// the image is removed.
 	for _, c := range u.Containers {
@@ -363,8 +385,8 @@ func describe(cs []*container.Container) string {
 // prune removes the build cache with the rest.
 func (u *Usage) AndCache(p *Plan, all bool) *Plan {
 	c := u.BuildCache(all)
-	p.Cache, p.CacheVolumes = c.Cache, c.CacheVolumes
-	p.Layers = u.unrootedWith(p.Records, p.Cache, nil)
+	p.Cache, p.CacheVolumes, p.Bases = c.Cache, c.CacheVolumes, c.Bases
+	p.Layers = u.unrootedWith(append(slices.Clip(p.Records), p.Bases...), p.Cache, nil)
 	return p
 }
 

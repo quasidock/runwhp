@@ -325,6 +325,69 @@ func TestEnsurePlatform(t *testing.T) {
 	}
 }
 
+// TestEnsureBase takes bases of another platform than the tag's into base
+// records, leaving the tag as it is.
+func TestEnsureBase(t *testing.T) {
+	host, requests := testRegistry(t)
+	ctx := context.Background()
+	ref := host + "/test/multi:1"
+	imgs := pushIndex(t, ref, "linux/amd64", "linux/arm64/v8")
+	s := Open(t.TempDir())
+	arm64, _ := platform.Parse("linux/arm64")
+	amd64 := platform.Default
+	digest := func(p string) string { d, _ := imgs[p].Digest(); return d.String() }
+
+	// Another platform's, with no tag: a base record, and no tag.
+	img, err := s.EnsureBase(ctx, ref, PullMissing, arm64)
+	if err != nil || img.Digest != digest("linux/arm64/v8") {
+		t.Fatalf("arm64 base: %v", err)
+	}
+	if _, err := s.Get(ref); !errors.Is(err, ErrNotPresent) {
+		t.Errorf("an arm64 base made a tag: %v", err)
+	}
+	if bs, _ := s.Bases(); len(bs) != 1 || !bs[0].Complete {
+		t.Errorf("bases: %v", bs)
+	}
+	if recs, _ := s.List(); len(recs) != 0 {
+		t.Errorf("List lists bases: %v", recs)
+	}
+	before := requests.Load()
+	if img, err := s.EnsureBase(ctx, ref, PullMissing, arm64); err != nil || img.Digest != digest("linux/arm64/v8") || requests.Load() != before {
+		t.Errorf("arm64 base again: %v", err)
+	}
+	// The host's, with no tag: pulled into the tag, as builds always have.
+	if img, err := s.EnsureBase(ctx, ref, PullMissing, amd64); err != nil || img.Digest != digest("linux/amd64") {
+		t.Errorf("amd64 base: %v", err)
+	}
+	if img, err := s.Get(ref); err != nil || img.Digest != digest("linux/amd64") {
+		t.Errorf("the amd64 base's tag: %v", err)
+	}
+	// The tag of arm64: an amd64 build's base is a record of its own, and
+	// an arm64 build's is the tag's.
+	if _, err := s.PullPlatform(ctx, ref, &arm64); err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(filepath.Join(s.Root, "bases"))
+	if img, err := s.EnsureBase(ctx, ref, PullMissing, amd64); err != nil || img.Digest != digest("linux/amd64") {
+		t.Errorf("amd64 base, the tag arm64: %v", err)
+	}
+	if img, _ := s.Get(ref); img == nil || img.Digest != digest("linux/arm64/v8") {
+		t.Error("an amd64 base moved the arm64 tag")
+	}
+	if img, err := s.EnsureBase(ctx, ref, PullNever, arm64); err != nil || img.Digest != digest("linux/arm64/v8") {
+		t.Errorf("arm64 base from the tag: %v", err)
+	}
+	// Never, with no base record of the platform.
+	riscv, _ := platform.Parse("linux/riscv64")
+	var pe *PlatformError
+	if _, err := s.EnsureBase(ctx, ref, PullNever, riscv); !errors.As(err, &pe) {
+		t.Errorf("riscv64 base, never: %v", err)
+	}
+	if _, err := s.EnsureBase(ctx, ref, PullMissing, riscv); err == nil || !strings.Contains(err.Error(), "no matching manifest for linux/riscv64") {
+		t.Errorf("riscv64 base: %v", err)
+	}
+}
+
 func TestLayerDigestMismatch(t *testing.T) {
 	s := Open(t.TempDir())
 	var buf bytes.Buffer

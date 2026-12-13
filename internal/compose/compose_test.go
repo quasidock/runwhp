@@ -342,6 +342,39 @@ services:
 	}
 }
 
+// A build is for the service's platform alone, which build.platforms must
+// list if it lists any; else for build.platforms, as Docker Compose's.
+func TestBuildPlatforms(t *testing.T) {
+	files := map[string]string{"compose.yaml": `
+services:
+  one: {image: a, build: {context: ., platforms: [linux/arm64]}}
+  two: {image: b, build: {context: ., platforms: [linux/amd64, linux/arm64]}}
+  pick: {image: c, platform: linux/arm64, build: {context: ., platforms: [linux/amd64, linux/arm64]}}
+  plain: {image: d, build: .}
+`}
+	p, _ := project(t, files, LoadOptions{})
+	var pr Problems
+	for name, want := range map[string][]string{"one": {"linux/arm64"}, "two": {"linux/amd64", "linux/arm64"}, "pick": {"linux/arm64"}, "plain": nil} {
+		b := TranslateBuild(p, p.Services[name], &pr)
+		if !slices.Equal(b.Platforms, want) || b.PlatformErr != "" {
+			t.Errorf("%s: platforms %q (%s), want %q", name, b.Platforms, b.PlatformErr, want)
+		}
+	}
+	if err := pr.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	files[".env"] = "DOCKER_DEFAULT_PLATFORM=linux/riscv64\n"
+	p, _ = project(t, files, LoadOptions{})
+	if b := TranslateBuild(p, p.Services["plain"], &pr); !slices.Equal(b.Platforms, []string{"linux/riscv64"}) {
+		t.Errorf("DOCKER_DEFAULT_PLATFORM: platforms %q", b.Platforms)
+	}
+	b := TranslateBuild(p, p.Services["one"], &pr)
+	if want := `service "one" build.platforms does not support value set by DOCKER_DEFAULT_PLATFORM: linux/riscv64`; b.PlatformErr != want {
+		t.Errorf("DOCKER_DEFAULT_PLATFORM outside build.platforms: %q", b.PlatformErr)
+	}
+}
+
 func TestRefused(t *testing.T) {
 	p, _ := project(t, map[string]string{"compose.yaml": `
 services:

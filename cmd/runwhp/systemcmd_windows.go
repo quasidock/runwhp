@@ -67,7 +67,7 @@ func summarize(u *gc.Usage) []dfRow {
 		}
 	}
 	for _, l := range u.Layers {
-		if l.Used() || len(l.Cache) == 0 {
+		if l.Used() || !cached(l) {
 			images.Size += l.Size
 		}
 	}
@@ -101,14 +101,16 @@ func summarize(u *gc.Usage) []dfRow {
 			kernels.Reclaimable += k.Size
 		}
 	}
-	cache := dfRow{Type: "Build Cache", Total: len(u.Cache)}
+	// Base records count as the build cache, as BuildKit's content store
+	// holds a build's bases.
+	cache := dfRow{Type: "Build Cache", Total: len(u.Cache) + len(u.Bases)}
 	for _, e := range u.Cache {
 		if !e.Dangling() {
 			cache.Active++
 		}
 	}
 	for _, l := range u.Layers {
-		if !l.Used() && len(l.Cache) > 0 {
+		if !l.Used() && cached(l) {
 			cache.Size += l.Size
 		}
 	}
@@ -124,6 +126,10 @@ func summarize(u *gc.Usage) []dfRow {
 	}
 	return []dfRow{images, containers, volumes, kernels, cache}
 }
+
+// cached reports whether the build cache, or a build's base record, lists
+// l.
+func cached(l *gc.Layer) bool { return len(l.Cache) > 0 || len(l.Bases) > 0 }
 
 // reclaimable writes a reclaimable size with its share of the whole, as
 // docker system df does.

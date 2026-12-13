@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -183,7 +184,14 @@ func buildRequestOf(ctx context.Context, root string, b *compose.Build, noCache,
 			closeAll() // done is nil by then
 		}
 	}()
-	opts := build.Options{Target: b.Target, NoCache: b.NoCache || noCache, NoNetwork: b.NoNetwork, Hosts: b.Hosts,
+	if b.PlatformErr != "" {
+		return buildRequest{}, nil, errors.New(b.PlatformErr)
+	}
+	plat, err := buildPlatform(b.Platforms...)
+	if err != nil {
+		return buildRequest{}, nil, err
+	}
+	opts := build.Options{Target: b.Target, NoCache: b.NoCache || noCache, NoNetwork: b.NoNetwork, Hosts: b.Hosts, Platform: plat,
 		BuildArgs: b.Args, Labels: b.Labels, Secrets: map[string]build.Secret{}}
 	if opts.Labels == nil {
 		opts.Labels = map[string]string{}

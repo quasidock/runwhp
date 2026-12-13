@@ -4,9 +4,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
@@ -28,6 +31,44 @@ func runPlatform(flag string) (*ocispec.Platform, error) {
 		flag = os.Getenv(defaultPlatformEnv)
 	}
 	return parsePlatform(flag)
+}
+
+// errMultiPlatform is buildx's refusal of a build for several platforms
+// with Docker's own image store, word for word.
+var errMultiPlatform = errors.New("Multi-platform build is not supported for the docker driver.\n" +
+	"Switch to a different driver, or turn on the containerd image store, and try again.\n" +
+	"Learn more at https://docs.docker.com/go/build-multi-platform/")
+
+// buildPlatform is the one platform of a build for platforms, each of
+// which may be a comma-separated list, as buildx's --platform takes them;
+// nil for none. Several fail with errMultiPlatform, as runwhp's store, as
+// Docker's own, holds one platform per tag.
+func buildPlatform(platforms ...string) (*ocispec.Platform, error) {
+	var ps []ocispec.Platform
+	for _, list := range platforms {
+		for s := range strings.SplitSeq(list, ",") {
+			if s = strings.TrimSpace(s); s == "" {
+				continue
+			}
+			p, err := platform.Parse(s)
+			if err != nil {
+				return nil, err
+			}
+			if p.OS != "linux" {
+				return nil, fmt.Errorf("platform %s is not supported: runwhp builds linux images only", s)
+			}
+			if !slices.ContainsFunc(ps, func(q ocispec.Platform) bool { return platform.Format(q) == platform.Format(p) }) {
+				ps = append(ps, p)
+			}
+		}
+	}
+	switch len(ps) {
+	case 0:
+		return nil, nil
+	case 1:
+		return &ps[0], nil
+	}
+	return nil, errMultiPlatform
 }
 
 // resolvePlatform records the image's platform in cfg, and for one the

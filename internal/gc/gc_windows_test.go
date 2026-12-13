@@ -708,3 +708,39 @@ func TestBuildCache(t *testing.T) {
 		t.Errorf("after builder prune -a: %d entries, %d volumes, layers %v", len(u.Cache), len(u.CacheVolumes), u.Layers)
 	}
 }
+
+// TestBases keeps a build's base records' layers from image prunes, and
+// builder prune -a removes them.
+func TestBases(t *testing.T) {
+	f := &fixture{t, testRoot(t)}
+	arm, shared := f.layer("arm base", 64<<10), f.layer("shared", 64<<10)
+	f.image("alpine:3.20", "amd", shared)
+	// A base record, as EnsureBase writes one.
+	cfg, _ := json.Marshal(map[string]any{"architecture": "arm64", "os": "linux",
+		"rootfs": map[string]any{"type": "layers", "diff_ids": []string{arm, shared}}})
+	rec, _ := json.Marshal(&image.Image{Ref: "index.docker.io/library/alpine:3.20", Digest: digestOf("arm manifest"), ConfigDigest: digestOf(string(cfg)), Config: cfg})
+	os.MkdirAll(filepath.Join(f.root, "bases"), 0o755)
+	os.WriteFile(filepath.Join(f.root, "bases", strings.Repeat("b", 64)+".json"), rec, 0o644)
+
+	u := load(t, f.root)
+	if len(u.Bases) != 1 || !u.Layers[arm].Rooted() || u.Layers[arm].Used() || len(u.Images) != 1 {
+		t.Fatalf("bases %v, images %d", u.Bases, len(u.Images))
+	}
+	if p := u.Unused(); len(p.Layers) != 0 {
+		t.Errorf("image prune -a removes %q", diffIDs(p.Layers))
+	}
+	if p := u.BuildCache(false); len(p.Bases) != 0 || len(p.Layers) != 0 {
+		t.Errorf("builder prune removes bases %v, layers %q", p.Bases, diffIDs(p.Layers))
+	}
+	p := u.BuildCache(true)
+	if len(p.Bases) != 1 || !slices.Equal(diffIDs(p.Layers), []string{arm}) {
+		t.Errorf("builder prune -a: bases %v, layers %q", p.Bases, diffIDs(p.Layers))
+	}
+	if r := u.Apply(p); len(r.Errors) > 0 || !slices.Equal(r.Deleted, []string{arm}) || len(r.Untagged) != 0 {
+		t.Errorf("report %+v", r)
+	}
+	u = load(t, f.root)
+	if len(u.Bases) != 0 || u.Layers[arm] != nil || u.Layers[shared] == nil {
+		t.Errorf("after builder prune -a: bases %v, layers %v", u.Bases, u.Layers)
+	}
+}

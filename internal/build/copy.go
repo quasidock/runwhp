@@ -240,7 +240,7 @@ func (b *builder) dispatchCopy(ctx context.Context, s *stage, c copyCmd) (err er
 		srcKey = "stage:" + c.from.key
 		sourceLayers = layersOf(c.from.img)
 	case c.fromImage != "":
-		id, raw, err := b.w.Image(ctx, c.fromImage)
+		id, raw, err := b.w.Image(ctx, c.fromImage, s.platform)
 		if err != nil {
 			return err
 		}

@@ -248,26 +248,7 @@ func (s *Store) Get(ref string) (*Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := storefile.Read(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrNotPresent
-	} else if err != nil {
-		return nil, err
-	}
-	var img Image
-	if err := json.Unmarshal(data, &img); err != nil {
-		return nil, fmt.Errorf("image record for %s: %w", ref, err)
-	}
-	layers, err := img.Layers()
-	if err != nil {
-		return nil, err
-	}
-	for _, d := range layers {
-		if !s.Layers.Has(d) {
-			return nil, ErrNotPresent
-		}
-	}
-	return &img, nil
+	return s.getAt(path, ref)
 }
 
 // Ensure returns the image, pulling it as the policy allows.
@@ -327,6 +308,12 @@ func (s *Store) Pull(ctx context.Context, ref string) (*Image, error) {
 // platform, as Docker pulls it. It converts any layers not yet in the layer
 // store, and records the image under ref, in place of what ref named.
 func (s *Store) PullPlatform(ctx context.Context, ref string, want *ocispec.Platform) (*Image, error) {
+	return s.pull(ctx, ref, want, "")
+}
+
+// pull is PullPlatform, recording the image at the record file at, or
+// under ref if at is empty.
+func (s *Store) pull(ctx context.Context, ref string, want *ocispec.Platform, at string) (*Image, error) {
 	r, err := normalize(ref)
 	if err != nil {
 		return nil, err
@@ -419,7 +406,10 @@ func (s *Store) PullPlatform(ctx context.Context, ref string, want *ocispec.Plat
 	if err := s.PutBlob(img.ConfigDigest, raw); err != nil {
 		return nil, fmt.Errorf("pulling %s: configuration: %w", r.Name(), err)
 	}
-	if err := s.writeRecord(r, img); err != nil {
+	if at == "" {
+		at = s.recordPath(r)
+	}
+	if err := s.writeRecordAt(at, img); err != nil {
 		return nil, err
 	}
 	s.event(PullEvent{Phase: PullDigest, Digest: img.Digest})
@@ -534,10 +524,6 @@ func (s *Store) knownSource(repo name.Repository, l v1.Layer, diffID string) {
 			return
 		}
 	}
-}
-
-func (s *Store) writeRecord(r name.Reference, img *Image) error {
-	return s.writeRecordAt(s.recordPath(r), img)
 }
 
 func (s *Store) writeRecordAt(path string, img *Image) error {

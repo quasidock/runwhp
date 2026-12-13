@@ -17,6 +17,7 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
+	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/quasidock/runwhp/internal/rootfs"
 )
@@ -160,7 +161,7 @@ func (b *builder) runMounts(ctx context.Context, s *stage, c *instructions.RunCo
 			if src != (fromSource{}) {
 				// As BuildKit's: a cache the source fills, with its owner
 				// and mode, which lasts the build.
-				seed, skey, err := b.mountSource(ctx, src, m.Source, true)
+				seed, skey, err := b.mountSource(ctx, src, m.Source, true, s.platform)
 				if err != nil {
 					return nil, nil, nil, err
 				}
@@ -185,7 +186,7 @@ func (b *builder) runMounts(ctx context.Context, s *stage, c *instructions.RunCo
 			if target == "" {
 				return nil, nil, nil, errors.New("mount type bind requires a target")
 			}
-			bm, skey, err := b.mountSource(ctx, src, m.Source, m.ReadOnly)
+			bm, skey, err := b.mountSource(ctx, src, m.Source, m.ReadOnly, s.platform)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -277,13 +278,13 @@ func (b *builder) runMounts(ctx context.Context, s *stage, c *instructions.RunCo
 // step throws away, with no target yet; and its part of the step's key. A
 // stage or an image is a layers mount of its layers; a directory, the
 // build's context without from=, a host bind.
-func (b *builder) mountSource(ctx context.Context, src fromSource, source string, readOnly bool) (Mount, string, error) {
+func (b *builder) mountSource(ctx context.Context, src fromSource, source string, readOnly bool, plat ocispecs.Platform) (Mount, string, error) {
 	p := path.Clean("/" + source)
 	switch {
 	case src.stage != nil:
 		return Mount{Kind: "layers", Source: p, Layers: layersOf(src.stage.img), ReadOnly: readOnly}, "stage:" + src.stage.key, nil
 	case src.image != "":
-		id, raw, err := b.w.Image(ctx, src.image)
+		id, raw, err := b.w.Image(ctx, src.image, plat)
 		if err != nil {
 			return Mount{}, "", err
 		}

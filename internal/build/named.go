@@ -85,7 +85,7 @@ func (b *builder) localBase(s *stage) error {
 	if err := b.cache.Put(entry); err != nil {
 		return err
 	}
-	s.img = emptyImage()
+	s.img = emptyImage(s.platform)
 	created := entry.Created
 	h := ocispecs.History{CreatedBy: msg, Comment: exporterComment, Created: &created}
 	if entry.DiffID == "" {

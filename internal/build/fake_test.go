@@ -24,6 +24,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/rootfs"
 )
 
@@ -177,6 +178,8 @@ type fakeWorker struct {
 	fail string
 	// source is what Open serves.
 	source *fakeRoot
+	// asked are Image's calls.
+	asked []string
 }
 
 func newFakeWorker() *fakeWorker {
@@ -197,8 +200,19 @@ func newFakeWorker() *fakeWorker {
 	return w
 }
 
-func (w *fakeWorker) Image(_ context.Context, ref string) (string, []byte, error) {
-	img, ok := w.images[ref]
+// Image serves ref's image of platform p: one added as ref@P, else ref's if
+// it is of p. Each call is recorded in asked, as "ref P".
+func (w *fakeWorker) Image(_ context.Context, ref string, p ocispecs.Platform) (string, []byte, error) {
+	w.mu.Lock()
+	w.asked = append(w.asked, ref+" "+platform.Format(p))
+	w.mu.Unlock()
+	img, ok := w.images[ref+"@"+platform.Format(p)]
+	if !ok {
+		img, ok = w.images[ref]
+		if ok && platform.Format(platform.Normalize(ocispecs.Platform{OS: img.OS, Architecture: img.Architecture, Variant: img.Variant})) != platform.Format(p) {
+			return "", nil, fmt.Errorf("%s: no image for %s", ref, platform.Format(p))
+		}
+	}
 	if !ok {
 		return "", nil, fmt.Errorf("%s: no such image", ref)
 	}

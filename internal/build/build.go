@@ -46,6 +46,7 @@ import (
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/buildtrace"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/rootfs"
 )
 
@@ -53,8 +54,9 @@ import (
 // marks them.
 const historyComment = "buildkit.dockerfile.v0"
 
-// Platform is the only platform runwhp builds for.
-var Platform = ocispecs.Platform{OS: "linux", Architecture: "amd64"}
+// hostPlatform is the platform a build is for unless Options.Platform
+// names another, and its steps' BUILDPLATFORM.
+var hostPlatform = platform.Default
 
 // DefaultPath is the PATH an image without one gets, as BuildKit gives it.
 const DefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -93,6 +95,8 @@ type Options struct {
 	// --from reads its source from a worker of its own. 0 or 1 builds a
 	// stage at a time.
 	Workers int
+	// Platform is --platform's, the image's platform; nil for the host's.
+	Platform *ocispecs.Platform
 }
 
 // Secret is a RUN --mount=type=secret's source: a file on the host.
@@ -143,6 +147,9 @@ type Step struct {
 	Layers []string
 	Fill   func(ctx context.Context, r Root) error
 	Run    *Process
+	// Platform is the stage's: a Run of another than the host's runs
+	// under emulation.
+	Platform ocispecs.Platform
 	// Build, if set, makes the layer on the host instead, with no guest:
 	// COPY --link's, which does not depend on the layers below it.
 	Build func(ctx context.Context) (Layer, error)
@@ -200,8 +207,8 @@ func (e *ExitError) Error() string { return fmt.Sprintf("exit code: %d", e.Code)
 // Worker does what needs a guest or the image store.
 type Worker interface {
 	// Image returns the ID and configuration blob of the image ref names,
-	// pulling it as the build's pull policy says.
-	Image(ctx context.Context, ref string) (id string, config []byte, err error)
+	// of platform p, pulling it as the build's pull policy says.
+	Image(ctx context.Context, ref string, p ocispecs.Platform) (id string, config []byte, err error)
 	// HasLayer reports whether the store holds the layer diffID.
 	HasLayer(diffID string) bool
 	// Step runs s, and returns the layer it made.
@@ -223,6 +230,7 @@ type builder struct {
 	o        Options
 	w        Worker
 	cache    Cache
+	target   ocispecs.Platform // the image's platform, normalized
 	now      func() time.Time
 	shlex    *shell.Lex
 	lint     *linter.Linter
@@ -253,7 +261,11 @@ type stage struct {
 	index int
 	name  string // as progress shows it; empty in a one-stage build
 	base  *stage // the stage FROM names, if any
-	img   dockerspec.DockerOCIImage
+	// platform is the stage's: FROM --platform's, else its base stage's,
+	// else the build's; normalized.
+	platform    ocispecs.Platform
+	platformSet bool
+	img         dockerspec.DockerOCIImage
 	// baseHistory is how much of img's history is its base image's.
 	baseHistory int
 	key         string   // the state's cache key
@@ -316,7 +328,10 @@ type pendingDir struct {
 
 // Build builds the image o describes.
 func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, error) {
-	b := &builder{o: o, w: w, cache: cache, now: o.Now, usedArgs: map[string]bool{}}
+	b := &builder{o: o, w: w, cache: cache, now: o.Now, usedArgs: map[string]bool{}, target: hostPlatform}
+	if o.Platform != nil {
+		b.target = platform.Normalize(*o.Platform)
+	}
 	if b.now == nil {
 		b.now = time.Now
 	}
@@ -415,9 +430,10 @@ func (e *LocatedError) Excerpt() string {
 // first FROM, with --build-arg's values.
 func (b *builder) args(metaArgs []instructions.ArgCommand) error {
 	g := &envList{}
+	bp, tp := hostPlatform, b.target
 	for _, kv := range [][2]string{
-		{"BUILDPLATFORM", "linux/amd64"}, {"BUILDOS", "linux"}, {"BUILDOSVERSION", ""}, {"BUILDARCH", "amd64"}, {"BUILDVARIANT", ""},
-		{"TARGETPLATFORM", "linux/amd64"}, {"TARGETOS", "linux"}, {"TARGETOSVERSION", ""}, {"TARGETARCH", "amd64"}, {"TARGETVARIANT", ""},
+		{"BUILDPLATFORM", platform.Format(bp)}, {"BUILDOS", bp.OS}, {"BUILDOSVERSION", bp.OSVersion}, {"BUILDARCH", bp.Architecture}, {"BUILDVARIANT", bp.Variant},
+		{"TARGETPLATFORM", platform.Format(tp)}, {"TARGETOS", tp.OS}, {"TARGETOSVERSION", tp.OSVersion}, {"TARGETARCH", tp.Architecture}, {"TARGETVARIANT", tp.Variant},
 		{"TARGETSTAGE", cmpOr(b.o.Target, "default")},
 	} {
 		v := kv[1]
@@ -482,14 +498,20 @@ func (b *builder) plan(stages []instructions.Stage) (*stage, error) {
 		if name == "" {
 			return nil, parser.WithLocation(fmt.Errorf("base name (%s) should not be blank", st.BaseName), st.Location)
 		}
+		stagePlatform, platformSet := b.target, false
 		if st.Platform != "" {
-			p, err := b.expand(st.Platform, b.global)
+			word, err := b.expand(st.Platform, b.global)
 			if err != nil {
 				return nil, parser.WithLocation(err, st.Location)
 			}
-			if p != "linux/amd64" && p != "linux/x86_64" {
-				return nil, parser.WithLocation(fmt.Errorf("platform %s is not supported: runwhp builds linux/amd64 only", p), st.Location)
+			p, err := platform.Parse(word)
+			if err != nil {
+				return nil, parser.WithLocation(fmt.Errorf("failed to parse platform %s: %w", word, err), st.Location)
 			}
+			if p.OS != "linux" {
+				return nil, parser.WithLocation(fmt.Errorf("platform %s is not supported: runwhp builds linux images only", word), st.Location)
+			}
+			stagePlatform, platformSet = platform.Normalize(p), true
 		}
 		// A named context stands for a stage, or an image, of its name.
 		nc, isNamed := b.named(name)
@@ -503,7 +525,7 @@ func (b *builder) plan(stages []instructions.Stage) (*stage, error) {
 			name = nc.Image
 		}
 		st.BaseName = name
-		s := &stage{inst: st, index: i, name: st.Name}
+		s := &stage{inst: st, index: i, name: st.Name, platform: stagePlatform, platformSet: platformSet}
 		if st.Name == "" {
 			s.name = fmt.Sprintf("stage-%d", i)
 		}
@@ -513,7 +535,8 @@ func (b *builder) plan(stages []instructions.Stage) (*stage, error) {
 		case isNamed:
 		default:
 			if base, ok := b.stageNamed(name); ok {
-				s.base = base
+				// A stage FROM a stage is of its platform, as BuildKit's.
+				s.base, s.platform = base, base.platform
 			}
 		}
 		b.stages = append(b.stages, s)
@@ -637,17 +660,18 @@ func (b *builder) resolve(ctx context.Context, target *stage) error {
 				continue
 			}
 			if s.inst.BaseName == "scratch" {
-				s.img = emptyImage()
-				s.key = digestString("scratch")
+				s.img = emptyImage(s.platform)
+				s.key = b.platformKey(s.platform, digestString("scratch"))
 				continue
 			}
 			if s.local != nil {
 				if err := b.localBase(s); err != nil {
 					return parser.WithLocation(err, s.inst.Location)
 				}
+				s.key = b.platformKey(s.platform, s.key)
 				continue
 			}
-			id, raw, err := b.w.Image(ctx, s.inst.BaseName)
+			id, raw, err := b.w.Image(ctx, s.inst.BaseName, s.platform)
 			if err != nil {
 				return parser.WithLocation(err, s.inst.Location)
 			}
@@ -711,10 +735,21 @@ func (b *builder) onBuild(s *stage, triggers []string) (bool, error) {
 	return newDeps, nil
 }
 
-// emptyImage is scratch's configuration, as BuildKit makes it.
-func emptyImage() dockerspec.DockerOCIImage {
+// platformKey is key for a stage of platform p: as it is for the host's
+// platform, so that caches from before builds took platforms stay valid,
+// and else with the platform in it.
+func (b *builder) platformKey(p ocispecs.Platform, key string) string {
+	if platform.Format(p) == platform.Format(hostPlatform) {
+		return key
+	}
+	return digestString(key, "platform", platform.Format(p))
+}
+
+// emptyImage is scratch's configuration, of platform p, as BuildKit makes
+// it.
+func emptyImage(p ocispecs.Platform) dockerspec.DockerOCIImage {
 	var img dockerspec.DockerOCIImage
-	img.OS, img.Architecture = Platform.OS, Platform.Architecture
+	img.OS, img.Architecture, img.Variant = p.OS, p.Architecture, p.Variant
 	img.RootFS.Type = "layers"
 	img.Config.WorkingDir = "/"
 	img.Config.Env = []string{"PATH=" + DefaultPath}
@@ -1065,6 +1100,7 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 	if step == nil {
 		step = &Step{}
 	}
+	step.Platform = s.platform
 	pending := s.pending
 	s.pending = nil
 	parts := append([]string{s.key, "layer", msg}, key...)
@@ -1153,7 +1189,13 @@ func (b *builder) finish(target *stage) ([]byte, error) {
 		}
 		maps.Copy(img.Config.Labels, b.o.Labels)
 	}
-	img.OS, img.Architecture = Platform.OS, Platform.Architecture
+	// As BuildKit's: the image is of the platform the build names, else of
+	// its target stage's.
+	p := target.platform
+	if b.o.Platform != nil {
+		p = b.target
+	}
+	img.OS, img.Architecture, img.Variant = p.OS, p.Architecture, p.Variant
 	img.RootFS.Type = "layers"
 	img.History = normalizeHistory(img.History, target.baseHistory, b.epoch)
 	img.Created = nil

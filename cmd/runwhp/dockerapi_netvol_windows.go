@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/quasidock/runwhp/internal/dockerapi"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/network"
+	"github.com/quasidock/runwhp/internal/platform"
 	"github.com/quasidock/runwhp/internal/volume"
 )
 
@@ -505,6 +507,14 @@ func (s *apiServer) getSystemDF(w http.ResponseWriter, r *http.Request) error {
 			rec := build.CacheRecord{ID: e.Key, Type: "regular", Description: e.CreatedBy, InUse: !e.Dangling(), CreatedAt: e.Created, LastUsedAt: &e.Used, UsageCount: 1}
 			if e.Layer != nil {
 				rec.Size = e.Layer.Size
+			}
+			du.Items = append(du.Items, rec)
+		}
+		for _, b := range u.Bases {
+			rec := build.CacheRecord{ID: strings.TrimSuffix(filepath.Base(b.Path), ".json"), Type: "regular", LastUsedAt: &b.Pulled, CreatedAt: b.Pulled}
+			if b.Image != nil {
+				p := b.Platform()
+				rec.Description = "pulled from " + b.Ref + " (" + platform.Format(p) + ")"
 			}
 			du.Items = append(du.Items, rec)
 		}

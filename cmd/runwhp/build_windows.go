@@ -57,7 +57,9 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
                          write the image's files to a directory, or a tar
                          (- for stdout), and record no image unless
                          type=image is asked too (repeatable)
-      --platform P       linux/amd64, the only one
+      --platform P       the image's platform, as os/arch[/variant]; the
+                         host's, or DOCKER_DEFAULT_PLATFORM's, by default.
+                         RUN steps of another run under QEMU
   -m, --memory SIZE      each RUN step's memory; half this machine's by default
       --cpus N           each RUN step's vCPUs; the host's, up to 4, by default
       --progress MODE    plain (the default), auto, or quiet, as -q
@@ -108,9 +110,13 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		errorf("--progress %s: want plain, auto or quiet", *progressMode)
 		return 2
 	}
-	if p := strings.ToLower(*platform); p != "" && p != "linux/amd64" && p != "linux/x86_64" {
-		errorf("--platform %s: runwhp builds linux/amd64 only", *platform)
-		return 2
+	if *platform == "" {
+		*platform = os.Getenv(defaultPlatformEnv)
+	}
+	targetPlatform, err := buildPlatform(*platform)
+	if err != nil {
+		errorf("%v", err)
+		return 1
 	}
 	var noNetwork bool
 	switch *network {
@@ -121,7 +127,7 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		errorf("--network %s: want default, host or none", *network)
 		return 2
 	}
-	opts := build.Options{Target: *target, NoCache: *noCache, NoNetwork: noNetwork, Hosts: hosts,
+	opts := build.Options{Target: *target, NoCache: *noCache, NoNetwork: noNetwork, Hosts: hosts, Platform: targetPlatform,
 		BuildArgs: map[string]string{}, Labels: map[string]string{}, Secrets: map[string]build.Secret{}}
 	for _, a := range buildArgs {
 		k, v, ok := strings.Cut(a, "=")

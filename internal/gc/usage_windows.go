@@ -44,6 +44,9 @@ type Usage struct {
 	// --mount=type=cache volumes.
 	Cache        []*CacheEntry
 	CacheVolumes []*Volume
+	// Bases are the base records builds of other platforms keep, which
+	// root their layers as the build cache does.
+	Bases []*image.Record
 
 	images    *image.Store
 	kernels   *kernel.Store
@@ -66,10 +69,11 @@ type Layer struct {
 	Images     []*Image
 	Containers []*container.Container
 	Cache      []*CacheEntry
+	Bases      []*image.Record
 }
 
 // Rooted reports whether anything lists the layer.
-func (l *Layer) Rooted() bool { return l.Used() || len(l.Cache) > 0 }
+func (l *Layer) Rooted() bool { return l.Used() || len(l.Cache) > 0 || len(l.Bases) > 0 }
 
 // Used reports whether an image or a container lists the layer.
 func (l *Layer) Used() bool { return len(l.Images) > 0 || len(l.Containers) > 0 }
@@ -235,6 +239,22 @@ func Load(root string) (*Usage, error) {
 			ce.Layer.Cache = append(ce.Layer.Cache, ce)
 		}
 		u.Cache = append(u.Cache, ce)
+	}
+	bases, err := u.images.Bases()
+	if err != nil {
+		return nil, err
+	}
+	for _, rec := range bases {
+		u.Bases = append(u.Bases, rec)
+		if rec.Image == nil {
+			continue
+		}
+		layers, _ := rec.Layers()
+		for _, d := range layers {
+			if l := u.Layers[d]; l != nil {
+				l.Bases = append(l.Bases, rec)
+			}
+		}
 	}
 	cvs, err := volume.Open(cache.VolumeRoot()).List()
 	if err != nil {

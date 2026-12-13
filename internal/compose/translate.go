@@ -605,6 +605,13 @@ type Build struct {
 	// After are the services whose images Contexts name, built first.
 	After []string
 	Tags  []string // the image's names: the service's image first
+	// Platforms are the platforms to build for, as Docker Compose picks
+	// them: the service's, or DOCKER_DEFAULT_PLATFORM's, alone; else
+	// build.platforms. None is the host's.
+	Platforms []string
+	// PlatformErr, if set, fails the build: the service's platform is not
+	// among build.platforms, in Docker Compose's words.
+	PlatformErr string
 }
 
 // TranslateBuild is how to build a service's image, or nil if it has no
@@ -644,10 +651,14 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 	if len(bc.CacheTo) > 0 {
 		refuse("cache_to")
 	}
-	for _, pl := range bc.Platforms {
-		if pl = strings.ToLower(pl); pl != "linux/amd64" && pl != "linux/x86_64" {
-			refuse("platform " + pl)
+	// As Docker Compose's prepareProjectForBuild: the service's platform
+	// alone, which build.platforms must list if it lists any.
+	b.Platforms = slices.Clone(bc.Platforms)
+	if sp := ServicePlatform(p, s); sp != "" {
+		if len(bc.Platforms) > 0 && !slices.Contains(bc.Platforms, sp) {
+			b.PlatformErr = fmt.Sprintf("service %q build.platforms does not support value set by DOCKER_DEFAULT_PLATFORM: %s", s.Name, sp)
 		}
+		b.Platforms = []string{sp}
 	}
 	if n := bc.Network; n != "" && n != "default" && n != "host" && n != "none" {
 		refuse("network " + n)
