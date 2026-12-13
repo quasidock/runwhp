@@ -262,6 +262,7 @@ type imageInfo struct {
 	Size         int64
 	Os           string
 	Architecture string
+	Variant      string `json:",omitempty"`
 	Config       any
 	RootFS       struct {
 		Type   string
@@ -323,7 +324,7 @@ func cmdImageInspect(args []string, stdout io.Writer) int {
 			continue
 		}
 		info.Created, info.Pulled, info.Size = img.Created(), img.Pulled, img.Size
-		info.Os, info.Architecture, info.Config = cf.OS, cf.Architecture, cf.Config
+		info.Os, info.Architecture, info.Variant, info.Config = cf.OS, cf.Architecture, cf.Variant, cf.Config
 		info.RootFS.Type = cf.RootFS.Type
 		for _, h := range cf.RootFS.DiffIDs {
 			info.RootFS.Layers = append(info.RootFS.Layers, h.String())
