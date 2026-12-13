@@ -548,13 +548,19 @@ func TestDockerComposeWatch(t *testing.T) {
 		"src/a.txt":  "one\n",
 		"src/b.txt":  "bee\n",
 	})
+	// Compose's watch locks the project with a file of its PID in its
+	// runtime folder, by default the user's LocalAppData\docker-compose,
+	// which it leaves when killed, as the test ends it: a later run whose
+	// stale PID Windows has given another process would be refused. The
+	// test's Compose has a folder of its own.
+	runtimeDir := "XDG_RUNTIME_DIR=" + t.TempDir()
 	compose := func(args ...string) result {
 		t.Helper()
-		return d.run(dir, nil, d.docker, append([]string{"compose", "-p", "rwcw"}, args...)...)
+		return d.run(dir, []string{runtimeDir}, d.docker, append([]string{"compose", "-p", "rwcw"}, args...)...)
 	}
 	t.Cleanup(func() { compose("down", "-t", "0") })
 	cmd := exec.Command(d.docker, "compose", "-p", "rwcw", "watch")
-	cmd.Dir, cmd.Env = dir, d.env()
+	cmd.Dir, cmd.Env = dir, append(d.env(), runtimeDir)
 	w := startBackground(t, cmd)
 	w.waitOutput("Watch enabled", 180*time.Second)
 	cat := func(path string) (bool, string) {
