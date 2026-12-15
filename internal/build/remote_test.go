@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -255,6 +256,41 @@ func TestFetchURL(t *testing.T) {
 	r.Close()
 	if _, err := Fetch(context.Background(), srv.URL+"/nope.tar", FetchOptions{TempDir: t.TempDir()}); err == nil || err.Error() != "invalid response status 404" {
 		t.Errorf("a 404: %v", err)
+	}
+}
+
+// TestUpdateSubmodules has git's submodule update fail, and finds the
+// URLs synced and the update tried again, once.
+func TestUpdateSubmodules(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		fails int // updates that fail before one succeeds
+		want  string
+		ok    bool
+	}{
+		{"at once", 0, "update --depth=1", true},
+		{"deep", 1, "update --depth=1|update", true},
+		{"after a sync", 2, "update --depth=1|update|sync|update --depth=1", true},
+		{"never", 9, "update --depth=1|update|sync|update --depth=1|update", false},
+	} {
+		var calls []string
+		fails := c.fails
+		git := func(args ...string) ([]byte, error) {
+			call := args[1]
+			if slices.Contains(args, "--depth=1") {
+				call += " --depth=1"
+			}
+			calls = append(calls, call)
+			if call != "sync" && fails > 0 {
+				fails--
+				return nil, fmt.Errorf("git submodule: exit status 1")
+			}
+			return nil, nil
+		}
+		err := updateSubmodules(context.Background(), git)
+		if got := strings.Join(calls, "|"); got != c.want || (err == nil) != c.ok {
+			t.Errorf("%s: %s, %v", c.name, got, err)
+		}
 	}
 }
 

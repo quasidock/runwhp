@@ -261,12 +261,8 @@ func (r *Remote) fetchGit(ctx context.Context, s string, keepGitDir bool) error 
 		}
 	}
 	if !g.noSubmodules {
-		if _, err := git("submodule", "update", "-q", "--init", "--recursive", "--depth=1"); err != nil {
-			// A submodule's commit that is not its branch's head is not
-			// fetched by depth.
-			if _, err := git("submodule", "update", "-q", "--init", "--recursive"); err != nil {
-				return err
-			}
+		if err := updateSubmodules(ctx, git); err != nil {
+			return err
 		}
 	}
 	out, err := git("ls-files", "-s", "-z", "--recurse-submodules")
@@ -324,6 +320,33 @@ func (r *Remote) fetchGit(ctx context.Context, s string, keepGitDir bool) error 
 // gitTries is how many times a git command that could not write its
 // repository's config is run.
 const gitTries = 3
+
+// updateSubmodules checks out a cloned repository's submodules with git.
+func updateSubmodules(ctx context.Context, git func(args ...string) ([]byte, error)) error {
+	update := func() error {
+		if _, err := git("submodule", "update", "-q", "--init", "--recursive", "--depth=1"); err != nil {
+			// A submodule's commit that is not its branch's head is not
+			// fetched by depth.
+			_, err = git("submodule", "update", "-q", "--init", "--recursive")
+			return err
+		}
+		return nil
+	}
+	err := update()
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// Once in the e2e matrix, git took a submodule's relative URL against
+	// the repository's directory, as it does for a repository without an
+	// origin, though origin had just been fetched from: sync takes the
+	// URLs from .gitmodules and origin again, and the update is tried once
+	// more.
+	time.Sleep(250 * time.Millisecond)
+	if _, serr := git("submodule", "sync", "-q", "--recursive"); serr != nil {
+		return err
+	}
+	return update()
+}
 
 // heldConfig reports whether git's error says it could not write or lock
 // the repository's config. Under load, something holding the files git has
