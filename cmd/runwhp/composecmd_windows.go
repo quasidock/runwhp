@@ -56,6 +56,11 @@ Commands:
   port [--index N] SERVICE PORT    print the host address of a published port
   top [SERVICE...]                 list the processes of the running containers
   stats [flags] [SERVICE]          show what the containers use
+  cp [flags] SERVICE:SRC DEST      copy files out of a service's container, or into
+                                   its containers (and the other way round)
+  export [flags] SERVICE           write a tar of a service container's files
+  commit [flags] SERVICE [REPO]    make an image of a service's container
+  attach [flags] SERVICE           attach to a service's container
   ls [-a] [-q] [--format FMT]      list projects
   watch [flags] [SERVICE...]       bring the services up, then sync, restart or rebuild them
                                    as their develop.watch rules say when their files change
@@ -196,6 +201,14 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.cmdTop(rest)
 	case "stats":
 		return c.cmdStats(rest)
+	case "cp":
+		return c.cmdCp(rest)
+	case "export":
+		return c.cmdExport(rest)
+	case "commit":
+		return c.cmdCommit(rest)
+	case "attach":
+		return c.cmdAttach(rest)
 	case "ls":
 		return c.cmdLs(rest)
 	case "watch":
