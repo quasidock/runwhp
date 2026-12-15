@@ -61,6 +61,8 @@ type LoadOptions struct {
 	Warnings io.Writer
 	// OCI, if set, reads oci:// compose files and includes.
 	OCI *OCILoader
+	// Includes, if set, is told of the files each include: entry names.
+	Includes func(paths []string)
 }
 
 // Load reads a project as Docker Compose does: COMPOSE_FILE,
@@ -123,6 +125,16 @@ func projectOptions(o LoadOptions, extra ...cli.ProjectOptionsFn) (*cli.ProjectO
 		}
 		return cli.WithProfiles(profiles)(po)
 	})
+	if o.Includes != nil {
+		opts = append(opts, func(po *cli.ProjectOptions) error {
+			po.WithListeners(func(event string, metadata map[string]any) {
+				if paths, ok := metadata["path"].(types.StringList); event == "include" && ok {
+					o.Includes(paths)
+				}
+			})
+			return nil
+		})
+	}
 	return cli.NewProjectOptions(o.Files, append(opts, extra...)...)
 }
 
