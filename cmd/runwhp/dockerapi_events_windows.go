@@ -68,12 +68,14 @@ func healthOf(c *container.Container) string {
 // look compares the store's containers with what it saw last, and emits
 // what changed.
 func (b *eventBroker) look() {
+	// Listing under the lock keeps two looks in order: an older list
+	// applied after a newer one would show a change undone.
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	cs, err := b.s.listContainers()
 	if err != nil {
 		return
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	prev := b.known
 	cur := make(map[string]dockerapi.ContainerSnap, len(cs))
 	for _, c := range cs {

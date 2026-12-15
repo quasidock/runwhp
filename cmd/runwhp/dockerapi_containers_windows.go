@@ -768,6 +768,12 @@ func (s *apiServer) postContainerPause(w http.ResponseWriter, r *http.Request) e
 	if err := askPause(s.root, c, op); err != nil {
 		return err
 	}
+	// A pause leaves no time in the state, so a pause and unpause both
+	// between two looks would show no event: look before answering, so
+	// that the next request finds this one seen.
+	if s.events != nil {
+		s.events.look()
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
