@@ -63,6 +63,7 @@ Commands:
   attach [flags] SERVICE           attach to a service's container
   wait [--down-project] SERVICE... wait for the services' containers to stop
   scale [--no-deps] SERVICE=N...   run N containers of each service
+  volumes [-q] [SERVICE...]        list the project's volumes
   ls [-a] [-q] [--format FMT]      list projects
   watch [flags] [SERVICE...]       bring the services up, then sync, restart or rebuild them
                                    as their develop.watch rules say when their files change
@@ -215,6 +216,8 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.cmdWait(rest)
 	case "scale":
 		return c.cmdScale(rest)
+	case "volumes":
+		return c.cmdVolumes(rest)
 	case "ls":
 		return c.cmdLs(rest)
 	case "watch":

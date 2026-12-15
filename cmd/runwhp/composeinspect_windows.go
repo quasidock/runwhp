@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/quasidock/runwhp/internal/compose"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/dockerapi"
+	"github.com/quasidock/runwhp/internal/volume"
 )
 
 // parseInterspersed parses args with fs, taking flags wherever they come,
@@ -483,6 +485,104 @@ func printAggregateStats(w io.Writer, rows []composeStats, asJSON bool) {
 			continue
 		}
 		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%d\n", v.Project, v.Containers, v.CPUPerc, v.MemUsage, v.NetIO, v.BlockIO, v.PIDs)
+	}
+	tw.Flush()
+}
+
+const composeVolumesUsage = `Usage: runwhp compose volumes [-q] [--format table|json] [SERVICE...]
+
+List the project's volumes, or those the services' running containers
+mount.
+
+  -q, --quiet        print the volume names alone
+      --format FMT   table (the default), or json: an object a line
+`
+
+func (c *composeCtx) cmdVolumes(args []string) int {
+	fs := composeFlags("volumes", composeVolumesUsage)
+	quiet := fs.Bool("q", false, "")
+	fs.BoolVar(quiet, "quiet", false, "")
+	format := fs.String("format", "table", "")
+	services, err := parseInterspersed(fs, args)
+	if err != nil {
+		return 2
+	}
+	switch strings.ToLower(*format) {
+	case "table", "json":
+	default:
+		errorf("volumes: --format %q: runwhp takes table or json, not templates", *format)
+		return 1
+	}
+	if err := c.open(context.Background(), false); err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	if err := c.checkServices(services); err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	all, err := volume.Open(c.root).List()
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	var used map[string]bool
+	if len(services) > 0 {
+		cs, err := c.serviceContainers(services, true)
+		if err != nil {
+			errorf("%v", err)
+			return 1
+		}
+		used = map[string]bool{}
+		for _, ct := range cs {
+			if listed(ct) {
+				for _, v := range ct.Config.Volumes {
+					used[v.Name] = true
+				}
+			}
+		}
+	}
+	var vs []*volume.Volume
+	for _, v := range all {
+		if v.Labels[compose.LabelProject] == c.name && (used == nil || used[v.Name]) {
+			vs = append(vs, v)
+		}
+	}
+	slices.SortFunc(vs, func(a, b *volume.Volume) int { return cmp.Compare(a.Name, b.Name) })
+	if *quiet {
+		for _, v := range vs {
+			fmt.Fprintln(c.stdout, v.Name)
+		}
+		return 0
+	}
+	printComposeVolumes(c.stdout, vs, strings.EqualFold(*format, "json"))
+	return 0
+}
+
+// printComposeVolumes writes volumes as the docker CLI's volume formatter
+// writes them, which Docker Compose uses: a DRIVER and VOLUME NAME table,
+// or an object a line with what runwhp does not know as "N/A".
+func printComposeVolumes(w io.Writer, vs []*volume.Volume, asJSON bool) {
+	if asJSON {
+		for _, v := range vs {
+			var labels []string
+			for _, k := range slices.Sorted(maps.Keys(v.Labels)) {
+				labels = append(labels, k+"="+v.Labels[k])
+			}
+			data, _ := json.Marshal(map[string]string{
+				"Availability": "N/A", "Driver": "local", "Group": "N/A",
+				"Labels": strings.Join(labels, ","), "Links": "N/A",
+				"Mountpoint": v.Disk(), "Name": v.Name, "Scope": "local",
+				"Size": "N/A", "Status": "N/A",
+			})
+			fmt.Fprintln(w, string(data))
+		}
+		return
+	}
+	tw := tabwriter.NewWriter(w, 10, 1, 3, ' ', 0)
+	fmt.Fprintln(tw, "DRIVER\tVOLUME NAME")
+	for _, v := range vs {
+		fmt.Fprintf(tw, "local\t%s\n", v.Name)
 	}
 	tw.Flush()
 }

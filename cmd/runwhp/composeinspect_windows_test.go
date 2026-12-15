@@ -13,6 +13,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/compose"
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/volume"
 )
 
 func TestParseInterspersed(t *testing.T) {
@@ -116,5 +117,23 @@ func TestComposeStatsTables(t *testing.T) {
 	printProjectContainerStats(&buf, []composeStats{a, b}, false)
 	if lines := strings.Split(buf.String(), "\n"); !strings.HasPrefix(lines[1], "p                   p-db-1") {
 		t.Errorf("all projects, by name:\n%s", buf.String())
+	}
+}
+
+func TestComposeVolumesOutput(t *testing.T) {
+	vs := []*volume.Volume{
+		{Name: "p_data", Labels: map[string]string{compose.LabelProject: "p", "com.docker.compose.volume": "data"}},
+		{Name: "p_longer-volume-name"},
+	}
+	var buf bytes.Buffer
+	printComposeVolumes(&buf, vs, false)
+	if want := "DRIVER    VOLUME NAME\nlocal     p_data\nlocal     p_longer-volume-name\n"; buf.String() != want {
+		t.Errorf("table:\n%q\nwant\n%q", buf.String(), want)
+	}
+	buf.Reset()
+	printComposeVolumes(&buf, vs[:1], true)
+	want := `{"Availability":"N/A","Driver":"local","Group":"N/A","Labels":"com.docker.compose.project=p,com.docker.compose.volume=data","Links":"N/A","Mountpoint":"disk.ext4","Name":"p_data","Scope":"local","Size":"N/A","Status":"N/A"}` + "\n"
+	if buf.String() != want {
+		t.Errorf("json:\n%s\nwant\n%s", buf.String(), want)
 	}
 }
