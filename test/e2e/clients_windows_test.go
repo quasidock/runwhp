@@ -9,15 +9,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-containerregistry/pkg/registry"
 )
 
 // Docker's own tools against runwhp's Engine API, each where it is
@@ -237,6 +242,38 @@ networks:
 	if out := ok("run", "--rm", "--no-deps", "web", "echo", "once"); !strings.Contains(out, "once") {
 		t.Errorf("run --rm: %q", out)
 	}
+
+	// The rest of Compose's commands, through the API.
+	if out := ok("stats", "--no-stream"); !strings.Contains(out, "rwc-db-1") || !strings.Contains(out, "rwc-backup-2") {
+		t.Errorf("stats --no-stream:\n%s", out)
+	}
+	if out := ok("volumes", "-q"); out != "rwc_dbdata\n" {
+		t.Errorf("volumes -q: %q", out)
+	}
+	os.WriteFile(filepath.Join(dir, "in.txt"), []byte("copied\n"), 0o644)
+	ok("cp", "in.txt", "web:/in.txt")
+	ok("cp", "web:/in.txt", "back.txt")
+	if b, _ := os.ReadFile(filepath.Join(dir, "back.txt")); string(b) != "copied\n" {
+		t.Errorf("cp in and out of web: %q", b)
+	}
+	ok("export", "-o", "web.tar", "web")
+	if fi, err := os.Stat(filepath.Join(dir, "web.tar")); err != nil || fi.Size() < 1<<20 {
+		t.Errorf("export -o web.tar: %v", err)
+	}
+	ok("commit", "web", "rwc-commit:1")
+	t.Cleanup(func() { d.docker1("rmi", "rwc-commit:1") })
+	if out := d.dok("run", "--rm", "rwc-commit:1", "cat", "/in.txt"); out != "copied\n" {
+		t.Errorf("the committed image: %q", out)
+	}
+	if out := ok("scale", "backup=1"); !strings.Contains(out, "rwc-backup-2 Removed") {
+		t.Errorf("scale backup=1:\n%s", out)
+	}
+	ok("pause", "web")
+	ok("unpause", "web")
+	if out := ok("events", "--since", "1m", "--until", strconv.FormatInt(time.Now().Add(time.Second).Unix(), 10), "web"); !strings.Contains(out, " container pause ") ||
+		!strings.Contains(out, " container unpause ") || strings.Contains(out, "rwc-db-1") {
+		t.Errorf("events --since --until web:\n%s", out)
+	}
 	ok("down", "-v", "--rmi", "local", "-t", "0")
 	if out := d.dok("ps", "-aq", "--filter", "label=com.docker.compose.project=rwc"); out != "" {
 		t.Errorf("containers left after down: %q", out)
@@ -258,7 +295,67 @@ networks:
 	if r.code != 3 || !strings.Contains(r.stdout, "attached") {
 		t.Errorf("attached up: %+v", r)
 	}
-	d.run(one, nil, d.docker, "compose", "-p", "rwc2", "down", "-t", "0")
+	d.run(one, nil, d.docker, "compose", "-p", "rwc2", "up", "-d")
+	if r := d.run(one, nil, d.docker, "compose", "-p", "rwc2", "wait", "--down-project", "one"); r.code != 3 || !strings.Contains(r.stdout, "exited with status code 3") {
+		t.Errorf("wait --down-project one: %+v", r)
+	}
+	if out := d.dok("ps", "-aq", "--filter", "label=com.docker.compose.project=rwc2"); out != "" {
+		t.Errorf("containers left after wait --down-project: %q", out)
+	}
+}
+
+// TestDockerComposePublish publishes a project with Docker Compose and with
+// runwhp's compose, each reading what the other pushed with -f oci://.
+func TestDockerComposePublish(t *testing.T) {
+	parallel(t)
+	plugin := os.Getenv("RUNWHP_E2E_COMPOSE_PLUGIN")
+	if plugin == "" {
+		runwhp(t)
+		t.Skip("set RUNWHP_E2E_COMPOSE_PLUGIN to Docker Compose's docker-compose.exe")
+	}
+	d := clientsAPI(t)
+	installComposePlugin(t, d, plugin)
+	srv := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	dir := buildDir(t, map[string]string{
+		// Docker Compose rewrites an env_file to the end of its line, so
+		// a flow sequence would break: a block one.
+		"compose.yaml": "services:\n  web:\n    image: alpine:3.20\n    env_file:\n      - web.env\n    extends:\n      file: base.yaml\n      service: base\n",
+		"base.yaml":    "services:\n  base:\n    command: [sh, -c, \"echo $$FROM_ENV\"]\n",
+		"web.env":      "FROM_ENV=from-env-file\n",
+	})
+	other := t.TempDir()
+	plugin1 := func(cwd string, args ...string) result {
+		t.Helper()
+		return d.run(cwd, nil, d.docker, append([]string{"compose", "--insecure-registry", host}, args...)...)
+	}
+	runwhp1 := func(cwd string, args ...string) result {
+		t.Helper()
+		cmd := command(t, append([]string{"compose"}, args...)...)
+		cmd.Dir, cmd.Env = cwd, append(cmd.Env, "RUNWHP_ROOT="+d.root)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		return result{stdout.String(), stderr.String(), exitCode(err)}
+	}
+	for _, tc := range []struct {
+		by, ref string
+		publish func(cwd string, args ...string) result
+		read    func(cwd string, args ...string) result
+	}{
+		{"Docker Compose", host + "/e2e/by-plugin:1", plugin1, runwhp1},
+		{"runwhp", host + "/e2e/by-runwhp:1", runwhp1, plugin1},
+	} {
+		if r := tc.publish(dir, "-p", "rwp", "publish", "--insecure-registry", "-y", "--with-env", tc.ref); r.code != 0 {
+			t.Errorf("publish by %s: %+v", tc.by, r)
+			continue
+		}
+		if r := tc.read(other, "-f", "oci://"+tc.ref, "config"); r.code != 0 || !strings.Contains(r.stdout, "FROM_ENV: from-env-file") ||
+			!strings.Contains(r.stdout, "echo $") {
+			t.Errorf("what %s published, read by the other: %+v", tc.by, r)
+		}
+	}
 }
 
 // TestDockerComposeRecreate changes services and brings them up again with
