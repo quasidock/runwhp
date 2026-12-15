@@ -61,6 +61,7 @@ Commands:
   export [flags] SERVICE           write a tar of a service container's files
   commit [flags] SERVICE [REPO]    make an image of a service's container
   attach [flags] SERVICE           attach to a service's container
+  wait [--down-project] SERVICE... wait for the services' containers to stop
   ls [-a] [-q] [--format FMT]      list projects
   watch [flags] [SERVICE...]       bring the services up, then sync, restart or rebuild them
                                    as their develop.watch rules say when their files change
@@ -209,6 +210,8 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.cmdCommit(rest)
 	case "attach":
 		return c.cmdAttach(rest)
+	case "wait":
+		return c.cmdWait(rest)
 	case "ls":
 		return c.cmdLs(rest)
 	case "watch":

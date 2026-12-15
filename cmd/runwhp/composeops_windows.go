@@ -243,6 +243,81 @@ Make an image of a service's running container, as runwhp commit does.
 	return 0
 }
 
+func (c *composeCtx) cmdWait(args []string) int {
+	fs := composeFlags("wait", `Usage: runwhp compose wait [--down-project] SERVICE...
+
+Wait for the services' containers, one-offs too, to stop, printing each
+one's exit code as it does, and exit with the last one's.
+
+      --down-project   then stop and remove the project, as down does
+`)
+	downProject := fs.Bool("down-project", false, "")
+	services, err := parseInterspersed(fs, args)
+	if err != nil || len(services) == 0 {
+		fs.Usage()
+		return 2
+	}
+	ctx, stop := interruptible()
+	defer stop()
+	if err := c.open(ctx, false); err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	cs, err := c.serviceContainers(services, true)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	// The running ones; if none runs, the condition already holds for
+	// each, and they answer at once.
+	var running []*container.Container
+	for _, ct := range cs {
+		if listed(ct) {
+			running = append(running, ct)
+		}
+	}
+	if len(running) > 0 {
+		cs = running
+	}
+	if len(cs) == 0 {
+		errorf("no containers for project %q", c.name)
+		return 1
+	}
+	type result struct {
+		id   string
+		code int
+		err  error
+	}
+	results := make(chan result, len(cs))
+	for _, ct := range cs {
+		go func() {
+			code, err := waitContainer(ctx, c.store, ct.ID)
+			results <- result{ct.ID, code, err}
+		}()
+	}
+	status := 0
+	for range cs {
+		r := <-results
+		if ctx.Err() != nil {
+			return 130
+		}
+		if r.err != nil {
+			errorf("%v", r.err)
+			return 42
+		}
+		c.mu.Lock()
+		fmt.Fprintf(c.stdout, "container %q exited with status code %d\n", r.id, r.code)
+		c.mu.Unlock()
+		status = r.code
+	}
+	if *downProject {
+		if code := c.cmdDown([]string{"--remove-orphans"}); code != 0 {
+			return code
+		}
+	}
+	return status
+}
+
 func (c *composeCtx) cmdAttach(args []string) int {
 	fs := composeFlags("attach", `Usage: runwhp compose attach [--index N] [--no-stdin] [--sig-proxy=false] [--detach-keys KEYS] SERVICE
 
