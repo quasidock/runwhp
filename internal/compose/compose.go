@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/cli"
+	"github.com/compose-spec/compose-go/v2/loader"
+	"github.com/compose-spec/compose-go/v2/template"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/sirupsen/logrus"
 )
@@ -57,6 +59,8 @@ type LoadOptions struct {
 	EnvFiles   []string // --env-file
 	// Warnings is where compose-go's warnings go, a line each.
 	Warnings io.Writer
+	// OCI, if set, reads oci:// compose files and includes.
+	OCI *OCILoader
 }
 
 // Load reads a project as Docker Compose does: COMPOSE_FILE,
@@ -64,6 +68,33 @@ type LoadOptions struct {
 // interpolated, merged, extended and normalized, with relative paths made
 // absolute.
 func Load(ctx context.Context, o LoadOptions) (*types.Project, error) {
+	po, err := projectOptions(o)
+	if err != nil {
+		return nil, err
+	}
+	p, err := po.LoadProject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// Variables are the variables the project's files interpolate, as Docker
+// Compose lists them before it runs a remote project.
+func Variables(ctx context.Context, o LoadOptions) (map[string]template.Variable, error) {
+	po, err := projectOptions(o, cli.WithInterpolation(false), cli.WithoutEnvironmentResolution,
+		cli.WithLoadOptions(loader.WithSkipValidation))
+	if err != nil {
+		return nil, err
+	}
+	model, err := po.LoadModel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return template.ExtractVariables(model, template.DefaultPattern), nil
+}
+
+func projectOptions(o LoadOptions, extra ...cli.ProjectOptionsFn) (*cli.ProjectOptions, error) {
 	routeWarnings(o.Warnings)
 	opts := []cli.ProjectOptionsFn{
 		cli.WithOsEnv,
@@ -77,6 +108,11 @@ func Load(ctx context.Context, o LoadOptions) (*types.Project, error) {
 	if o.ProjectDir != "" {
 		opts = append([]cli.ProjectOptionsFn{cli.WithWorkingDirectory(o.ProjectDir)}, opts...)
 	}
+	if o.OCI != nil {
+		// First: what comes after it finds the working directory, which
+		// is not a remote file's.
+		opts = append([]cli.ProjectOptionsFn{cli.WithResourceLoader(o.OCI)}, opts...)
+	}
 	profiles := o.Profiles
 	opts = append(opts, func(po *cli.ProjectOptions) error {
 		// COMPOSE_PROFILES, as Docker Compose reads it, unless --profile.
@@ -87,15 +123,7 @@ func Load(ctx context.Context, o LoadOptions) (*types.Project, error) {
 		}
 		return cli.WithProfiles(profiles)(po)
 	})
-	po, err := cli.NewProjectOptions(o.Files, opts...)
-	if err != nil {
-		return nil, err
-	}
-	p, err := po.LoadProject(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return p, nil
+	return cli.NewProjectOptions(o.Files, append(opts, extra...)...)
 }
 
 // routeWarnings sends compose-go's warnings, which it logs with logrus, to

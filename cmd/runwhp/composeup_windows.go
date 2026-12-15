@@ -120,6 +120,8 @@ func (c *composeCtx) cmdUp(args []string, create bool) int {
 		fs.BoolVar(&o.watch, "w", false, "")
 		fs.BoolVar(&o.watch, "watch", false, "")
 	}
+	yes := fs.Bool("y", false, "")
+	fs.BoolVar(yes, "yes", false, "")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -168,6 +170,12 @@ func (c *composeCtx) cmdUp(args []string, create bool) int {
 	if err := c.open(ctx, true); err != nil {
 		errorf("%v", err)
 		return 1
+	}
+	if !create {
+		if err := c.remoteStack(ctx, *yes); err != nil {
+			errorf("%v", err)
+			return 1
+		}
 	}
 	return c.up(ctx, second, o)
 }

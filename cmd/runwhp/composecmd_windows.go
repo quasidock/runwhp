@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 
 	"github.com/quasidock/runwhp/internal/compose"
 	"github.com/quasidock/runwhp/internal/container"
@@ -137,7 +139,7 @@ func (c *composeCtx) stoppedToReplace(ct *container.Container) {
 // a usage error, and a container's exit code where Docker Compose does.
 func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlags("compose", composeUsage)
-	var files, profiles, envFiles listFlag
+	var files, profiles, envFiles, insecure listFlag
 	var name, dir, ansi, progress string
 	fs.Var(&files, "f", "")
 	fs.Var(&files, "file", "")
@@ -148,6 +150,7 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.Var(&envFiles, "env-file", "")
 	fs.StringVar(&ansi, "ansi", "auto", "")
 	fs.StringVar(&progress, "progress", "", "")
+	fs.Var(&insecure, "insecure-registry", "")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -161,7 +164,9 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	c := &composeCtx{root: root, stdin: stdin, stdout: stdout, stderr: stderr, store: container.Open(root),
-		load: compose.LoadOptions{Files: files, ProjectDir: dir, Name: name, Profiles: profiles, EnvFiles: envFiles, Warnings: stderr}}
+		load: compose.LoadOptions{Files: files, ProjectDir: dir, Name: name, Profiles: profiles, EnvFiles: envFiles, Warnings: stderr,
+			OCI: &compose.OCILoader{Cache: filepath.Join(root, "compose", "oci"), Insecure: insecure,
+				Remote: []remote.Option{remote.WithAuthFromKeychain(image.Keychain)}}}}
 	switch ansi {
 	case "always":
 		c.colour = true

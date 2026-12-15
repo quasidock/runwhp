@@ -784,6 +784,10 @@ func (c *composeCtx) cmdRun(args []string) int {
 		errorf("%v", err)
 		return 1
 	}
+	if err := c.remoteStack(ctx, false); err != nil {
+		errorf("%v", err)
+		return 1
+	}
 	service := fs.Arg(0)
 	if err := c.checkServices([]string{service}); err != nil {
 		errorf("%v", err)
