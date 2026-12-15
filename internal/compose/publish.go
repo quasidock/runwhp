@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -484,18 +485,20 @@ func BindMountsPrompt(p *types.Project) string {
 
 // The keyword detector Docker Compose finds sensitive environment
 // variables with: DefangLabs' secret-detector's, with its threshold 0.
-var (
-	sensitiveKey = regexp.MustCompile(`(?m)^\s*(?i)(?:(?:var|let|set|dim|declare|export|const|readonly)[\t ]+)?(?-i)\[?[\t ]*['"]?` +
-		`[\.\[~\-\w]*(?i)(?:` + strings.Join([]string{
-		`api[-_]?key`, `access[-_]?key`, `auth[-_]?key`, `service[-_]?key`, `account[-_]?key`, `db[-_]?key`,
-		`database[-_]?key`, `priv[-_]?key`, `private[-_]?key`, `client[-_]?key`, `db[-_]?pass`, `database[-_]?pass`,
-		`key[-_]?pass`, `password`, `passwd`, `pwd`, `secret`, `token`, `contraseña`, `contrasena`,
-	}, "|") + `)(?-i)[\.\[\]~\-\w]*` + `['"]?[\t ]*\]?\s*$`)
-	literalValue = regexp.MustCompile(`(?m)^\s*\[?[\t ]*['"]?[^${\s].+[^}\s]['"]?[\t ]*\]?[\t ]*;?\s*$`)
-)
+// Compiled on first use, as every compose command would pay for them.
+var sensitiveRE = sync.OnceValues(func() (key, value *regexp.Regexp) {
+	return regexp.MustCompile(`(?m)^\s*(?i)(?:(?:var|let|set|dim|declare|export|const|readonly)[\t ]+)?(?-i)\[?[\t ]*['"]?` +
+			`[\.\[~\-\w]*(?i)(?:` + strings.Join([]string{
+			`api[-_]?key`, `access[-_]?key`, `auth[-_]?key`, `service[-_]?key`, `account[-_]?key`, `db[-_]?key`,
+			`database[-_]?key`, `priv[-_]?key`, `private[-_]?key`, `client[-_]?key`, `db[-_]?pass`, `database[-_]?pass`,
+			`key[-_]?pass`, `password`, `passwd`, `pwd`, `secret`, `token`, `contraseña`, `contrasena`,
+		}, "|") + `)(?-i)[\.\[\]~\-\w]*` + `['"]?[\t ]*\]?\s*$`),
+		regexp.MustCompile(`(?m)^\s*\[?[\t ]*['"]?[^${\s].+[^}\s]['"]?[\t ]*\]?[\t ]*;?\s*$`)
+})
 
 func sensitive(key, value string) bool {
-	return sensitiveKey.MatchString(key) && literalValue.MatchString(strings.ReplaceAll(value, "$$", "X"))
+	k, v := sensitiveRE()
+	return k.MatchString(key) && v.MatchString(strings.ReplaceAll(value, "$$", "X"))
 }
 
 // EnvPrompts are the questions publish asks of a project's files, as
