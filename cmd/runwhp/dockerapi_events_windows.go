@@ -43,6 +43,21 @@ func snapOf(c *container.Container) dockerapi.ContainerSnap {
 	}
 }
 
+// watchedSnap is what an event watcher, which saw prev last, remembers of
+// c now. One being made is left out until it is made; one booted again to
+// start is as it was until it runs, but for how it ended last, so that its
+// die shows at once, not with the start that follows.
+func watchedSnap(prev map[string]dockerapi.ContainerSnap, c *container.Container) (dockerapi.ContainerSnap, bool) {
+	if c.State.Status != container.Creating {
+		return snapOf(c), true
+	}
+	p, ok := prev[c.ID]
+	if ok && !c.State.FinishedAt.IsZero() && !c.State.FinishedAt.Equal(p.FinishedAt) {
+		p.FinishedAt, p.ExitCode, p.Running, p.Paused = c.State.FinishedAt, c.State.ExitCode, false, false
+	}
+	return p, ok
+}
+
 func healthOf(c *container.Container) string {
 	if c.State.Health == nil || c.Config.Healthcheck == nil {
 		return ""
@@ -62,15 +77,9 @@ func (b *eventBroker) look() {
 	prev := b.known
 	cur := make(map[string]dockerapi.ContainerSnap, len(cs))
 	for _, c := range cs {
-		if c.State.Status == container.Creating {
-			// Being made, or booted again to start: as it was, until it
-			// is one or the other.
-			if p, ok := prev[c.ID]; ok {
-				cur[c.ID] = p
-			}
-			continue
+		if s, ok := watchedSnap(prev, c); ok {
+			cur[c.ID] = s
 		}
-		cur[c.ID] = snapOf(c)
 	}
 	b.known = cur
 	if prev == nil {

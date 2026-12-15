@@ -64,6 +64,7 @@ Commands:
   wait [--down-project] SERVICE... wait for the services' containers to stop
   scale [--no-deps] SERVICE=N...   run N containers of each service
   volumes [-q] [SERVICE...]        list the project's volumes
+  events [--json] [SERVICE...]     print what happens to the containers as it happens
   ls [-a] [-q] [--format FMT]      list projects
   watch [flags] [SERVICE...]       bring the services up, then sync, restart or rebuild them
                                    as their develop.watch rules say when their files change
@@ -218,6 +219,8 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.cmdScale(rest)
 	case "volumes":
 		return c.cmdVolumes(rest)
+	case "events":
+		return c.cmdEvents(rest)
 	case "ls":
 		return c.cmdLs(rest)
 	case "watch":
