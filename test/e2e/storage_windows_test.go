@@ -158,7 +158,7 @@ func TestRemovedAfterHardStop(t *testing.T) {
 	interrupt()
 	time.Sleep(500 * time.Millisecond)
 	interrupt()
-	if code := exitCode(cmd.Wait()); code != 130 {
+	if code := exitCode(waitGuarded(t, cmd)); code != 130 {
 		t.Errorf("exit %d, want 130; stderr %q", code, stderr.String())
 	}
 	waitGone(t, filepath.Join("containers", id))

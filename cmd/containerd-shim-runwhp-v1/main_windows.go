@@ -29,6 +29,7 @@ import (
 	"os"
 
 	"github.com/quasidock/runwhp/internal/imagecommit"
+	"github.com/quasidock/runwhp/internal/procexit"
 )
 
 // runtimeName is the containerd runtime the shim is.
@@ -49,7 +50,8 @@ type options struct {
 // anything else, while Windows still takes it back.
 func main() {
 	imagecommit.Release()
-	os.Exit(realMain(os.Args[1:]))
+	// Not os.Exit: see procexit.
+	procexit.Exit(realMain(os.Args[1:]))
 }
 
 func realMain(args []string) int {

@@ -381,7 +381,7 @@ func TestInterrupt(t *testing.T) {
 	cmd, interrupt := interruptible(t, &stdout, &stderr, alpine, "sh", "-c", "echo ready; sleep 30")
 	interrupt()
 	start := time.Now()
-	if code := exitCode(cmd.Wait()); code != 130 {
+	if code := exitCode(waitGuarded(t, cmd)); code != 130 {
 		t.Errorf("exit = %d, want 130; stderr %q", code, stderr.String())
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -396,7 +396,7 @@ func TestInterruptTrapped(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd, interrupt := interruptible(t, &stdout, &stderr, alpine, "sh", "-c", `trap "echo bye; exit 5" INT; echo ready; sleep 30 & wait`)
 	interrupt()
-	if code := exitCode(cmd.Wait()); code != 5 || stdout.String() != "ready\nbye\n" {
+	if code := exitCode(waitGuarded(t, cmd)); code != 5 || stdout.String() != "ready\nbye\n" {
 		t.Errorf("exit %d, stdout %q, want 5 and bye; stderr %q", code, stdout.String(), stderr.String())
 	}
 }
@@ -409,7 +409,7 @@ func TestSecondInterrupt(t *testing.T) {
 	cmd, interrupt := interruptible(t, &stdout, &stderr, alpine, "sh", "-c", `trap "" INT; echo ready; sleep 30`)
 	exited := make(chan error, 1)
 	interrupt()
-	go func() { exited <- cmd.Wait() }()
+	go func() { exited <- waitGuarded(t, cmd) }()
 	select {
 	case err := <-exited:
 		t.Fatalf("stopped after the first interrupt: %v", err)

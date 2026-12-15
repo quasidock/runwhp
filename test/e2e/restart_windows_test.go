@@ -348,7 +348,7 @@ func TestRestartForeground(t *testing.T) {
 	cmd, interrupt := interruptibleArgv(t, &stdout, &stderr, keepArgs("--name", stopped, "--restart", "always", alpine, "sh", "-c",
 		bootCounter(`echo ready; sleep 600`)))
 	interrupt()
-	cmd.Wait()
+	waitGuarded(t, cmd)
 	time.Sleep(time.Second)
 	if s := stateOf(t, stopped); s.Status != "stopped" {
 		t.Errorf("after Ctrl+Break: %+v", s)

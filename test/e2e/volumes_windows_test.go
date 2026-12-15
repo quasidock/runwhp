@@ -197,7 +197,7 @@ func TestVolumeInUse(t *testing.T) {
 		t.Errorf("volume inspect of a volume in use: %q", r.stdout)
 	}
 	interrupt()
-	if code := exitCode(cmd.Wait()); code != 130 {
+	if code := exitCode(waitGuarded(t, cmd)); code != 130 {
 		t.Errorf("exit %d after Ctrl+Break, want 130", code)
 	}
 	expect(t, run(t, "-v", v+":/x", alpine, "true"), "", 0)
@@ -215,7 +215,7 @@ func TestVolumeAfterHardStop(t *testing.T) {
 	interrupt()
 	time.Sleep(500 * time.Millisecond)
 	interrupt()
-	if code := exitCode(cmd.Wait()); code != 130 {
+	if code := exitCode(waitGuarded(t, cmd)); code != 130 {
 		t.Fatalf("exit %d, want 130; stderr %q", code, stderr.String())
 	}
 	t.Logf("after a hard stop: %+v", volumeState(t, v))

@@ -11,6 +11,7 @@ import (
 	"runtime"
 
 	"github.com/quasidock/runwhp/internal/imagecommit"
+	"github.com/quasidock/runwhp/internal/procexit"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -77,7 +78,8 @@ func main() {
 	// No heap profile is ever taken; the profiler's tables would cost
 	// each container's runwhp more than a MiB.
 	runtime.MemProfileRate = 0
-	os.Exit(realMain(os.Args[1:]))
+	// Not os.Exit: see procexit.
+	procexit.Exit(realMain(os.Args[1:]))
 }
 
 func realMain(args []string) int {

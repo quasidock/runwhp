@@ -63,6 +63,23 @@ func guard(cmd *exec.Cmd, limit time.Duration, name string) (error, string) {
 	if err := cmd.Start(); err != nil {
 		return err, ""
 	}
+	return waitLimited(cmd, limit, name, outs)
+}
+
+// waitGuarded waits for cmd, started already, as cmd.Wait does, unless it
+// runs for longer than cmdTimeout: then it reports the process, fails the
+// test and returns errHung, as runGuarded does.
+func waitGuarded(t *testing.T, cmd *exec.Cmd) error {
+	t.Helper()
+	err, report := waitLimited(cmd, cmdTimeout, t.Name(), nil)
+	if report != "" {
+		t.Errorf("%s", report)
+	}
+	return err
+}
+
+// waitLimited is guard's wait, with the buffers it reports.
+func waitLimited(cmd *exec.Cmd, limit time.Duration, name string, outs []*lockedBuffer) (error, string) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	timer := time.NewTimer(limit)

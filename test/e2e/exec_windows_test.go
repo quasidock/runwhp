@@ -201,7 +201,7 @@ func TestExecInterrupt(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd, interrupt := interruptibleArgv(t, &stdout, &stderr, []string{"exec", name, "sh", "-c", "trap 'echo got INT; exit 9' INT; echo ready; while :; do sleep 0.1; done"})
 	interrupt()
-	if code := exitCode(cmd.Wait()); code != 9 || !strings.Contains(stdout.String(), "got INT") {
+	if code := exitCode(waitGuarded(t, cmd)); code != 9 || !strings.Contains(stdout.String(), "got INT") {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }
