@@ -1866,7 +1866,8 @@ docker-compose.yml in this directory or the nearest above it, or `-f`'s or
 `COMPOSE_FILE`'s, merged; `.env` or `--env-file`; interpolation, `extends`,
 `include` and profiles (`--profile`, `COMPOSE_PROFILES`). The project's name
 is `-p`'s, `COMPOSE_PROJECT_NAME`'s, the files' `name:`, or the directory's,
-lowercased.
+lowercased. `-f oci://REPO[:TAG]`, and an `include:` of one, reads a
+project `publish` pushed; see **Publishing projects**.
 
 | Command | |
 | --- | --- |
@@ -1881,6 +1882,14 @@ lowercased.
 | `build [--no-cache] [--pull] [SERVICE...]` | Build the images of services with a `build:` section, one after another, as `build` builds them |
 | `pull [SERVICE...]`, `push [SERVICE...]` | Pull the services' images, four at a time; push those built for them |
 | `config [-q] [--services] [--volumes] [--networks] [--images] [--format yaml\|json]` | Print the project as compose-go reads it |
+| `scale [--no-deps] SERVICE=N...` | `up -d` those services alone with as many replicas, and what they depend on unless `--no-deps`, the other services' containers left as they are |
+| `top [SERVICE...]`, `stats [-a] [--no-stream] [--no-trunc] [--aggregate] [--all-projects] [--format table\|json] [SERVICE]` | As `top` and `stats` on the services' running containers, or all with `-a`; `--aggregate` sums each project, `--all-projects` takes every project's |
+| `cp [-a] [-L] [--all] [--index N] SERVICE:SRC DEST`, `cp ... SRC\|- SERVICE:DEST` | As `cp`: from a service's container, its first unless `--index`; to every one of its containers unless `--index`, one-offs too with `--all` |
+| `attach [--index N] [--detach-keys K] [--no-stdin] [--sig-proxy=false] SERVICE`, `export [--index N] [-o FILE] SERVICE`, `commit [--index N] [-a] [-c] [-m] [-p] SERVICE [REPO[:TAG]]` | As `attach`, `export` and `commit` on one of the service's containers |
+| `wait [--down-project] SERVICE...` | Wait for the services' containers to stop and print each one's exit code; with `--down-project`, `down` the project once the first stops, and exit with its code |
+| `volumes [-q] [--format table\|json] [SERVICE...]` | List the project's volumes, or those the services' containers mount |
+| `events [--json] [--since T] [--until T] [SERVICE...]` | Follow the project's containers' create, start, die, pause, unpause, rename, health and destroy events, as Docker Compose prints them; `--since` replays them from the containers' states, `--until` ends |
+| `publish [--with-env] [--resolve-image-digests] [--oci-version 1.0\|1.1] [--app] [-y] REPO[:TAG]` | Push the project to a registry as an OCI artifact; see **Publishing projects** |
 | `images`, `port SERVICE PORT`, `ls [-a] [-q]`, `version` | As Docker Compose's |
 
 Without a compose file, `-p NAME` lets `ps`, `logs`, `start`, `stop`,
@@ -1933,6 +1942,32 @@ file the rules take as `watch` starts. Editors' swap and backup files,
 `ignore`'s patterns, and `include` keeps only what it matches. The
 directories are watched as bind mounts are, with `ReadDirectoryChangesW`,
 so Windows refuses to rename the directory above one while `watch` runs.
+
+**Publishing projects.** `publish` pushes the project's compose files,
+and with `--with-env` its env files, as Docker Compose 5's `publish`
+pushes them: an OCI 1.1 artifact of type
+`application/vnd.docker.compose.project`, or a 1.0 manifest where the
+registry refuses that, or as `--oci-version` says, one layer a file in the
+order and with the annotations Docker Compose gives them, so that either
+reads what the other pushed:
+
+```powershell
+.\out\runwhp.exe compose publish --with-env registry.example.com/team/app:1.0
+.\out\runwhp.exe compose -f oci://registry.example.com/team/app:1.0 up -d
+```
+
+As Docker Compose's, it refuses a project with a local `include`, or with
+`env_file` or env vars without `--with-env`, it asks before pushing bind
+mounts or what looks like a secret, and `-y` answers yes. `--resolve-image-digests`
+pins each image to its digest; `--app` pushes too an index naming the
+artifact and its images. Services with a `build:` and an `image` are pushed
+first, as `push` pushes them. Credentials are `docker login`'s; a registry
+on this machine is spoken to in plain HTTP, or any with
+`--insecure-registry`. `-f oci://` fetches the artifact, and caches each
+digest under the store's `compose\oci`; a tag is looked up again each time.
+`up` and `run` of a project from a registry show where it is stored and the
+variables it takes, and ask before going on, as Docker Compose's do, unless
+`up -y`.
 
 **Shared networks.** A service with `network_mode: service:NAME` runs in
 the guest of NAME's first container, as `--network container:` does, and

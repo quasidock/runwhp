@@ -1772,3 +1772,43 @@
   BuildKit leaves `TARGETVARIANT` empty for arm64, and the image without a
   variant. Docker's classic builder, `DOCKER_BUILDKIT=0`, builds a local
   amd64 FROM as amd64 whatever `--platform` asks.
+- **Docker Compose 5.7.1's other commands** delegate to the engine one
+  container at a time, with progress lines as `up`'s: `cp` copies to every
+  replica at once, and from the first the daemon lists, which varies;
+  `cp - SERVICE:DIR` to two replicas fails on the second, its stdin read
+  once; `export` and `commit` say ` NAME Exporting ` and ` NAME Committed
+  as sha256:ID `; `wait` prints `container "ID" exited with status code N`
+  with the whole ID and exits with the last code, 42 on an error;
+  `scale` is `up` of those services alone; `events` filters the engine's
+  by the project's label, leaves out one-offs and the
+  `com.docker.compose.*` attributes, and prints each event in map order
+  with a blank line after. A one-letter service is a drive to `cp`, as
+  `w:/a.txt`, in Docker Compose and in runwhp alike. runwhp's `cp -`
+  reads stdin once and gives every replica the same archive.
+- **Docker Compose's published projects** are OCI manifests of one inline
+  layer a file: with OCI 1.1, artifact type
+  `application/vnd.docker.compose.project` and the empty config; with 1.0,
+  a config of type `application/vnd.docker.compose.config.empty.v1+json`;
+  `auto` falls back to 1.0 on a 4xx other than an auth error. Compose
+  files come first, in `-f` order, then extended files, then env files,
+  each named by the SHA-256 of its path, `.yaml` or `.env`, and
+  `image-digests.yaml`. It rewrites `env_file` and `extends.file` paths
+  in the files' text, to the end of the line, so a flow style such as
+  `env_file: [web.env]` or `extends: {file: b.yaml, service: s}` comes out
+  broken YAML and the push fails; runwhp replaces the scalar alone. Its
+  reader joins the compose files into one `compose.yaml` with `---`
+  between, an extended file's layer included, and caches each digest
+  under `docker-compose\oci`; `COMPOSE_EXPERIMENTAL_OCI_REMOTE=0` turns
+  `oci://` off. `--app` pushes too an untagged index naming the artifact
+  and the images; go-containerregistry also tags it `sha256-DIGEST`, the
+  referrers fallback tag, where Docker Compose's pusher does not.
+- **A pause leaves no time in a container's state**, unlike a start or a
+  stop, so events made by comparing the store's states see a pause and
+  unpause between two looks as nothing. The Engine API looks before it
+  answers a pause; `runwhp compose events`, which looks every 200 ms,
+  can miss one. `runwhp compose config`, then as now, prints `$` where
+  Docker Compose's prints `$$`, and keeps `env_file`.
+- **Go 1.27 changes a symlink's target on Windows:** runwhp built with Go
+  1.27.4 wrote the symlink `ln -> d/f` of a `build -o` as `d\f`, which
+  `TestBuildOutput` refuses, where built with the pinned 1.26.8 it writes
+  `d/f`; where in Go or runwhp the slash turns is not known yet.

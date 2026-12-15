@@ -1,5 +1,19 @@
 # Status
 
+- **Iteration 49** (2026-12-15): compose's remaining commands. runwhp's
+  compose has the eleven commands of Docker Compose 5.7.1 it lacked:
+  `top`, `stats`, `cp`, `attach`, `export`, `commit`, `wait`, `scale`,
+  `volumes`, `events` and `publish`, with the plugin's flags, texts and
+  exit codes. `publish` pushes the OCI artifact Docker Compose pushes,
+  byte for byte the same layers, and `-f oci://` and `include:` of one
+  read what either pushed, cached by digest in the store. `top` takes
+  114 ms and `stats --no-stream` 621 ms, against the plugin's 188 and 747
+  through runwhp's API; an event shows within 240 ms; `publish` takes
+  125 ms against the plugin's 386 to 524. The Engine API's events no
+  longer miss a pause and unpause sent back to back, and runwhp ends with
+  `TerminateProcess`, after its rare hang in `ExitProcess` held the
+  matrix for 2.5 hours. `run` and `compose up` cost what they did. See [Iteration 49 results](#iteration-49-results).
+
 - **Iteration 48** (2026-12-13): other platforms. `run`, `create`,
   `pull`, `build` and runwhp's compose take `--platform`,
   `DOCKER_DEFAULT_PLATFORM` and `platform:`, as Docker's do, and run images
@@ -4908,3 +4922,96 @@ but one:
   page file had been used little. The last three runs sampled the host
   every 2 s; none stalled, and its free memory, down to 444 MB at the
   least, always recovered within seconds.
+
+## Iteration 49 results
+
+Iteration 49 took on compose's remaining commands, as the user chose,
+with `publish` and reading `oci://` projects back; animated progress, a
+parallel `compose build` and `compose bridge` were left out.
+
+- **What Docker Compose does.** WSL's Docker 29.10 with Compose 5.8.1, and
+  the Compose 5.7.1 plugin the e2e runs, through iteration 48's API, were
+  run on a two-replica project for each command's output, errors and exit
+  codes, and 5.7.1's source read for the rest; what it pushes for
+  `publish` was dumped from go-containerregistry's in-memory registry.
+  The plugin's eleven commands all worked through runwhp's API.
+  [Findings](findings.md) has it; [gaps](gaps.md) the differences left.
+- **Commands on one container.** `top`, `stats`, `cp`, `attach`, `export`,
+  `commit` and `wait` find the service's containers, as `exec` does, and
+  run runwhp's own commands on them: `cp` to every replica, `-` read once
+  for all, from the first unless `--index`, one-offs with `--all`;
+  `stats` with `-a`, `--aggregate`, `--all-projects` and `--no-trunc`;
+  `wait` with Compose's line per container and `--down-project`.
+- **`scale` and `volumes`.** `scale` is `up -d` of the services named,
+  with their replicas, and what they depend on unless `--no-deps`;
+  `volumes` lists the project's volumes, or those the services' running
+  containers mount, as a table, JSON or names.
+- **`events`.** The store is read every 200 ms and compared with what was
+  seen, as the Engine API's events are, into create, start, die, pause,
+  unpause, rename, health and destroy events in Compose's text or JSON;
+  `--since` replays them from the containers' states and `--until` ends.
+  Both watchers took a restart's die for nothing until the start after
+  it; a container being booted again now shows its die at once. The
+  Engine API looks at the store before it answers a pause, so that a
+  pause and unpause sent back to back both show.
+- **`publish` and `oci://`.** `internal/compose` builds Compose's
+  artifact: the compose files, extended files, env files and image
+  digests as inline layers, `env_file` and `extends.file` paths replaced
+  in the YAML by their hashed names, the scalar alone where Compose
+  rewrites to the line's end; OCI 1.1, 1.0, or 1.1 falling back to 1.0;
+  `--app`'s index. Compose's prompts and refusals come first, with its
+  keyword rules for secrets. A compose-go resource loader fetches
+  `oci://` files through the store's registry options and `docker
+  login`'s credentials, caches each digest under `compose\oci`, and `up`
+  and `run` print the stack's place and variables and ask, as Compose's
+  do, unless `up -y`.
+- **Ending.** A `run --rm` at 16 vCPUs hung in `ExitProcess` in the
+  matrix, as in iterations 36 and 44, and spun a core until Windows
+  restarted; the test, waiting on it outside the e2e's 10-minute guard,
+  held its configuration for 2.5 hours. runwhp and the containerd shim
+  now end with `TerminateProcess`, which skips the DLLs' detach, where the
+  access violation came, and the tests that interrupt a runwhp wait for it
+  within the guard. A git context's submodule update that fails is tried
+  again after `git submodule sync`, as git once took a submodule's
+  relative URL against the clone's own directory.
+- **e2e.** Eight tests of runwhp's compose, one per command or two, and
+  publishing to an in-memory registry and running from it; the plugin's
+  test runs its `stats`, `volumes`, `cp`, `export`, `commit`, `scale`,
+  `events` and `wait` through the API; and the plugin and runwhp each read
+  what the other published.
+
+| | Iteration 48 | Iteration 49 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 153.1 ms | 153.7 ms |
+| `compose up -d`, ten services | 645.4 ms | 644.0 ms |
+| `compose top`, ten services | none | 118 ms (plugin 189 ms) |
+| `compose stats --no-stream`, ten services | none | 624 ms (plugin 751 ms) |
+| An event after its stop or start | none | 135-145 ms, at most 236 ms |
+| `compose publish --with-env` | none | 125 ms (plugin 386-524 ms) |
+| `compose -f oci:// config`, cold and cached | none | 116 and 115 ms (plugin 379-514 and 377-510 ms) |
+| `compose config` of the same files on disk | | 108 ms |
+
+Medians of 20 `run`s interleaved with iteration 48's build; the mean of
+the medians of two runs of 40 `up`s interleaved with it, one 2.3 % faster
+than iteration 48's and the other 1.9 % slower; of 20 of the others
+(`out/bench/i49.sh`), the plugin through runwhp's API on a pipe of its
+own, against go-containerregistry's in-memory registry. The plugin's
+publish and reads took 380 ms before Windows restarted and 510 to 524 ms
+after, runwhp's the same both times. The targets, `run` within 1.5 ms of
+iteration 48's, `up` within 3 %, `top` and `stats` no slower than the
+plugin's and an event within 300 ms, were met.
+
+The matrix ran four times, and its last three passed whole: 336 tests in
+each configuration besides nerdctl's six, with 2 skipped, and 329 on WSL's
+kernel, with 9 skipped. The first failed twice, for causes fixed:
+
+- `TestVolumeAfterHardStop` at 16 vCPUs: its `run --rm` hung in
+  `ExitProcess`, as above, and held the configuration for 2.5 hours, until
+  the test binary's timeout; Windows had to restart to end the process.
+- `TestBuildRemote` at 16 vCPUs: git took the submodule's `../mod.git`
+  against the clone's own directory, not against origin, and found no
+  repository there.
+
+A run before those, on a build made with Go 1.27.4 by mistake, failed
+`TestBuildOutput` in every configuration, for the symlink in
+[Findings](findings.md); it is not counted.

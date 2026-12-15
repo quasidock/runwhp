@@ -282,9 +282,14 @@
   where an access violation came in `ntdll.dll`, at offset `0x53f1b`.
   Go's exception handler, on the one thread left, then waited for a lock
   of Go's runtime, which a thread `ExitProcess` had already ended
-  presumably held; this time the test's kill ended it. Ending
-  with `TerminateProcess`, which does not tell the DLLs, would avoid that
-  path; it is not done.
+  presumably held; this time the test's kill ended it. It came a third
+  time in iteration 49's, at 16 vCPUs, in a `run --rm` its test had
+  interrupted: one thread left, spinning a core for 2.5 hours, which no
+  kill ended until Windows restarted, while the test waited on it outside
+  the 10 minutes' guard, which it now keeps. runwhp and the containerd
+  shim now end with `TerminateProcess`, which tells no DLL, so that path
+  is not taken; that it does not come back is known only from the
+  matrix runs since.
 - A running container joins and leaves networks only if it started on a
   user-defined network: one that started off every network, after a
   `network disconnect` while it was stopped, is refused until it is
@@ -377,10 +382,19 @@
   address.
 - `compose build` builds one service after another, where BuildKit builds
   them at once; each service's independent stages are built at once.
-- There is no `compose top`, `events`, `cp`, `attach`, `stats`, `wait`,
-  `scale`, `export`, `commit`, `publish` or `alpha`, and no animated
-  progress: compose writes Docker Compose's plain progress lines, as it
-  does when its output is not a console.
+- There is no animated progress: compose writes Docker Compose's plain
+  progress lines, as it does when its output is not a console.
+- `compose stats --format` and `compose volumes --format` take `table` or
+  `json`, not Go templates, as runwhp's own `stats` does.
+- `compose events` reads the containers' states from the store every
+  200 ms, where Docker Compose follows the engine's events: it shows no
+  exec, kill, attach, commit or export events, a pause and unpause both
+  within one poll can go unseen, and `--since` replays only what the
+  containers still in the store show. The Engine API's events, which the
+  plugin's `events` reads, do show them.
+- `compose publish` looks for secrets in the env vars it would push with
+  the keyword rules of DefangLabs' detector, Docker Compose's, but does not
+  scan the compose files' other contents for them as Docker Compose does.
 - `compose watch` copies files in as root's with mode 0755, as Docker
   Compose on Windows does, where on Linux it keeps their owners and modes.
   `--prune` removes the layers only the replaced image had, after the new
