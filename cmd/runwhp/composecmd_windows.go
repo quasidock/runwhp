@@ -54,6 +54,8 @@ Commands:
   config [flags]                   print the project as it is read
   images [SERVICE...]              list the images the containers use
   port [--index N] SERVICE PORT    print the host address of a published port
+  top [SERVICE...]                 list the processes of the running containers
+  stats [flags] [SERVICE]          show what the containers use
   ls [-a] [-q] [--format FMT]      list projects
   watch [flags] [SERVICE...]       bring the services up, then sync, restart or rebuild them
                                    as their develop.watch rules say when their files change
@@ -190,6 +192,10 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.cmdImages(rest)
 	case "port":
 		return c.cmdPort(rest)
+	case "top":
+		return c.cmdTop(rest)
+	case "stats":
+		return c.cmdStats(rest)
 	case "ls":
 		return c.cmdLs(rest)
 	case "watch":
