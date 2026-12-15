@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/quasidock/runwhp/internal/container"
@@ -316,6 +319,60 @@ one's exit code as it does, and exit with the last one's.
 		}
 	}
 	return status
+}
+
+func (c *composeCtx) cmdScale(args []string) int {
+	fs := composeFlags("scale", `Usage: runwhp compose scale [--no-deps] SERVICE=REPLICAS...
+
+Run as many containers of each service as it says, making or removing
+them, as up -d --scale does, and starting what they depend on.
+
+      --no-deps   do not start what the services depend on
+`)
+	noDeps := fs.Bool("no-deps", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(pos) == 0 {
+		errorf("requires at least 1 arg(s), only received 0")
+		return 1
+	}
+	scale, err := parseScales(pos)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	ctx, second, stop := interruptibleTwice()
+	defer stop()
+	if err := c.open(ctx, true); err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	services := slices.Sorted(maps.Keys(scale))
+	if err := c.checkServices(services); err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	return c.up(ctx, second, upOptions{detach: true, noDeps: *noDeps, scale: scale, services: services, timeout: -1})
+}
+
+// parseScales reads scale's SERVICE=REPLICAS arguments, with Docker
+// Compose's errors.
+func parseScales(args []string) (map[string]int, error) {
+	out := map[string]int{}
+	for _, a := range args {
+		name, n, ok := strings.Cut(a, "=")
+		if !ok || name == "" || n == "" {
+			return nil, fmt.Errorf("invalid scale specifier: %s", a)
+		}
+		count, err := strconv.Atoi(n)
+		if err != nil || count < 0 {
+			return nil, fmt.Errorf("invalid scale specifier: can't parse replica value as int: %s", a)
+		}
+		out[name] = count
+	}
+	return out, nil
 }
 
 func (c *composeCtx) cmdAttach(args []string) int {
