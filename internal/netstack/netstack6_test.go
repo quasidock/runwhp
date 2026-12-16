@@ -366,7 +366,7 @@ func (c *icmp6Tap) tap(frame []byte) {
 	if !ip.IsValid(len(ip)) || ip.TransportProtocol() != header.ICMPv6ProtocolNumber {
 		return
 	}
-	if typ := header.ICMPv6(ip.Payload()).Type(); typ != header.ICMPv6EchoReply && typ != header.ICMPv6TimeExceeded {
+	if typ := header.ICMPv6(ip.Payload()).Type(); typ != header.ICMPv6EchoReply && typ != header.ICMPv6TimeExceeded && typ != header.ICMPv6DstUnreachable {
 		return // neighbour discovery
 	}
 	select {
@@ -444,6 +444,14 @@ func TestPingIPv6(t *testing.T) {
 	f.reply = func(Echo) (EchoReply, error) { return EchoReply{From: router, TTLExpired: true}, nil }
 	g.host.Inject(echoFrame6(as, as.Guest6, dst, 5, 9, 4, []byte("x")))
 	checkICMP6(t, tap.next(t, 5*time.Second), router, as.Guest6, header.ICMPv6TimeExceeded)
+
+	// No route: the gateway says so.
+	f.reply = func(Echo) (EchoReply, error) { return EchoReply{}, ErrUnreachable }
+	g.host.Inject(echoFrame6(as, as.Guest6, dst, 64, 9, 5, []byte("x")))
+	h = checkICMP6(t, tap.next(t, 5*time.Second), as.Gateway6, as.Guest6, header.ICMPv6DstUnreachable)
+	if h.Code() != header.ICMPv6NetworkUnreachable {
+		t.Errorf("unreachable code %d", h.Code())
+	}
 
 	f.reply = func(Echo) (EchoReply, error) { return EchoReply{}, errors.New("unexpected") }
 	before := len(f.calls())

@@ -35,6 +35,10 @@ type EchoReply struct {
 // ErrNoReply is a Pinger's error for a request nothing answered in time.
 var ErrNoReply = errors.New("no reply")
 
+// ErrUnreachable is a Pinger's error for a destination the host has no
+// route to.
+var ErrUnreachable = errors.New("no route to the destination")
+
 // Pinger sends an echo request from the host and waits for what answers it.
 type Pinger func(ctx context.Context, e Echo) (EchoReply, error)
 
@@ -177,6 +181,12 @@ func (s *Stack) forwardICMP6(id stack.TransportEndpointID, pkt *stack.PacketBuff
 		ctx, cancel := context.WithTimeout(s.ctx, pingTimeout)
 		defer cancel()
 		r, err := ping(ctx, Echo{Dst: dst, TTL: hops - 1, Data: req[header.ICMPv6EchoMinimumSize:], Timeout: pingTimeout})
+		if errors.Is(err, ErrUnreachable) {
+			// As a router without a route says, so the guest learns at
+			// once: hosts without IPv6 beyond them are common.
+			s.writeICMP6(guestMAC, addr(s.cfg.Addresses.Gateway6), guest, 64, unreachable6(quoted))
+			return
+		}
 		if err != nil {
 			if !errors.Is(err, ErrNoReply) && s.ctx.Err() == nil {
 				s.cfg.Logf("ping %s: %v", dst, err)
@@ -193,6 +203,15 @@ func (s *Stack) forwardICMP6(id stack.TransportEndpointID, pkt *stack.PacketBuff
 		s.writeICMP6(guestMAC, asked, guest, hopTTL(r.TTL), reply)
 	}()
 	return true
+}
+
+// unreachable6 is an ICMPv6 destination-unreachable message, no route to
+// the destination, quoting the packet that had none.
+func unreachable6(quoted []byte) []byte {
+	m := timeExceeded6(quoted)
+	header.ICMPv6(m).SetType(header.ICMPv6DstUnreachable)
+	header.ICMPv6(m).SetCode(header.ICMPv6NetworkUnreachable)
+	return m
 }
 
 // timeExceeded6 is an ICMPv6 time-exceeded message, hop limit exceeded in
