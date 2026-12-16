@@ -427,9 +427,11 @@ services:
 
 // TestComposeRecreateDowntime: a port-published service made again is down
 // only from the old container's stop to the new one's start, its VM booted
-// before; one with a volume is stopped first, as before.
+// before; one with a volume is stopped first, as before. It is timed, so
+// it runs alone: at 16 vCPUs, beside an emulated build and Testcontainers'
+// Java, the hypervisor ran at 100 % through all three rounds once, and
+// each took 220-430 ms.
 func TestComposeRecreateDowntime(t *testing.T) {
-	parallel(t)
 	s := newOwnStore(t)
 	port := freePort(t)
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2edown
