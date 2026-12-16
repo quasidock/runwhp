@@ -41,6 +41,7 @@ func TestCreatesFirst(t *testing.T) {
 		{"ports alone", types.ServiceConfig{}, ports, true},
 		{"a volume", types.ServiceConfig{}, &container.Config{Volumes: []container.Volume{{Name: "data"}}}, false},
 		{"its own address", types.ServiceConfig{}, &container.Config{Networks: []container.Attachment{{Network: "n1", IPv4: "172.30.0.9"}}}, false},
+		{"its own IPv6 address", types.ServiceConfig{}, &container.Config{Networks: []container.Attachment{{Network: "n1", IPv6: "fd5e::9"}}}, false},
 		{"in a service's network", types.ServiceConfig{ContainerSpec: types.ContainerSpec{NetworkMode: "service:db"}}, ports, false},
 		{"in a container's network", types.ServiceConfig{ContainerSpec: types.ContainerSpec{NetworkMode: "container:abc"}}, ports, false},
 		{"host network mode is no member", types.ServiceConfig{ContainerSpec: types.ContainerSpec{NetworkMode: "bridge"}}, ports, true},

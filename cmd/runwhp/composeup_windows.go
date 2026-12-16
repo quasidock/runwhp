@@ -943,7 +943,7 @@ func createsFirst(s types.ServiceConfig, old *container.Config) bool {
 		return false
 	}
 	for _, a := range old.Networks {
-		if a.IPv4 != "" {
+		if a.IPv4 != "" || a.IPv6 != "" {
 			return false
 		}
 	}
