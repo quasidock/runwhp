@@ -18,6 +18,12 @@ const (
 	MinAPIVersion = "1.40"
 )
 
+// EngineRelease is the Docker Engine release whose API runwhp serves, the
+// engine's version in /version and /info: clients compare it with Docker's
+// releases, as Testcontainers for Java refuses an engine older than 1.6.0,
+// which runwhp's own version would be. runwhp's version is its component's.
+const EngineRelease = "29.9.0"
+
 // SplitVersion takes a request path's /vX.Y prefix off it, returning the
 // version, empty if there was none, and the rest of the path.
 func SplitVersion(path string) (version, rest string) {

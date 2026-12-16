@@ -23,7 +23,7 @@ import (
 func (s *apiServer) getVersion(w http.ResponseWriter, _ *http.Request) error {
 	v := system.VersionResponse{
 		Platform:      system.PlatformInfo{Name: "runwhp"},
-		Version:       versionString(),
+		Version:       dockerapi.EngineRelease,
 		APIVersion:    dockerapi.APIVersion,
 		MinAPIVersion: dockerapi.MinAPIVersion,
 		Os:            "linux",
@@ -33,7 +33,7 @@ func (s *apiServer) getVersion(w http.ResponseWriter, _ *http.Request) error {
 		BuildTime:     buildTime(),
 		KernelVersion: kernel.Default.Tag,
 		Components: []system.ComponentVersion{{
-			Name: "Engine", Version: versionString(),
+			Name: "Engine", Version: dockerapi.EngineRelease,
 			Details: map[string]string{
 				"ApiVersion": dockerapi.APIVersion, "MinAPIVersion": dockerapi.MinAPIVersion,
 				"GitCommit": gitCommit(), "GoVersion": runtime.Version(),
@@ -81,7 +81,7 @@ func (s *apiServer) getInfo(w http.ResponseWriter, _ *http.Request) error {
 		NCPU:               runtime.NumCPU(),
 		MemTotal:           int64(vm.MaxMemory()),
 		DockerRootDir:      s.root,
-		ServerVersion:      versionString(),
+		ServerVersion:      dockerapi.EngineRelease,
 		Runtimes:           map[string]system.RuntimeWithStatus{"runwhp": {}},
 		DefaultRuntime:     "runwhp",
 		Swarm:              swarm.Info{LocalNodeState: swarm.LocalNodeStateInactive},
