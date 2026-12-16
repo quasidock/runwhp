@@ -405,8 +405,9 @@ services:
 		}
 	}
 
-	// --since replays what the states show; --until ends it.
-	r := p.run("events", "--since", "10m", "--until", strconv.FormatInt(time.Now().Unix(), 10), "d")
+	// --since replays what the states show; --until ends it. Unix seconds
+	// would cut off d's start, should it be less than a second old.
+	r := p.run("events", "--since", "10m", "--until", time.Now().Format(time.RFC3339Nano), "d")
 	if r.code != 0 || !strings.Contains(r.stdout, " container start ") || strings.Contains(r.stdout, "e2eev-o-1") {
 		t.Errorf("events --since --until: %+v", r)
 	}
