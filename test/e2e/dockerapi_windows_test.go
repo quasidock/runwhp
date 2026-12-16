@@ -43,7 +43,9 @@ type dockerAPI struct {
 
 var pipeSeq atomic.Int32
 
-func newDockerAPI(t *testing.T) *dockerAPI {
+// newDockerAPI starts an API for the test, with docker-api start's flags
+// beyond its pipe.
+func newDockerAPI(t *testing.T, flags ...string) *dockerAPI {
 	t.Helper()
 	docker := os.Getenv("RUNWHP_E2E_DOCKER")
 	if docker == "" {
@@ -53,7 +55,7 @@ func newDockerAPI(t *testing.T) *dockerAPI {
 	s := newOwnStore(t)
 	d := &dockerAPI{ownStore: s, t: t, docker: docker, config: t.TempDir(),
 		pipe: fmt.Sprintf(`\\.\pipe\runwhp_engine-e2e-%d-%d`, os.Getpid(), pipeSeq.Add(1))}
-	r := s.ok("docker-api", "start", "--pipe", d.pipe)
+	r := s.ok(append([]string{"docker-api", "start", "--pipe", d.pipe}, flags...)...)
 	if !strings.Contains(r.stdout, d.pipe) {
 		t.Fatalf("docker-api start:\n%s", r.stdout)
 	}
