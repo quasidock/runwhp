@@ -46,7 +46,9 @@ type guestNetwork struct {
 
 	// primary is the device whose stack publishes the container's ports,
 	// and whose gateway is its default route: the first, or on
-	// user-defined networks the first not internal; -1 for none.
+	// user-defined networks the first not internal; -1 for none. On
+	// user-defined networks the default routes are each family's own: see
+	// gatewayLease.
 	primary int
 
 	// On user-defined networks: the address leases, each its device's, the
@@ -223,7 +225,16 @@ func userResolv(root string, cfg *container.Config) *guestspec.Resolv {
 	if err != nil {
 		return &guestspec.Resolv{Search: searchDomains(cfg), Options: userOptions(cfg)}
 	}
-	return userResolvFor(cfg, nw.Gateway)
+	return userResolvFor(cfg, dnsAddr(nw))
+}
+
+// dnsAddr is where a guest asks network nw's gateway for DNS: its IPv4
+// address, or on a network without IPv4 its IPv6 one.
+func dnsAddr(nw *network.Network) netip.Addr {
+	if nw.HasIPv4() {
+		return nw.Gateway
+	}
+	return nw.Gateway6
 }
 
 // userResolvFor is the resolv.conf of a container whose primary network's
@@ -244,9 +255,10 @@ func userResolvFor(cfg *container.Config, gateway netip.Addr) *guestspec.Resolv 
 
 // dnsUpstream maps --dns's servers to where the host reaches them, for the
 // embedded server, which asks them from the host, as Docker's asks from the
-// daemon's namespace: a loopback address is the host's own; the gateway,
-// the host's loopback through host-gateway; and an address on runwhp's
-// networks, another container's, which the host cannot reach, is left out.
+// daemon's namespace: a loopback address, 127.0.0.1 or ::1, is the host's
+// own; the gateway, IPv4's or IPv6's, the host's loopback of its family
+// through host-gateway; and an address on runwhp's networks, another
+// container's, which the host cannot reach, is left out.
 func dnsUpstream(cfg *container.Config, subnets []netip.Prefix, logf func(string, ...any)) []netip.AddrPort {
 	var out []netip.AddrPort
 	for _, s := range cfg.DNS {
@@ -257,6 +269,8 @@ func dnsUpstream(cfg *container.Config, subnets []netip.Prefix, logf func(string
 		onNetwork := netstack.Subnet.Contains(ip) || slices.ContainsFunc(subnets, func(p netip.Prefix) bool { return p.Contains(ip) })
 		gateway := ip == netstack.Gateway || onNetwork && slices.ContainsFunc(subnets, func(p netip.Prefix) bool { return p.Addr().Next() == ip })
 		switch {
+		case gateway && cfg.HostGateway && ip.Is6():
+			ip = netip.IPv6Loopback()
 		case gateway && cfg.HostGateway:
 			ip = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 		case gateway:
@@ -334,18 +348,17 @@ func (n *guestNetwork) join(root string, cfg *container.Config, deferPorts bool,
 		spec.Name = ifaceNames[i]
 		n.nics = append(n.nics, nic)
 		n.specs = append(n.specs, spec)
-		n.hostnameAddrs = append(n.hostnameAddrs, l.IP.String())
 	}
+	n.hostnameAddrs = hostnameAddrs(n.leases)
 	n.primary = primaryLease(n.leases)
-	if n.primary >= 0 {
-		n.specs[n.primary].Gateway = n.leases[n.primary].Net.Gateway.String()
-	} else if len(cfg.Publish) > 0 {
+	n.setGateways()
+	if n.primary < 0 && len(cfg.Publish) > 0 {
 		logf("ports not published: the container's networks are all internal")
 	}
 	if err := n.retarget(); err != nil {
 		return err
 	}
-	n.resolv = userResolvFor(cfg, n.leases[0].Net.Gateway)
+	n.resolv = userResolvFor(cfg, dnsAddr(n.leases[0].Net))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	n.cancel = cancel
@@ -387,12 +400,33 @@ func request(a container.Attachment) (network.Request, error) {
 	r := network.Request{Network: a.Network, Name: a.Name, Aliases: a.Aliases}
 	if a.IPv4 != "" {
 		ip, err := netip.ParseAddr(a.IPv4)
-		if err != nil {
+		if err != nil || !ip.Is4() {
 			return r, fmt.Errorf("network %s: bad address %q", a.Name, a.IPv4)
 		}
 		r.IP = ip
 	}
+	if a.IPv6 != "" {
+		ip, err := netip.ParseAddr(a.IPv6)
+		if err != nil || !ip.Is6() || ip.Is4In6() || ip.Zone() != "" {
+			return r, fmt.Errorf("network %s: bad address %q", a.Name, a.IPv6)
+		}
+		r.IP6 = ip
+	}
 	return r, nil
+}
+
+// hostnameAddrs are the addresses /etc/hosts gives the hostname: each
+// network's, IPv4's then IPv6's, as Docker lists them.
+func hostnameAddrs(ls []*network.Lease) []string {
+	var out []string
+	for _, l := range ls {
+		for _, a := range []netip.Addr{l.IP, l.IPv6} {
+			if a.IsValid() {
+				out = append(out, a.String())
+			}
+		}
+	}
+	return out
 }
 
 // newNIC makes the device for lease l, whose interface the guest is to
@@ -414,6 +448,7 @@ func (n *guestNetwork) newNIC(l *network.Lease, name string, refuse []netip.Pref
 		Internal:       l.Net.Internal,
 		MTU:            mtu,
 		Resolver:       u.names,
+		AAAA:           true, // the names' to answer: see retarget
 		Logf:           u.logf,
 	})
 	if err != nil {
@@ -436,16 +471,24 @@ func (n *guestNetwork) newNIC(l *network.Lease, name string, refuse []netip.Pref
 	nic.dev.RecvParts = nic.router.FromGuestParts
 	nic.links, nic.cancelLinks = context.WithCancel(context.Background())
 	spec := guestspec.Network{
-		MAC:     netswitch.MACString(l.MAC()),
-		Address: netip.PrefixFrom(l.IP, l.Net.Subnet.Bits()).String(),
-		MTU:     mtu,
-		Name:    name,
+		MAC:  netswitch.MACString(l.MAC()),
+		MTU:  mtu,
+		Name: name,
+	}
+	var addrs, gateways []string
+	if l.IP.IsValid() {
+		spec.Address = netip.PrefixFrom(l.IP, l.Net.Subnet.Bits()).String()
+		addrs, gateways = append(addrs, spec.Address), append(gateways, l.Net.Gateway.String())
+	}
+	if l.IPv6.IsValid() {
+		spec.Address6 = netip.PrefixFrom(l.IPv6, l.Net.Subnet6.Bits()).String()
+		addrs, gateways = append(addrs, spec.Address6), append(gateways, l.Net.Gateway6.String())
 	}
 	internal := ""
 	if l.Net.Internal {
 		internal = ", internal"
 	}
-	u.logf("network %s: %s, gateway %s%s", l.Net.Name, spec.Address, l.Net.Gateway, internal)
+	u.logf("network %s: %s, gateway %s%s", l.Net.Name, strings.Join(addrs, " "), strings.Join(gateways, " "), internal)
 	return nic, spec, nil
 }
 
@@ -497,9 +540,13 @@ func (n *guestNetwork) retarget() error {
 	for i, nic := range n.nics {
 		dirs[i] = nic.dir
 	}
-	next := u.next
-	if n.primary < 0 {
-		next = nil
+	var next netstack.Resolver
+	if n.primary >= 0 {
+		// IPv6 addresses beyond the networks only for a guest that
+		// reaches them, through a network with IPv6, and while the host
+		// does.
+		v6 := gatewayLease(n.leases, true) >= 0
+		next = netstack.IPv6Gate(u.next, func() bool { return v6 && hostHasIPv6() })
 	}
 	u.names.Set(dirs, next)
 	if n.primary < 0 {
@@ -546,29 +593,35 @@ var (
 	errNetworkStopped = errors.New("the container is being stopped; try again")
 )
 
+// hostHasIPv6 is netstack.HostHasIPv6; tests replace it.
+var hostHasIPv6 = netstack.HostHasIPv6
+
 // change is what init is told, besides the device, as the guest's networks
-// become after: where the default route now goes, if it moves, and where
-// the embedded DNS server asks, if that moves. n.mu is held.
+// become after: where the default routes now go, if either moves, and
+// where the embedded DNS server asks, if that moves. n.mu is held.
 func (n *guestNetwork) change(after []*network.Lease) *guestspec.NetworkChange {
 	c := &guestspec.NetworkChange{}
-	var before, now *network.Lease
-	if n.primary >= 0 {
-		before = n.leases[n.primary]
-	}
-	if p := primaryLease(after); p >= 0 {
-		now = after[p]
-	}
-	switch {
-	case now == before:
-	case now == nil:
-		c.Route = &guestspec.Route{}
-	default:
-		c.Route = &guestspec.Route{MAC: netswitch.MACString(now.MAC()), Gateway: now.Net.Gateway.String()}
+	if r := routes(after); r != routes(n.leases) {
+		c.Route = &r
 	}
 	if len(after) > 0 && (len(n.leases) == 0 || after[0] != n.leases[0]) {
-		c.Embedded = after[0].Net.Gateway.String()
+		c.Embedded = dnsAddr(after[0].Net).String()
 	}
 	return c
+}
+
+// routes are the default routes of a guest on the networks of ls: each
+// family's through the gateway of the first network that has it and is
+// not internal.
+func routes(ls []*network.Lease) guestspec.Route {
+	var r guestspec.Route
+	if i := gatewayLease(ls, false); i >= 0 {
+		r.MAC, r.Gateway = netswitch.MACString(ls[i].MAC()), ls[i].Net.Gateway.String()
+	}
+	if i := gatewayLease(ls, true); i >= 0 {
+		r.MAC6, r.Gateway6 = netswitch.MACString(ls[i].MAC()), ls[i].Net.Gateway6.String()
+	}
+	return r
 }
 
 // connect joins the running guest to the network a is for, as docker
@@ -659,7 +712,7 @@ func (n *guestNetwork) connect(ctx context.Context, a container.Attachment, plug
 	n.leases = after
 	n.nics = slices.Insert(n.nics, i, nic)
 	n.specs = slices.Insert(n.specs, i, spec)
-	n.hostnameAddrs = slices.Insert(n.hostnameAddrs, i, l.IP.String())
+	n.hostnameAddrs = hostnameAddrs(n.leases)
 	n.settle()
 	return nil
 }
@@ -720,7 +773,7 @@ func (n *guestNetwork) disconnect(ctx context.Context, id, name string, plug dev
 		n.leases = slices.Delete(n.leases, i, i+1)
 		n.nics = slices.Delete(n.nics, i, i+1)
 		n.specs = slices.Delete(n.specs, i, i+1)
-		n.hostnameAddrs = slices.Delete(n.hostnameAddrs, i, i+1)
+		n.hostnameAddrs = hostnameAddrs(n.leases)
 	}
 	n.settle()
 	n.mu.Unlock()
@@ -733,14 +786,24 @@ func (n *guestNetwork) disconnect(ctx context.Context, id, name string, plug dev
 // the ports and the DNS follow it. n.mu is held.
 func (n *guestNetwork) settle() {
 	n.primary = primaryLease(n.leases)
-	for i := range n.specs {
-		n.specs[i].Gateway = ""
-		if i == n.primary {
-			n.specs[i].Gateway = n.leases[i].Net.Gateway.String()
-		}
-	}
+	n.setGateways()
 	if err := n.retarget(); err != nil {
 		n.user.logf("ports not published: %v", err)
+	}
+}
+
+// setGateways has the specs name each family's default gateway, on its
+// device. n.mu is held.
+func (n *guestNetwork) setGateways() {
+	g4, g6 := gatewayLease(n.leases, false), gatewayLease(n.leases, true)
+	for i := range n.specs {
+		n.specs[i].Gateway, n.specs[i].Gateway6 = "", ""
+		if i == g4 {
+			n.specs[i].Gateway = n.leases[i].Net.Gateway.String()
+		}
+		if i == g6 {
+			n.specs[i].Gateway6 = n.leases[i].Net.Gateway6.String()
+		}
 	}
 }
 
@@ -783,6 +846,18 @@ func interfaceNames(ls []*network.Lease) []string {
 func primaryLease(ls []*network.Lease) int {
 	for i, l := range ls {
 		if !l.Net.Internal {
+			return i
+		}
+	}
+	return -1
+}
+
+// gatewayLease is the index of the first lease on a network that is not
+// internal and has IPv6, or IPv4, as v6 says, or -1: each family's default
+// route goes through its own, as Docker picks each family's gateway.
+func gatewayLease(ls []*network.Lease, v6 bool) int {
+	for i, l := range ls {
+		if !l.Net.Internal && (v6 && l.Net.IPv6 || !v6 && l.Net.HasIPv4()) {
 			return i
 		}
 	}

@@ -219,8 +219,10 @@ type Attachment struct {
 	Name    string `json:"name"`
 	// Aliases are further names the container has on the network.
 	Aliases []string `json:"aliases,omitempty"`
-	// IPv4 is the address --ip asked for; empty means any.
+	// IPv4 is the address --ip asked for, and IPv6 the one --ip6 asked
+	// for; empty means any.
 	IPv4 string `json:"ipv4,omitempty"`
+	IPv6 string `json:"ipv6,omitempty"`
 }
 
 // Confine gives the container Docker's default confinement, as one that
