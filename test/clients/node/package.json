@@ -1,0 +1,20 @@
+{
+  "name": "runwhp-clients-node",
+  "private": true,
+  "description": "Testcontainers for Node against runwhp's Engine API: the e2e test TestTestcontainersNode runs node --test here, with NODE_PATH naming the packages installed from this lockfile, against an API that also serves docker_engine (runwhp docker-api start --docker-engine), the only pipe Testcontainers for Node reaches.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.22"
+  },
+  "dependencies": {
+    "@testcontainers/kafka": "12.2.3",
+    "@testcontainers/mysql": "12.2.3",
+    "@testcontainers/postgresql": "12.2.3",
+    "@testcontainers/redis": "12.2.3",
+    "kafkajs": "2.2.4",
+    "mysql2": "3.27.0",
+    "pg": "8.23.1",
+    "redis": "6.4.0",
+    "testcontainers": "12.2.3"
+  }
+}
