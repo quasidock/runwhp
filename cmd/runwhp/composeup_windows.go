@@ -492,7 +492,8 @@ func (c *composeCtx) ensureNetwork(key string, n types.NetworkConfig) error {
 	}
 	labels := withLabels(n.Labels, map[string]string{compose.LabelProject: c.name, compose.LabelNetwork: key,
 		compose.LabelVersion: compose.Version(), compose.LabelConfigHash: compose.ResourceHash(n)})
-	o := network.CreateOptions{Labels: labels, Internal: n.Internal}
+	o := network.CreateOptions{Labels: labels, Internal: n.Internal,
+		IPv6: n.EnableIPv6 != nil && *n.EnableIPv6, NoIPv4: n.EnableIPv4 != nil && !*n.EnableIPv4}
 	if len(n.DriverOpts) > 0 {
 		o.Options = map[string]string(n.DriverOpts)
 	}

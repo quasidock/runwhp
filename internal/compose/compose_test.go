@@ -389,12 +389,14 @@ services:
   ok: {image: a, links: [range]}
   sub: {image: a, volumes: [{type: volume, source: v, target: /v, volume: {subpath: x}}]}
   envsecret: {image: a, secrets: [es]}
-  ipv6: {image: a, networks: {n: {ipv6_address: "fd00::9"}}}
+  ipv6: {image: a, networks: {n: {ipv6_address: "fd00::9", link_local_ips: ["fe80::9"]}}}
+  six: {image: a, networks: {n6: {ipv6_address: "fd00:6::9"}}}
 volumes:
   v: {}
   dv: {driver: nfs}
 networks:
   n: {}
+  n6: {enable_ipv6: true, enable_ipv4: false, ipam: {config: [{subnet: "fd00:6::/64"}]}}
   ov: {driver: overlay}
   ip: {ipam: {driver: dhcp, config: [{subnet: 10.9.0.0/16}]}}
   in: {internal: true, ipam: {config: [{subnet: 10.8.0.0/16}]}, driver_opts: {com.docker.network.driver.mtu: "1400"}}
@@ -421,7 +423,7 @@ secrets:
 		`service "sctp": port 132/sctp cannot be published: runwhp publishes TCP and UDP ports`,
 		`service "sub": /v: volume subpath is not supported`,
 		`service "envsecret": secret es: only secrets from a file are supported`,
-		`service "ipv6": network n: IPv6 and link-local addresses are not supported`,
+		`service "ipv6": network n: link_local_ips are not supported`,
 		`volume dv: driver nfs is not supported`,
 		`network ov: driver overlay is not supported`,
 		`network ip: ipam driver dhcp is not supported`,
@@ -430,9 +432,13 @@ secrets:
 			t.Errorf("no error saying %q in:\n%s", want, got)
 		}
 	}
-	// Internal networks, their ipam config and driver options are taken.
-	if strings.Contains(got, "network in") || len(pr.Warnings) > 0 {
-		t.Errorf("network in refused or warned of: %s %q", got, pr.Warnings)
+	// Internal networks, their ipam config and driver options are taken,
+	// as are IPv6 networks and ipv6_address.
+	if strings.Contains(got, "network in") || strings.Contains(got, "n6") || strings.Contains(got, `"six"`) || len(pr.Warnings) > 0 {
+		t.Errorf("network in or n6 refused or warned of: %s %q", got, pr.Warnings)
+	}
+	if c := Translate(p, p.Services["six"], &Problems{}); len(c.Networks) != 1 || c.Networks[0].IPv6 != "fd00:6::9" {
+		t.Errorf("ipv6_address: %+v", c.Networks)
 	}
 	// compose-go makes a range of ports single ones, which runwhp takes.
 	r := Translate(p, p.Services["range"], &Problems{})

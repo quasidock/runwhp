@@ -87,11 +87,11 @@ type Container struct {
 }
 
 // Attachment is a network a container joins: its name in the store, and
-// the container's aliases and address there.
+// the container's aliases and addresses there.
 type Attachment struct {
-	Name    string
-	Aliases []string
-	IPv4    string
+	Name       string
+	Aliases    []string
+	IPv4, IPv6 string
 }
 
 // Port is a published port.
@@ -445,9 +445,9 @@ func networks(p *types.Project, s types.ServiceConfig, c *Container, pr *Problem
 					a.Aliases = append(a.Aliases, al)
 				}
 			}
-			a.IPv4 = sn.Ipv4Address
-			if sn.Ipv6Address != "" || len(sn.LinkLocalIPs) > 0 {
-				pr.refuse("service %q: network %s: IPv6 and link-local addresses are not supported: runwhp's networks are IPv4", s.Name, key)
+			a.IPv4, a.IPv6 = sn.Ipv4Address, sn.Ipv6Address
+			if len(sn.LinkLocalIPs) > 0 {
+				pr.refuse("service %q: network %s: link_local_ips are not supported: a container's link-local addresses follow from its MAC", s.Name, key)
 			}
 			if sn.MacAddress != "" || len(sn.DriverOpts) > 0 || sn.InterfaceName != "" || sn.Priority != 0 || sn.GatewayPriority != 0 {
 				pr.warn("service %q: network %s: mac_address, driver_opts, interface_name and priorities are ignored", s.Name, key)
