@@ -211,12 +211,15 @@ func TestIPv6Publish(t *testing.T) {
 	}
 	nw, only := newNetworkWith(t, "--ipv6"), newNetworkWith(t, "--ipv6", "--ipv4=false")
 	six, four, onlySix, udp := newName(t), newName(t), newName(t), newName(t)
-	p6, p4, po, pu := freePort(t), freePort(t), freePort(t), freePort(t)
+	p6, p4, po := freePort(t), freePort(t), freePort(t)
 	detached(t, "--name", six, "--network", nw, "-p", p6+":5000", alpine, "sh", "-c", globalAddr+"exec nc -lk -s $a -p 5000 -e echo six")
 	detached(t, "--name", four, "--network", nw, "-p", p4+":5000", alpine, "sh", "-c", "exec nc -lk -s 0.0.0.0 -p 5000 -e echo four")
 	detached(t, "--name", onlySix, "--network", only, "-p", po+":5000", alpine, "sh", "-c", "exec nc -lk -p 5000 -e echo only")
-	detached(t, "--name", udp, "--network", nw, "-p", pu+":9000/udp", alpine, "sh", "-c",
+	// A free port of runwhp's choosing: one free for TCP may be held for
+	// UDP.
+	detached(t, "--name", udp, "--network", nw, "-p", "9000/udp", alpine, "sh", "-c",
 		globalAddr+"while true; do nc -lu -s $a -p 9000 -w1 -e echo pong6; done")
+	_, pu, _ := net.SplitHostPort(firstAddr(cli(t, "port", udp, "9000/udp").stdout))
 	for addr, want := range map[string]string{
 		"[::1]:" + p6: "six\n", "[::1]:" + p4: "four\n", "127.0.0.1:" + p4: "four\n", "[::1]:" + po: "only\n",
 	} {
