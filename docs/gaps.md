@@ -316,7 +316,11 @@
   their gateway's DNS, which answers their names alone.
 - There is no `--network host`, `--link`, `--mac-address` or
   `gw-priority`, and a container on runwhp's default network cannot join
-  another, as one on Docker's `bridge` can. MAC addresses come from the
+  another as it runs, as one on Docker's `bridge` can. One that is not
+  running moves from the default network to the one it joins, where
+  Docker's would be on both, and connecting one that is not running to
+  the default network changes nothing, where Docker adds `bridge` to one
+  on other networks. MAC addresses come from the
   containers' addresses, where Docker 29's are random, and the interface
   that sorts first by its network's name is always `eth0`.
 - nerdctl's containers, and build steps, cannot join a user-defined
@@ -417,9 +421,22 @@
 - `compose`'s containers boot runwhp's kernel, or `RUNWHP_KERNEL`'s, never
   with `--module`.
 - The Engine API is tested with the docker CLI 29, Docker Compose 5.7,
-  testcontainers-go 0.45, Docker's Go SDK, docker-py 7.2 and the Dev
-  Containers CLI 0.90, VS Code's own code; VS Code itself only by hand.
-  Testcontainers for Java and .NET, and Docker's other SDKs, are untried.
+  testcontainers-go 0.45, Testcontainers for Java 2.0 and for Node 12.2,
+  Traefik 3.8, Docker's Go SDK, docker-py 7.2 and the Dev Containers CLI
+  0.90, VS Code's own code; VS Code itself only by hand. Testcontainers
+  for .NET and Python, and Docker's other SDKs, are untried.
+- Testcontainers for Node finds the API on `docker_engine` alone, which
+  `docker-api start --docker-engine` serves: its URL parser drops the `.`
+  of `npipe:////./pipe/NAME`, so a `DOCKER_HOST` naming runwhp's pipe
+  fails.
+- `host.testcontainers.internal`, which Testcontainers' `exposeHostPorts`
+  points at its sshd container, is the host's loopback, as
+  `host-gateway` is: a container reaches the host's port directly, and
+  the sshd container forwards nothing. A port the host serves on another
+  address alone is not reached.
+- `/version` and `/info` give the engine's version as Docker 29.9.0's,
+  whose API runwhp serves, for clients that check it; runwhp's own is a
+  component in `/version`.
 - Only named pipes of the host reach a guest, not Windows's Unix sockets,
   and only through a container's mounts and a build step's ssh mounts:
   nerdctl's containers have none. OpenSSH's agent's pipe is untried.

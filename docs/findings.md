@@ -1812,3 +1812,90 @@
   1.27.4 wrote the symlink `ln -> d/f` of a `build -o` as `d\f`, which
   `TestBuildOutput` refuses, where built with the pinned 1.26.8 it writes
   `d/f`; where in Go or runwhp the slash turns is not known yet.
+- **Testcontainers for Java checks the engine's version.** docker-java
+  speaks API 1.44, and Testcontainers' start-up checks want `/version`'s
+  `Version` to be 1.6.0 or more: runwhp's own, 0.20.0, failed every test,
+  unless `TESTCONTAINERS_CHECKS_DISABLE=true`. Its checks run `alpine:3.17`,
+  and it pulls `testcontainers/ryuk:0.14.0` and, for `exposeHostPorts`,
+  `testcontainers/sshd:1.3.0` itself; Node's library pulls `sshd:1.4.0`.
+  Node's only prints the version, and Traefik logs it.
+- **`exposeHostPorts` goes through an sshd container** on the default
+  network: Testcontainers gives each container it starts afterwards
+  `host.testcontainers.internal` at the sshd's address, and connects it to
+  `bridge`, the sshd's network, when inspect does not list it there
+  (Java), or always (Node). On runwhp's default network that address is
+  every container's own, and the connect was refused, which failed every
+  later start.
+- **Testcontainers for Node reaches `docker_engine` alone.** A WHATWG URL
+  takes the `.` of `npipe:////./pipe/NAME` as a path segment and drops
+  it, leaving `//pipe/NAME`; docker-modem takes no spelling of a pipe but
+  `npipe://`, and `tc.host` is TCP's. It asks for logs with `tail=-1`,
+  which Docker's daemon reads as all, as it does any tail that is not a
+  count; runwhp answered 400. It gives a container network aliases by
+  creating it on the default network, then connecting it to the
+  network with the aliases. Its Kafka module runs Confluent's `cp-kafka`.
+- **A JVM committing its heap in a growing guest.** cp-kafka's JVM
+  commits 1 GiB as it starts, and failed (`os::commit_memory ... Not
+  enough space`): a guest that boots on 256 MiB and grows reports a
+  MemTotal of 239 MB, and the kernel's heuristic overcommit refuses more.
+  `dd bs=1G count=1` failed the same way, where Docker's host copies it.
+  Overcommit is now always allowed in a guest that grows; `-m` still
+  holds through memory.max.
+- **A peer's first frames were dropped for up to a second.** runwhp's
+  router answered ARP and routed frames from its snapshot of the
+  network's directory alone, up to 2 s old and read again in the
+  background after a miss: a container polled by address failed for 3 s
+  after it started, and the first request to a whoami at a reused
+  address, whose MAC follows the address so that the guest skipped ARP,
+  took 1.03 s. A miss now waits for the directory to be read again, about
+  10 ms. Docker reuses the lowest free address too, with random MACs.
+- **Traefik's Docker provider** asks `/_ping` and `/version`, follows
+  `/events` filtered to containers, and on each start, die and
+  health_status lists the containers with `all=1` and inspects each, 3 to
+  5 ms after the event. It loads a new configuration at most once in 2 s
+  (`providersThrottleDuration`), so timings need 3 s between steps. It
+  routes to a container with a health check once it is healthy, in 1.6
+  to 1.9 s on runwhp and 0.7 to 1.7 s on Docker, polled every 300 ms.
+- **Windows' loopback and a new connection per request:** a client
+  opening one for each request, about 70 a second, to a published port
+  runs after about 2,000 into the TIME-WAIT of the proxy's side, which
+  closes first, and its connects take 1 to 2 s. Iteration 49's build does
+  the same; a client keeping its connections, as browsers do, never does.
+- **Docker's `network connect bridge`** of a created container already on
+  `bridge` exits 0; of a running one, it fails with `endpoint with name
+  NAME already exists in network bridge`. Docker's names need two
+  characters at least.
+- **runwhp's compose panicked** warning of an unserved API for a
+  container binding Docker's socket, its writer nil; it warns on stderr
+  now.
+- **Traefik lists the containers, then follows events.** Its Docker
+  provider lists them, skipping those not running (`Filtering non
+  running container` in its debug log), and only then asks for events,
+  so it never routes to a container that starts in between until another
+  event comes. That holds with Docker as with runwhp: neither engine
+  sends a subscriber what happened before it asked. Under the e2e
+  matrix's load, a compose project starting Traefik and a whoami
+  together now and then started the whoami that late, and Traefik
+  answered 404 for good; the e2e tests start Traefik after the whoami.
+- **A container's health started a moment after it ran.** The
+  supervisor recorded a start as running in one write and, from the
+  health loop it then started, the health as starting in another; a
+  client inspecting it between the two saw a running container with no
+  health, and Docker Compose's `depends_on: service_healthy` said it had
+  no healthcheck. Seen once in the matrix, on WSL's kernel. Both are now
+  one write.
+- **Renaming a file just written** failed with access denied once, when
+  `compose publish`'s cache moved an `oci://` artifact into place: the
+  store's other renames already waited such a hold out, and this one did
+  not.
+- **The e2e matrix and the host's memory.** Each Testcontainers suite
+  takes about 2.8 GiB of the host's commit at its peak, the JVMs and
+  Node on the host included. With both, the memory tests and the Dev
+  Containers builds at once, the 16 GB test machine reached 20.9 GiB of
+  its 21.3 GiB commit limit, with under 1 GB free, and a build's export
+  failed once with an I/O error in the builder. With the heavy tests kept
+  to 6 GiB at once, peaks still reached 20.5 to 21.2 GiB, while the
+  memory tests and the Dev Containers builds ran, and nothing failed.
+  The page file, on D: and managed by Windows, grows past the limit: at
+  21.2 GiB the limit rose by 1 GiB for a few seconds, and Windows logged
+  no low-memory event.

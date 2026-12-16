@@ -1,5 +1,24 @@
 # Status
 
+- **Iteration 50** (2026-12-16): more Engine API clients. Testcontainers
+  for Java 2.0.5 and for Node 12.2.3 run through runwhp's API as they do
+  against Docker, with Ryuk: the core of each, and the PostgreSQL, MySQL,
+  Kafka and Redis modules. So does Traefik 3.8.2's Docker provider,
+  routing to containers as they start, stop and turn healthy, through the
+  docker CLI, Docker Compose and runwhp's compose. Seven things in runwhp
+  stood in their way and are fixed. `/version` gives the Docker release
+  whose API runwhp serves, which Testcontainers for Java checks.
+  `host.testcontainers.internal` reaches the host, for `exposeHostPorts`.
+  A container that is not running leaves the default network for the one
+  it joins, as Node's network aliases need. Logs take any tail Docker's
+  do. A growing guest lets a JVM commit its heap. A peer that just joined
+  a network is reached at once, not after up to a second. runwhp's
+  compose warns where it panicked. The matrix found two older bugs,
+  also fixed. Every module is ready sooner than on Docker in WSL, and
+  Traefik routes a new container 84 ms after its start returns, against
+  Docker's 65 ms. `run` and `compose up` cost what they did. See
+  [Iteration 50 results](#iteration-50-results).
+
 - **Iteration 49** (2026-12-15): compose's remaining commands. runwhp's
   compose has the eleven commands of Docker Compose 5.7.1 it lacked:
   `top`, `stats`, `cp`, `attach`, `export`, `commit`, `wait`, `scale`,
@@ -5015,3 +5034,131 @@ kernel, with 9 skipped. The first failed twice, for causes fixed:
 A run before those, on a build made with Go 1.27.4 by mistake, failed
 `TestBuildOutput` in every configuration, for the symlink in
 [Findings](findings.md); it is not counted.
+
+## Iteration 50 results
+
+Iteration 50 took on more of the Engine API's clients, as the user chose:
+Testcontainers for Java and for Node, each with its core and four
+modules, and Traefik's Docker provider. Testcontainers for Python and
+.NET were left out.
+
+- **Suites.** `test/clients/java` is JUnit 5 under Maven, on
+  Testcontainers' 2.0.5 BOM. `test/clients/node` is `node --test` on
+  Testcontainers 12.2.3 and its modules, from a lockfile. Each tests:
+  - ports, env, labels and commands;
+  - waits for a log line, HTTP, health and a port;
+  - exec, copies in and out, binds of a Windows directory, and tmpfs;
+  - a network with aliases, and an image built from a Dockerfile;
+  - `exposeHostPorts`, logs and a memory limit;
+  - PostgreSQL and MySQL by a query, Kafka by a record produced and
+    consumed, and Redis by its protocol.
+
+  Both pass on WSL's Docker 29.10.1. Two mistakes of their own were fixed
+  there: Java's `withCommand(String)` splits on spaces, and mysql2 needs
+  `allowPublicKeyRetrieval` for MySQL 8.4. Each starts Ryuk before its
+  first timed start, and runs its tests in name order.
+- **The engine's version.** Testcontainers for Java checks that it is
+  1.6.0 or more, and runwhp gave its own, 0.20.0. `/version` and `/info`
+  now give 29.9.0, the Docker release whose API runwhp serves; runwhp's
+  own is a component in `/version`.
+- **`exposeHostPorts`.** It gives containers `host.testcontainers.internal`
+  at its sshd container's address, which on runwhp's default network is
+  every container's own, and connects them to `bridge`. That name now
+  reaches the host's loopback, as `host-gateway` does.
+- **The default network.** Node's library makes a container with network
+  aliases on the default network, then connects it to the aliases'
+  network, which runwhp refused. Now:
+  - a container that is not running moves from the default network to
+    the one it joins;
+  - one connected to the default network stays as it is;
+  - one that is running is refused, with Docker's message where Docker
+    has one.
+- **Logs and memory.** Node's library asks for logs with `tail=-1`, which
+  runwhp refused; it now reads it as all, as Docker reads any tail that
+  is not a count. Confluent's Kafka image starts a JVM that commits
+  1 GiB, which a guest booted on 256 MiB refused under the kernel's
+  heuristic overcommit. A guest that grows now always overcommits, and
+  `-m` still holds.
+- **Discovery.** Testcontainers for Java finds the API through
+  `DOCKER_HOST` or `docker_engine`. Found on `docker_engine`, it records
+  its strategy in `~/.testcontainers.properties`. Node's finds
+  `docker_engine` alone: its URL parser drops the `.` of
+  `npipe:////./pipe/NAME`. The README says so, and runwhp writes nothing
+  for either.
+- **Traefik.** It follows the API's events, and lists and inspects the
+  containers on each start, die and health status. Its first request to
+  a container that had just started waited up to a second: runwhp's
+  router answered ARP and routed frames from a snapshot of the network's
+  directory up to 2 s old. A miss now has the directory read again and
+  waits for it, about 10 ms. Traefik lists the containers, skipping
+  those not running, before it follows events, so it misses one that
+  starts in between, with Docker too. Under the matrix's load a compose
+  project once started its whoami that late, and the e2e now starts
+  Traefik after the whoami. runwhp's compose panicked on its warning
+  that the store's API was not serving a container's socket; it warns
+  now.
+- **e2e.** `TestTestcontainersJava` and `TestTestcontainersNode` run the
+  suites on a test's API, with Ryuk on, and wait for it to remove
+  everything. `TestTraefik` runs Traefik with the docker CLI, and
+  `TestTraefikCompose` with runwhp's compose and the plugin.
+
+| | Iteration 49 | Iteration 50 | Docker in WSL |
+| --- | --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 153.3 ms | 150.5 ms | |
+| `compose up -d`, ten services | 672.3 ms | 681.9 ms | |
+| Traefik routes a container, after its start returns | | 84 ms, p90 129 | 65 ms, p90 119 |
+| Traefik drops it, after its stop returns | | 13 ms | 12 ms |
+| Java: Redis's `start()` | fails | 203 ms | 453 ms |
+| Java: PostgreSQL, MySQL and Kafka ready | fails | 1.31, 9.91 and 0.72 s | 1.90, 12.83 and 0.87 s |
+| Java: the suite's 15 tests, Maven included | fails | 28.7 s | 57.3 s |
+| Node: Redis's `start()` | fails | 265 ms | 382 ms |
+| Node: PostgreSQL, MySQL and Kafka ready | fails | 1.50, 9.26 and 5.24 s | 2.48, 12.79 and 5.87 s |
+| Node: the suite's 15 tests | fails | 29.9 s | 74.8 s |
+
+These are medians (`out/bench/i50.sh`):
+- of 30 `run`s and 15 `up`s, interleaved with iteration 49's build; the
+  `up`s' mean was 0.9 % faster than iteration 49's;
+- of 20 Traefik rounds, 3 s apart for its throttle, with a client keeping
+  its connections;
+- of 3 runs of each suite.
+
+Docker's suites ran in maven:3.9-eclipse-temurin-21 and node:26. They
+read Maven's repository and the node modules from C: over WSL's file
+share, which slows their whole runs but not their starts.
+
+The targets were met:
+- `run` within 1.5 ms of iteration 49's, and `up` within 3 %;
+- Redis's start no slower than Docker's, and the modules ready within
+  1.25 times Docker's;
+- Traefik routing and dropping within 1 s.
+
+The matrix ran seven times, and its last three passed whole: 341 tests
+in each configuration besides nerdctl's six, with 2 skipped, and 334 on
+WSL's kernel, with 9 skipped. The first two failed, four tests between
+them, each for a cause fixed:
+
+- `TestTraefikCompose` at one vCPU: Traefik's list before it follows
+  events, above. The e2e now starts Traefik after the whoami, and prints
+  Traefik's log, the containers' states and the API's log when a route
+  does not come.
+- `TestComposePublish`: caching an `oci://` artifact renamed a file just
+  written, which something on Windows still held, and failed with access
+  denied. It now waits the hold out, as the store's renames do.
+- `TestDockerCompose` on WSL's kernel: compose waited for a service to be
+  healthy and was told it had no healthcheck. A container's start
+  recorded it running, and its health starting a moment later; a client
+  that inspected it between the two saw no health. Both are now recorded
+  at once.
+- `TestBuildx` at 16 vCPUs: a build's export failed with an I/O error in
+  the builder, while both Testcontainers suites, the memory tests and the
+  Dev Containers builds ran. Its cause is not proven. Sampled in the runs
+  after, those tests together took the host's commit to 20.9 GiB of its
+  21.3, with under 1 GB of memory free. The tests that fill gigabytes now
+  wait for a share of 6 GiB, the Node suite runs alone, and a failed API
+  test prints the API's and builder's logs. Peaks did not fall, 20.5 to
+  21.2 GiB while the memory tests and the Dev Containers builds ran, but
+  Windows manages the page file and grows it past that limit, as it did
+  for a few seconds at 21.2.
+
+The third and fourth runs passed whole, but came before the tests shared
+memory that way, and are not counted.

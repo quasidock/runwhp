@@ -42,8 +42,8 @@ with Docker's labels, healthchecks and filters. `runwhp docker-api` serves
 Docker's Engine API, so that the docker CLI runs containers, builds and
 pushes images, with BuildKit when buildx is installed, and manages
 networks and volumes through runwhp, as do Docker Compose, Testcontainers,
-Docker's SDKs and Dev Containers; privileged containers run Docker in
-Docker and BuildKit's own builders; a
+Traefik, Docker's SDKs and Dev Containers; privileged containers run
+Docker in Docker and BuildKit's own builders; a
 container can drive it too, through Docker's socket, as any named pipe of
 the host can be bound into a container as a Unix socket. Stock
 nerdctl runs Linux containers on it too, through a containerd of the
@@ -880,7 +880,13 @@ VM already waits to start, is booted again at once, in about 0.4 s; one
 waiting to start again under its restart policy starts so. Off its last
 network, a container has loopback alone, as with Docker. A container
 keeps the names of its networks: one that was removed fails its start,
-as with Docker.
+as with Docker. runwhp's default network keeps each container alone, so a
+container on it cannot join another network as it runs: stop it first,
+or create it on the network. One that is not running moves from the
+default network to the one it joins, as Testcontainers for Node needs,
+which creates a container on the default network and then connects it to
+the network of its aliases; connecting one that is not running to the
+default network changes nothing.
 
 #### Another container's network
 
@@ -2028,7 +2034,10 @@ adds create requests' bodies. [`runwhp daemon enable
 on, and it then outlives a logoff, with its containers.
 
 It answers API versions 1.40 to 1.56, those of Docker 29, with Docker's
-types (`github.com/moby/moby/api`), headers, errors and statuses. The
+types (`github.com/moby/moby/api`), headers, errors and statuses.
+`/version` and `/info` give the engine's version as 29.9.0, the Docker
+release whose API it serves, as clients such as Testcontainers for Java
+check it; runwhp's own is a component in `/version`. The
 docker CLI 29.9, Docker's static `docker.exe` for Windows, is what is
 tested, end to end: `run` (attached, `-d`, `-i`, `-t`, `--rm`),
 `create`, `start [-a]`, `stop`, `restart`, `kill`, `pause`, `unpause`,
@@ -2038,8 +2047,8 @@ tested, end to end: `run` (attached, `-d`, `-i`, `-t`, `--rm`),
 `image inspect`, `history`, `tag`, `rmi`, `save`, `load`, `import`,
 `build`, `push`, `login`, `network`, `volume`, `system df`,
 `system prune`, `info` and `version`. So are Docker Compose, Docker's Go
-and Python SDKs, testcontainers-go and the Dev Containers CLI: see
-[Docker's tools](#dockers-tools).
+and Python SDKs, Testcontainers for Go, Java and Node, Traefik and the
+Dev Containers CLI: see [Docker's tools](#dockers-tools).
 
 **Creating a container.** A create request becomes what `run` would make
 of the same flags, with `run`'s checks; what runwhp cannot do as asked is
@@ -2056,6 +2065,10 @@ prints a create's warnings:
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI
 pulls it and asks again, so `docker run` pulls as it does against Docker. A
 bare `-e KEY` is the client's to resolve, and one it did not is dropped.
+An `--add-host` for `host.testcontainers.internal`, which Testcontainers'
+`exposeHostPorts` points at its sshd container, reaches the host's
+loopback instead, as `host-gateway` does: on runwhp's default network, the
+sshd container's address is every container's own.
 Containers boot runwhp's kernel, or the server's `RUNWHP_KERNEL`, never
 with `--module`. A created container's VM is already booted, as runwhp's
 `create` boots one, where Docker's created containers take nothing; if a
@@ -2160,11 +2173,14 @@ context, or, with `docker-api start --docker-engine`, Docker's own pipe:
 | buildx | 0.39.0 | Put `docker-buildx.exe` in `%USERPROFILE%\.docker\cli-plugins`, or in `DOCKER_CONFIG`'s. Its default builder is the API's, with the docker driver; see **BuildKit** above |
 | Docker Compose, the plugin | 5.7.1 | Put `docker-compose.exe` in `%USERPROFILE%\.docker\cli-plugins` as `docker-compose.exe`, or in `DOCKER_CONFIG`'s. With buildx it builds through `buildx bake`, with BuildKit; without, with the classic builder, saying so. `ports: ["80"]` gets a free host port. `use_api_socket` reaches the API, with the docker CLI's credentials. A project it makes shows in `runwhp compose ps`, and the reverse |
 | testcontainers-go | 0.45.0 | Its reaper, Ryuk 0.14.0, runs as with Docker: it binds the pipe testcontainers-go reached the API on as Docker's socket, which reaches the API from its container as a [host pipe](#host-pipes), and removes the containers, networks, volumes and images a session left once it ends. It reads `DOCKER_HOST`, or `tc.host` in `~/.testcontainers.properties`, or finds `docker_engine` with `--docker-engine`, not docker contexts. Its modules, wait strategies, files and networks work |
+| Testcontainers for Java | 2.0.5, with JDK 21 and Maven 3.9 | docker-java reaches the API through `DOCKER_HOST`, such as `npipe:////./pipe/runwhp_engine`, or `docker.host` in `~/.testcontainers.properties`, or finds `docker_engine` with `--docker-engine`; not docker contexts. Found on `docker_engine`, it records `docker.client.strategy` in `~/.testcontainers.properties`, as it does with Docker Desktop; through `DOCKER_HOST` it writes nothing. Ryuk runs as with testcontainers-go, and the start-up checks pass. `exposeHostPorts` works, its containers reaching the host's port directly. The PostgreSQL, MySQL and Kafka modules, waits, copies, binds, tmpfs, networks with aliases, images from a Dockerfile and log consumers work |
+| Testcontainers for Node | 12.2.3, with Node 26 | It finds the API on Docker's own pipe alone: start it with `--docker-engine`. Its URL parser drops the `.` of `npipe:////./pipe/NAME`, so a `DOCKER_HOST` naming runwhp's pipe fails, and `tc.host` takes TCP alone. Ryuk, `exposeHostPorts`, network aliases, and the PostgreSQL, MySQL, Kafka (Confluent's image) and Redis modules work |
+| Traefik's Docker provider | Traefik 3.8.2 | Bind Docker's socket into its container, `-v /var/run/docker.sock:/var/run/docker.sock`, or `//var/run/...` in Git Bash. It routes to labelled containers as they start, stop and turn healthy, through the docker CLI, Docker Compose or runwhp's compose, whose containers' socket is the store's own API, which must be serving (`runwhp docker-api start`). On several networks, set `providers.docker.network`. As with Docker, Traefik lists the containers before it follows events, and misses one that starts in between, until another event comes: with compose, `depends_on` has Traefik start after them |
 | Docker's Go SDK, `github.com/moby/moby/client` | v0.6.2 | `client.FromEnv` reads `DOCKER_HOST`, not contexts |
 | docker-py | 7.2.0, with pywin32 | `docker.from_env()` reads `DOCKER_HOST`, or since 7.2 the current context. `containers.run` gives a run's output, as the API reports runwhp's log as `json-file` |
 | Dev Containers | the CLI 0.90.0, which VS Code's extension bundles | From an image, a Dockerfile with features, built with BuildKit when buildx is installed and with the classic builder otherwise, or a compose file. The `docker-outside-of-docker` feature works: the dev container's docker drives runwhp's API, its user's through the feature's proxy. In VS Code, point the extension at runwhp with `docker.context`, or start the API with `--docker-engine`. Dev containers mounting one volume share it, as Docker's do. The workspace's files belong to the `remoteUser`, as on a Linux host, unless Windows or a container gave them another owner; see [Host files](#host-files) |
 
-Testcontainers for Java and .NET, and Docker's other SDKs, are untried.
+Testcontainers for .NET and Python, and Docker's other SDKs, are untried.
 
 ### nerdctl and containerd
 
