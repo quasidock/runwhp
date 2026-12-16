@@ -376,16 +376,21 @@ func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.End
 	st := withNetworks(s.root, containerState{}, c)
 	for name, ns := range st.Networks {
 		e := &dnetwork.EndpointSettings{NetworkID: ns.NetworkID, EndpointID: ns.EndpointID, Aliases: ns.Aliases, DNSNames: ns.DNSNames,
-			IPPrefixLen: ns.IPPrefixLen}
+			IPPrefixLen: ns.IPPrefixLen, GlobalIPv6PrefixLen: ns.GlobalIPv6PrefixLen}
 		e.Gateway, _ = netip.ParseAddr(ns.Gateway)
 		e.IPAddress, _ = netip.ParseAddr(ns.IPAddress)
+		e.IPv6Gateway, _ = netip.ParseAddr(ns.IPv6Gateway)
+		e.GlobalIPv6Address, _ = netip.ParseAddr(ns.GlobalIPv6Address)
 		if mac, err := parseMAC(ns.MacAddress); err == nil {
 			e.MacAddress = mac
 		}
 		for _, a := range cfg.Networks {
-			if ip, err := netip.ParseAddr(a.IPv4); a.Name == name && err == nil {
-				e.IPAMConfig = &dnetwork.EndpointIPAMConfig{IPv4Address: ip}
+			if a.Name != name || a.IPv4 == "" && a.IPv6 == "" {
+				continue
 			}
+			e.IPAMConfig = &dnetwork.EndpointIPAMConfig{}
+			e.IPAMConfig.IPv4Address, _ = netip.ParseAddr(a.IPv4)
+			e.IPAMConfig.IPv6Address, _ = netip.ParseAddr(a.IPv6)
 		}
 		out[name] = e
 	}

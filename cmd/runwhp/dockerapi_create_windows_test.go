@@ -84,13 +84,15 @@ func TestSpecFromCreate(t *testing.T) {
 	hc.PublishAllPorts = true
 	hc.NetworkMode = "app"
 	req.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
-		"app":   {Aliases: []string{"web"}, IPAMConfig: &dnetwork.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.9")}},
+		"app": {Aliases: []string{"web"}, IPAMConfig: &dnetwork.EndpointIPAMConfig{
+			IPv4Address: netip.MustParseAddr("172.30.0.9"), IPv6Address: netip.MustParseAddr("fd51:7::9")}},
 		"other": {},
 	}}
 	hc.NanoCPUs = 1_500_000_000
 	hc.Memory = 512 << 20
 	hc.RestartPolicy = dcontainer.RestartPolicy{Name: "on-failure", MaximumRetryCount: 3}
 	hc.ExtraHosts = []string{"host.docker.internal:host-gateway"}
+	hc.DNS = []netip.Addr{netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("2606:4700::1111")}
 	hc.LogConfig = dcontainer.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "1m"}}
 	hc.Init = new(bool)
 	*hc.Init = true
@@ -112,8 +114,11 @@ func TestSpecFromCreate(t *testing.T) {
 		t.Errorf("health %+v", s.health)
 	}
 	if len(s.network.attach) != 2 || s.network.attach[0].name != "app" || s.network.attach[0].ip != "172.30.0.9" ||
-		len(s.network.attach[0].aliases) != 1 || s.network.attach[1].name != "other" {
+		s.network.attach[0].ip6 != "fd51:7::9" || len(s.network.attach[0].aliases) != 1 || s.network.attach[1].name != "other" {
 		t.Errorf("networks %+v", s.network.attach)
+	}
+	if fmt.Sprint(s.network.dns.servers) != "[192.0.2.53 2606:4700::1111]" {
+		t.Errorf("dns %v", s.network.dns.servers)
 	}
 	ports := map[string]bool{}
 	for _, p := range publishOn(s.network.publish, []netip.Addr{netip.MustParseAddr("127.0.0.1")}) {
@@ -277,6 +282,10 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 			r.HostConfig.NetworkMode = "container:x"
 			r.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{"container:x": {Aliases: []string{"a"}}}}
 		}, "invalid config for network container:x: invalid endpoint settings:\nnetwork-scoped aliases are only supported for user-defined networks"},
+		{"link-local", func(r *dcontainer.CreateRequest) {
+			r.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
+				"app": {IPAMConfig: &dnetwork.EndpointIPAMConfig{LinkLocalIPs: []netip.Addr{netip.MustParseAddr("fe80::9")}}}}}
+		}, "--link-local-ip is not supported"},
 		{"sctp", func(r *dcontainer.CreateRequest) {
 			r.HostConfig.PortBindings = dnetwork.PortMap{dnetwork.MustParsePort("132/sctp"): {{HostPort: "132"}}}
 		}, "sctp ports cannot be published"},
@@ -343,6 +352,10 @@ func TestSpecFromCreateSharedNetwork(t *testing.T) {
 			r.Config.ExposedPorts = dnetwork.PortSet{dnetwork.MustParsePort("80/tcp"): {}}
 		}, "conflicting options: port exposing and the container type network mode"},
 		{"dns", func(r *dcontainer.CreateRequest) { r.HostConfig.DNS = []netip.Addr{netip.MustParseAddr("1.1.1.1")} }, "conflicting options: dns and the network mode"},
+		{"ip6", func(r *dcontainer.CreateRequest) {
+			r.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
+				"container:x": {IPAMConfig: &dnetwork.EndpointIPAMConfig{IPv6Address: netip.MustParseAddr("fd51:7::9")}}}}
+		}, "invalid config for network container:x: invalid endpoint settings:\nuser-specified IP address is supported on user-defined networks only"},
 		{"extra hosts", func(r *dcontainer.CreateRequest) { r.HostConfig.ExtraHosts = []string{"x:1.2.3.4"} }, "conflicting options: custom host-to-IP mapping and the network mode"},
 		{"ip", func(r *dcontainer.CreateRequest) {
 			r.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{

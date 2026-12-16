@@ -248,6 +248,9 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 			if e.IPAMConfig != nil && e.IPAMConfig.IPv4Address.IsValid() {
 				want += ",ip=" + e.IPAMConfig.IPv4Address.String()
 			}
+			if e.IPAMConfig != nil && e.IPAMConfig.IPv6Address.IsValid() {
+				want += ",ip6=" + e.IPAMConfig.IPv6Address.String()
+			}
 		}
 		f.modes = []string{want}
 		endpoints = nil
@@ -274,11 +277,14 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 				return networkRequest{}, badRequest("--mac-address is not supported")
 			}
 			if e.IPAMConfig != nil {
-				if e.IPAMConfig.IPv6Address.IsValid() || len(e.IPAMConfig.LinkLocalIPs) > 0 {
-					return networkRequest{}, badRequest("--ip6 and --link-local-ip are not supported: the network is IPv4 only")
+				if len(e.IPAMConfig.LinkLocalIPs) > 0 {
+					return networkRequest{}, badRequest("--link-local-ip is not supported: a container's link-local addresses follow from its MAC")
 				}
 				if e.IPAMConfig.IPv4Address.IsValid() {
 					want = append(want, "ip="+e.IPAMConfig.IPv4Address.String())
+				}
+				if e.IPAMConfig.IPv6Address.IsValid() {
+					want = append(want, "ip6="+e.IPAMConfig.IPv6Address.String())
 				}
 			}
 			for _, a := range e.Aliases {

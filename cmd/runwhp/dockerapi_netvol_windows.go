@@ -140,9 +140,6 @@ func (s *apiServer) postNetworkCreate(w http.ResponseWriter, r *http.Request) er
 	if req.Driver != "" && req.Driver != "bridge" {
 		refused = append(refused, "--driver "+req.Driver)
 	}
-	if req.EnableIPv6 != nil && *req.EnableIPv6 {
-		refused = append(refused, "--ipv6")
-	}
 	if req.ConfigOnly || req.ConfigFrom != nil {
 		refused = append(refused, "--config-only and --config-from")
 	}
@@ -150,10 +147,11 @@ func (s *apiServer) postNetworkCreate(w http.ResponseWriter, r *http.Request) er
 		refused = append(refused, "--scope "+req.Scope)
 	}
 	if len(refused) > 0 {
-		return badRequest("runwhp cannot make this network as asked: %s %s not supported: runwhp's networks are local IPv4 bridges",
+		return badRequest("runwhp cannot make this network as asked: %s %s not supported: runwhp's networks are local bridges",
 			strings.Join(refused, ", "), pluralIs(len(refused)))
 	}
-	o := network.CreateOptions{Labels: req.Labels, Internal: req.Internal, Options: req.Options}
+	o := network.CreateOptions{Labels: req.Labels, Internal: req.Internal, Options: req.Options,
+		IPv6: req.EnableIPv6 != nil && *req.EnableIPv6, NoIPv4: req.EnableIPv4 != nil && !*req.EnableIPv4}
 	if err := ipamOptions(req.IPAM, &o); err != nil {
 		return badRequest("%v", err)
 	}
