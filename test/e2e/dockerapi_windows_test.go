@@ -60,6 +60,9 @@ func newDockerAPI(t *testing.T, flags ...string) *dockerAPI {
 		t.Fatalf("docker-api start:\n%s", r.stdout)
 	}
 	t.Cleanup(func() {
+		if t.Failed() {
+			d.logFailure()
+		}
 		// Containers first: their runwhps hold the store's files.
 		for _, id := range strings.Fields(d.docker1("ps", "-aq").stdout) {
 			d.docker1("rm", "-f", id)
@@ -67,6 +70,21 @@ func newDockerAPI(t *testing.T, flags ...string) *dockerAPI {
 		s.cli("", "docker-api", "stop", "--pipe", d.pipe)
 	})
 	return d
+}
+
+// logFailure prints what a failed test's API saw last: its log, but for
+// pings, and the builder's, if it made one.
+func (d *dockerAPI) logFailure() {
+	var keep []string
+	for _, line := range lines(d.apiLog()) {
+		if !strings.Contains(line, "/_ping") {
+			keep = append(keep, line)
+		}
+	}
+	d.t.Logf("the API's log, last lines:\n%s", lastLines(strings.Join(keep, "\n"), 60))
+	if r := d.cli("", "logs", "--tail", "60", "runwhp_buildkit"); r.code == 0 {
+		d.t.Logf("the builder's log, last lines:\n%s%s", r.stdout, r.stderr)
+	}
 }
 
 func (d *dockerAPI) cmd(stdin io.Reader, args ...string) *exec.Cmd {
