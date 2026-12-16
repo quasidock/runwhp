@@ -24,9 +24,23 @@ func TestEditHosts(t *testing.T) {
 		{"nothing", boot, "", "", boot},
 		{"empty", "", "172.19.0.3", "", "172.19.0.3\tweb\n"},
 	}
+	list := func(a string) []string {
+		if a == "" {
+			return nil
+		}
+		return []string{a}
+	}
 	for _, tt := range tests {
-		if got := EditHosts(tt.content, "web", tt.add, tt.remove); got != tt.want {
+		if got := EditHosts(tt.content, "web", list(tt.add), list(tt.remove)); got != tt.want {
 			t.Errorf("%s: got\n%q\nwant\n%q", tt.name, got, tt.want)
 		}
+	}
+	// A dual-stack network's two lines, IPv4's first.
+	joined := EditHosts(boot, "web", []string{"172.19.0.3", "fd00::3"}, nil)
+	if joined != boot+"172.19.0.3\tweb\nfd00::3\tweb\n" {
+		t.Errorf("join both: %q", joined)
+	}
+	if got := EditHosts(joined, "web", nil, []string{"172.19.0.3", "fd00::3"}); got != boot {
+		t.Errorf("leave both: %q", got)
 	}
 }

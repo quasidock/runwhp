@@ -4,9 +4,12 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
+	"os"
 	"syscall"
 	"time"
 	"unsafe"
@@ -123,17 +126,37 @@ func nameInterfaces(ifaces []net.Interface, names []string) error {
 	return nil
 }
 
-// configureInterface gives one interface its address, MTU and, if n has a
-// gateway, the default route, and brings it up.
+// configureInterface gives one interface its addresses, MTU and, if n has
+// gateways, the default routes, and brings it up. An interface without an
+// IPv6 address has IPv6 turned off, as Docker turns it off on a network
+// without, so the guest sends nothing of IPv6's there; one with gets its
+// address without duplicate address detection, which would only make the
+// address wait a second: the network gives each address to one guest.
 func configureInterface(iface net.Interface, n guestspec.Network) error {
-	prefix, err := netip.ParsePrefix(n.Address)
-	if err != nil || !prefix.Addr().Is4() {
-		return fmt.Errorf("network spec: bad address %q", n.Address)
+	var prefix, prefix6 netip.Prefix
+	var gateway, gateway6 netip.Addr
+	var err error
+	if n.Address != "" {
+		if prefix, err = netip.ParsePrefix(n.Address); err != nil || !prefix.Addr().Is4() {
+			return fmt.Errorf("network spec: bad address %q", n.Address)
+		}
 	}
-	var gateway netip.Addr
+	if n.Address6 != "" {
+		if prefix6, err = netip.ParsePrefix(n.Address6); err != nil || !prefix6.Addr().Is6() || prefix6.Addr().Is4In6() {
+			return fmt.Errorf("network spec: bad address %q", n.Address6)
+		}
+	}
+	if !prefix.IsValid() && !prefix6.IsValid() {
+		return fmt.Errorf("network spec: no address for %s", n.MAC)
+	}
 	if n.Gateway != "" {
-		if gateway, err = netip.ParseAddr(n.Gateway); err != nil || !gateway.Is4() {
+		if gateway, err = netip.ParseAddr(n.Gateway); err != nil || !gateway.Is4() || !prefix.IsValid() {
 			return fmt.Errorf("network spec: bad gateway %q", n.Gateway)
+		}
+	}
+	if n.Gateway6 != "" {
+		if gateway6, err = netip.ParseAddr(n.Gateway6); err != nil || !gateway6.Is6() || !prefix6.IsValid() {
+			return fmt.Errorf("network spec: bad gateway %q", n.Gateway6)
 		}
 	}
 
@@ -157,23 +180,47 @@ func configureInterface(iface net.Interface, n guestspec.Network) error {
 			return fmt.Errorf("setting the MTU of %s to %d: %w", iface.Name, n.MTU, err)
 		}
 	}
-	ip := prefix.Addr().As4()
-	if err := ifreq(unix.SIOCSIFADDR, func(ifr *unix.Ifreq) error { return ifr.SetInet4Addr(ip[:]) }); err != nil {
-		return fmt.Errorf("setting the address of %s: %w", iface.Name, err)
+	if !prefix6.IsValid() {
+		if err := ipv6Conf(iface.Name, "disable_ipv6", "1"); err != nil {
+			return err
+		}
 	}
-	mask := net.CIDRMask(prefix.Bits(), 32)
-	if err := ifreq(unix.SIOCSIFNETMASK, func(ifr *unix.Ifreq) error { return ifr.SetInet4Addr(mask) }); err != nil {
-		return fmt.Errorf("setting the netmask of %s: %w", iface.Name, err)
+	if prefix.IsValid() {
+		ip := prefix.Addr().As4()
+		if err := ifreq(unix.SIOCSIFADDR, func(ifr *unix.Ifreq) error { return ifr.SetInet4Addr(ip[:]) }); err != nil {
+			return fmt.Errorf("setting the address of %s: %w", iface.Name, err)
+		}
+		mask := net.CIDRMask(prefix.Bits(), 32)
+		if err := ifreq(unix.SIOCSIFNETMASK, func(ifr *unix.Ifreq) error { return ifr.SetInet4Addr(mask) }); err != nil {
+			return fmt.Errorf("setting the netmask of %s: %w", iface.Name, err)
+		}
 	}
 	if err := linkUp(fd, iface.Name); err != nil {
 		return fmt.Errorf("bringing up %s: %w", iface.Name, err)
 	}
-	if gateway.IsValid() {
-		if err := addDefaultRoute(gateway.As4(), uint32(iface.Index)); err != nil {
-			return fmt.Errorf("adding the default route via %s: %w", gateway, err)
+	if prefix6.IsValid() {
+		if err := netlinkDo(addressMessage(prefix6, uint32(iface.Index)), 0); err != nil {
+			return fmt.Errorf("setting the address of %s to %s: %w", iface.Name, prefix6, err)
 		}
 	}
-	debugf("network: %s is %s, gateway %s, mtu %d", iface.Name, prefix, n.Gateway, n.MTU)
+	for _, gw := range []netip.Addr{gateway, gateway6} {
+		if gw.IsValid() {
+			if err := defaultRoute(routeAdd, gw, uint32(iface.Index)); err != nil {
+				return fmt.Errorf("adding the default route via %s: %w", gw, err)
+			}
+		}
+	}
+	debugf("network: %s is %s %s, gateways %s %s, mtu %d", iface.Name, n.Address, n.Address6, n.Gateway, n.Gateway6, n.MTU)
+	return nil
+}
+
+// ipv6Conf sets an interface's IPv6 sysctl. A kernel without IPv6 has
+// none, and needs none set.
+func ipv6Conf(iface, name, value string) error {
+	err := os.WriteFile("/proc/sys/net/ipv6/conf/"+iface+"/"+name, []byte(value), 0)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("setting %s of %s: %w", name, iface, err)
+	}
 	return nil
 }
 
@@ -199,11 +246,6 @@ func loopbackUp() error {
 	return linkUp(fd, "lo")
 }
 
-// addDefaultRoute adds 0.0.0.0/0 via gateway out of interface ifindex.
-func addDefaultRoute(gateway [4]byte, ifindex uint32) error {
-	return defaultRoute(routeAdd, gateway, ifindex)
-}
-
 // What defaultRoute does to the default route: add it where there is none,
 // put it in place of the one there is, or take it away.
 type routeOp int
@@ -214,16 +256,27 @@ const (
 	routeDelete
 )
 
-// defaultRoute changes the default route with one rtnetlink request, and
-// waits for the kernel's answer. Deleting a route that is not there is not
-// an error.
-func defaultRoute(op routeOp, gateway [4]byte, ifindex uint32) error {
+// defaultRoute changes the default route of gateway's family with one
+// rtnetlink request, and waits for the kernel's answer. Deleting a route
+// that is not there is not an error; a delete's gateway names only the
+// family, as the unspecified address of it.
+func defaultRoute(op routeOp, gateway netip.Addr, ifindex uint32) error {
+	var ignore syscall.Errno
+	if op == routeDelete {
+		ignore = syscall.ESRCH
+	}
+	return netlinkDo(routeMessage(op, gateway, ifindex), ignore)
+}
+
+// netlinkDo sends one rtnetlink request and waits for the kernel's
+// answer, taking error ignore as none.
+func netlinkDo(msg []byte, ignore syscall.Errno) error {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
-	if err := unix.Sendto(fd, routeMessage(op, gateway, ifindex), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	if err := unix.Sendto(fd, msg, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
 	buf := make([]byte, 4096)
@@ -238,7 +291,7 @@ func defaultRoute(op routeOp, gateway [4]byte, ifindex uint32) error {
 	for _, m := range msgs {
 		if m.Header.Type == unix.NLMSG_ERROR && len(m.Data) >= 4 {
 			if errno := syscall.Errno(-int32(binary.NativeEndian.Uint32(m.Data))); errno != 0 {
-				if op == routeDelete && errno == syscall.ESRCH {
+				if ignore != 0 && errno == ignore {
 					return nil
 				}
 				return errno
@@ -249,12 +302,17 @@ func defaultRoute(op routeOp, gateway [4]byte, ifindex uint32) error {
 	return fmt.Errorf("no answer from the kernel")
 }
 
-// routeMessage encodes a request about the default IPv4 route: a netlink
-// header, a struct rtmsg, then, but for a delete, which matches any default
-// route in the main table, RTA_GATEWAY and RTA_OIF attributes.
-func routeMessage(op routeOp, gateway [4]byte, ifindex uint32) []byte {
+// routeMessage encodes a request about the default route of gateway's
+// family: a netlink header, a struct rtmsg, then, but for a delete, which
+// matches any default route of the family in the main table, RTA_GATEWAY
+// and RTA_OIF attributes.
+func routeMessage(op routeOp, gateway netip.Addr, ifindex uint32) []byte {
 	ne := binary.NativeEndian
-	length, kind, flags := uint32(44), uint16(unix.RTM_NEWROUTE), uint16(unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE)
+	family, gw := byte(unix.AF_INET), gateway.AsSlice()
+	if gateway.Is6() {
+		family = unix.AF_INET6
+	}
+	length, kind, flags := uint32(32+len(gw)+8), uint16(unix.RTM_NEWROUTE), uint16(unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE)
 	protocol, scope, typ := byte(unix.RTPROT_BOOT), byte(unix.RT_SCOPE_UNIVERSE), byte(unix.RTN_UNICAST)
 	switch op {
 	case routeAdd:
@@ -272,7 +330,7 @@ func routeMessage(op routeOp, gateway [4]byte, ifindex uint32) []byte {
 	b = ne.AppendUint32(b, 1) // nlmsg_seq
 	b = ne.AppendUint32(b, 0) // nlmsg_pid
 	b = append(b,
-		unix.AF_INET,       // rtm_family
+		family,             // rtm_family
 		0,                  // rtm_dst_len: the default route
 		0,                  // rtm_src_len
 		0,                  // rtm_tos
@@ -285,11 +343,39 @@ func routeMessage(op routeOp, gateway [4]byte, ifindex uint32) []byte {
 	if op == routeDelete {
 		return b
 	}
-	b = ne.AppendUint16(b, 8)
+	b = ne.AppendUint16(b, uint16(4+len(gw)))
 	b = ne.AppendUint16(b, unix.RTA_GATEWAY)
-	b = append(b, gateway[:]...)
+	b = append(b, gw...)
 	b = ne.AppendUint16(b, 8)
 	b = ne.AppendUint16(b, unix.RTA_OIF)
 	b = ne.AppendUint32(b, ifindex)
+	return b
+}
+
+// addressMessage encodes a request to give interface ifindex the IPv6
+// address and prefix p, without duplicate address detection: a netlink
+// header, a struct ifaddrmsg, then IFA_LOCAL and IFA_ADDRESS attributes.
+func addressMessage(p netip.Prefix, ifindex uint32) []byte {
+	ne := binary.NativeEndian
+	const length = 16 + 8 + 20 + 20
+	b := make([]byte, 0, length)
+	b = ne.AppendUint32(b, length)
+	b = ne.AppendUint16(b, unix.RTM_NEWADDR)
+	b = ne.AppendUint16(b, unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE|unix.NLM_F_EXCL)
+	b = ne.AppendUint32(b, 1) // nlmsg_seq
+	b = ne.AppendUint32(b, 0) // nlmsg_pid
+	b = append(b,
+		unix.AF_INET6,          // ifa_family
+		byte(p.Bits()),         // ifa_prefixlen
+		unix.IFA_F_NODAD,       // ifa_flags
+		unix.RT_SCOPE_UNIVERSE, // ifa_scope
+	)
+	b = ne.AppendUint32(b, ifindex)
+	a := p.Addr().As16()
+	for _, typ := range []uint16{unix.IFA_LOCAL, unix.IFA_ADDRESS} {
+		b = ne.AppendUint16(b, 20)
+		b = ne.AppendUint16(b, typ)
+		b = append(b, a[:]...)
+	}
 	return b
 }

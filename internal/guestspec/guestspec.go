@@ -49,6 +49,7 @@ package guestspec
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -314,11 +315,18 @@ type Reclaim struct {
 // Network is the static configuration of one of the guest's network
 // interfaces.
 type Network struct {
-	MAC     string `json:"mac"`     // identifies the interface, as in 02:00:00:00:00:0f
-	Address string `json:"address"` // the guest's address and prefix, as in 10.0.2.15/24
-	// Gateway, if set, is the default route's; one interface has it.
-	Gateway string `json:"gateway,omitempty"`
-	MTU     int    `json:"mtu,omitempty"`
+	MAC string `json:"mac"` // identifies the interface, as in 02:00:00:00:00:0f
+	// Address is the guest's IPv4 address and prefix, as in 10.0.2.15/24,
+	// and Address6 its IPv6 one, as in fd2b:e712:a82f::2/64, as the network
+	// has them: one of the two at least. An interface without Address6 has
+	// IPv6 turned off, as Docker turns it off on networks without.
+	Address  string `json:"address"`
+	Address6 string `json:"address6,omitempty"`
+	// Gateway, if set, is the default route's, and Gateway6 the default
+	// IPv6 route's; one interface has each, not always the same.
+	Gateway  string `json:"gateway,omitempty"`
+	Gateway6 string `json:"gateway6,omitempty"`
+	MTU      int    `json:"mtu,omitempty"`
 	// Name is the interface's name; empty means eth and its place among
 	// the interfaces, as before names could be given.
 	Name string `json:"name,omitempty"`
@@ -340,8 +348,9 @@ type NetworkChange struct {
 	// Remove is a network to take away: the interface with Remove.MAC, whose
 	// device is at Remove.PCI. Init has the kernel let go of the device.
 	Remove *Network `json:"remove,omitempty"`
-	// Route, if set, is the default route after the change: through Gateway
-	// out of the interface with MAC, or none if Gateway is empty.
+	// Route, if set, is the default routes after the change: IPv4's
+	// through Gateway out of the interface with MAC, or none if Gateway is
+	// empty, and IPv6's through Gateway6 out of the one with MAC6, or none.
 	Route *Route `json:"route,omitempty"`
 	// Embedded, if set, is where the embedded DNS server sends queries
 	// after the change.
@@ -354,29 +363,32 @@ type NetworkChange struct {
 	Name    string `json:"name,omitempty"`
 }
 
-// Route is a default route.
+// Route is the default routes, IPv4's and IPv6's.
 type Route struct {
-	MAC     string `json:"mac"`
-	Gateway string `json:"gateway,omitempty"`
+	MAC      string `json:"mac"`
+	Gateway  string `json:"gateway,omitempty"`
+	MAC6     string `json:"mac6,omitempty"`
+	Gateway6 string `json:"gateway6,omitempty"`
 }
 
-// EditHosts is a container's /etc/hosts with the line naming hostname at
-// remove taken out, and one naming it at add put at the end, either empty
-// for none, as Docker edits the file as a running container joins and
-// leaves networks. Other lines, the container's own edits among them, stay.
-func EditHosts(content, hostname, add, remove string) string {
+// EditHosts is a container's /etc/hosts with the lines naming hostname at
+// the addresses remove lists taken out, and lines naming it at those add
+// lists put at the end, as Docker edits the file as a running container
+// joins and leaves networks. Other lines, the container's own edits among
+// them, stay.
+func EditHosts(content, hostname string, add, remove []string) string {
 	var b strings.Builder
 	for line := range strings.Lines(content) {
-		if remove != "" && strings.TrimRight(line, "\r\n") == remove+"\t"+hostname {
+		if slices.ContainsFunc(remove, func(a string) bool { return strings.TrimRight(line, "\r\n") == a+"\t"+hostname }) {
 			continue
 		}
 		b.WriteString(line)
 	}
-	if add != "" {
+	for _, a := range add {
 		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
 			b.WriteByte('\n')
 		}
-		b.WriteString(add + "\t" + hostname + "\n")
+		b.WriteString(a + "\t" + hostname + "\n")
 	}
 	return b.String()
 }

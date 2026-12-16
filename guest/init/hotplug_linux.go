@@ -218,7 +218,7 @@ func (h *hotplug) add(n *guestspec.Network) (name string, present bool, err erro
 		return fail(err)
 	}
 	cfg := *n
-	cfg.Gateway = "" // the route is the change's
+	cfg.Gateway, cfg.Gateway6 = "", "" // the routes are the change's
 	if err := configureInterface(ifaces[0], cfg); err != nil {
 		return fail(err)
 	}
@@ -266,31 +266,42 @@ func (h *hotplug) remove(n *guestspec.Network) (present bool, err error) {
 	return false, nil
 }
 
-// route sets the default route as r says, if it says.
+// route sets the default routes as r says, if it says: IPv4's, then
+// IPv6's.
 func (h *hotplug) route(r *guestspec.Route) error {
 	if r == nil {
 		return nil
 	}
-	if r.Gateway == "" {
-		if err := defaultRoute(routeDelete, [4]byte{}, 0); err != nil {
+	if err := defaultRouteVia(r.MAC, r.Gateway, netip.IPv4Unspecified()); err != nil {
+		return err
+	}
+	return defaultRouteVia(r.MAC6, r.Gateway6, netip.IPv6Unspecified())
+}
+
+// defaultRouteVia has the default route of family's family go through
+// gateway out of the interface with MAC mac, or takes it away for no
+// gateway.
+func defaultRouteVia(mac, gateway string, family netip.Addr) error {
+	if gateway == "" {
+		if err := defaultRoute(routeDelete, family, 0); err != nil {
 			return fmt.Errorf("removing the default route: %w", err)
 		}
 		return nil
 	}
-	gateway, err := netip.ParseAddr(r.Gateway)
-	if err != nil || !gateway.Is4() {
-		return fmt.Errorf("network change: bad gateway %q", r.Gateway)
+	gw, err := netip.ParseAddr(gateway)
+	if err != nil || gw.Is4() != family.Is4() || gw.Is4In6() {
+		return fmt.Errorf("network change: bad gateway %q", gateway)
 	}
-	mac, err := net.ParseMAC(r.MAC)
+	hw, err := net.ParseMAC(mac)
 	if err != nil {
 		return fmt.Errorf("network change: %w", err)
 	}
-	iface, ok := byMAC(mac)
+	iface, ok := byMAC(hw)
 	if !ok {
-		return fmt.Errorf("no network interface with address %s for the default route", r.MAC)
+		return fmt.Errorf("no network interface with address %s for the default route", mac)
 	}
-	if err := defaultRoute(routeReplace, gateway.As4(), uint32(iface.Index)); err != nil {
-		return fmt.Errorf("moving the default route to %s via %s: %w", iface.Name, gateway, err)
+	if err := defaultRoute(routeReplace, gw, uint32(iface.Index)); err != nil {
+		return fmt.Errorf("moving the default route to %s via %s: %w", iface.Name, gw, err)
 	}
 	return nil
 }
@@ -302,18 +313,20 @@ func (h *hotplug) editHosts(c *guestspec.NetworkChange) {
 	if h.hosts == nil || h.hostname == "" {
 		return
 	}
-	addr := func(n *guestspec.Network) string {
+	addrs := func(n *guestspec.Network) []string {
 		if n == nil {
-			return ""
+			return nil
 		}
-		p, err := netip.ParsePrefix(n.Address)
-		if err != nil {
-			return ""
+		var out []string
+		for _, a := range []string{n.Address, n.Address6} {
+			if p, err := netip.ParsePrefix(a); err == nil {
+				out = append(out, p.Addr().String())
+			}
 		}
-		return p.Addr().String()
+		return out
 	}
-	add, remove := addr(c.Add), addr(c.Remove)
-	if add == "" && remove == "" {
+	add, remove := addrs(c.Add), addrs(c.Remove)
+	if len(add) == 0 && len(remove) == 0 {
 		return
 	}
 	content, err := io.ReadAll(io.NewSectionReader(h.hosts, 0, 1<<20))

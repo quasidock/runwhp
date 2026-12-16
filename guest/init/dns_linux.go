@@ -86,7 +86,7 @@ func relayDNSUDP(pc *net.UDPConn, upstream func() netip.AddrPort) {
 		}
 		go func(query []byte) {
 			defer func() { <-slots }()
-			c, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(upstream()))
+			c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(upstream()))
 			if err != nil {
 				return
 			}
@@ -118,7 +118,7 @@ func relayDNSTCP(ln *net.TCPListener, upstream func() netip.AddrPort) {
 		}
 		go func() {
 			defer c.Close()
-			u, err := net.DialTCP("tcp4", nil, net.TCPAddrFromAddrPort(upstream()))
+			u, err := net.DialTCP("tcp", nil, net.TCPAddrFromAddrPort(upstream()))
 			if err != nil {
 				return
 			}
