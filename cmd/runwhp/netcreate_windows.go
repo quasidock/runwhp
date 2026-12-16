@@ -117,9 +117,10 @@ func (f ipamFlags) consolidate() ([]dnetwork.IPAMConfig, error) {
 }
 
 // ipamOptions sets o's addresses from a network's IPAM configurations, as
-// network create's flags, the Engine API or a compose file give them. An
-// IPv6 one is dropped, as Docker drops it from a network not made with
-// IPv6; a bridge takes one IPv4 one at most.
+// network create's flags, the Engine API or a compose file give them, once
+// o says whether the network has IPv6 and IPv4. A bridge takes one
+// configuration of each family at most; one of a family the network will
+// not have is dropped, as Docker drops it.
 func ipamOptions(ipam *dnetwork.IPAM, o *network.CreateOptions) error {
 	if ipam == nil {
 		return nil
@@ -130,25 +131,41 @@ func ipamOptions(ipam *dnetwork.IPAM, o *network.CreateOptions) error {
 	if len(ipam.Options) > 0 {
 		o.IPAMOptions = ipam.Options
 	}
-	var v4 []dnetwork.IPAMConfig
+	var v4, v6 []dnetwork.IPAMConfig
 	for _, c := range ipam.Config {
-		if !configIs4(c) {
-			continue
+		switch {
+		case configIs4(c) && !o.NoIPv4:
+			v4 = append(v4, c)
+		case !configIs4(c) && o.IPv6:
+			if len(v4) == 0 {
+				o.IPv6First = true
+			}
+			v6 = append(v6, c)
 		}
-		v4 = append(v4, c)
 	}
-	switch {
-	case len(v4) > 1:
+	if len(v4) > 1 || len(v6) > 1 {
 		return errors.New("bridge driver doesn't support multiple subnets")
-	case len(v4) == 1:
+	}
+	if len(v6) == 0 {
+		o.IPv6First = false
+	}
+	aux := func(c dnetwork.IPAMConfig) {
+		for k, a := range c.AuxAddress {
+			if o.Aux == nil {
+				o.Aux = map[string]netip.Addr{}
+			}
+			o.Aux[k] = a.Unmap()
+		}
+	}
+	if len(v4) == 1 {
 		c := v4[0]
 		o.Subnet, o.IPRange, o.Gateway = c.Subnet, c.IPRange, c.Gateway.Unmap()
-		if len(c.AuxAddress) > 0 {
-			o.Aux = map[string]netip.Addr{}
-			for k, a := range c.AuxAddress {
-				o.Aux[k] = a.Unmap()
-			}
-		}
+		aux(c)
+	}
+	if len(v6) == 1 {
+		c := v6[0]
+		o.Subnet6, o.IPRange6, o.Gateway6 = c.Subnet, c.IPRange, c.Gateway
+		aux(c)
 	}
 	return nil
 }

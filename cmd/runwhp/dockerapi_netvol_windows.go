@@ -254,17 +254,17 @@ func (s *apiServer) postNetworkConnect(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	var aliases []string
-	ip := ""
+	ip, ip6 := "", ""
 	if e := req.EndpointConfig; e != nil {
 		aliases = e.Aliases
 		if e.IPAMConfig != nil && e.IPAMConfig.IPv4Address.IsValid() {
 			ip = e.IPAMConfig.IPv4Address.String()
 		}
 		if e.IPAMConfig != nil && e.IPAMConfig.IPv6Address.IsValid() {
-			return badRequest("--ip6 is not supported: the network is IPv4 only")
+			ip6 = e.IPAMConfig.IPv6Address.String()
 		}
 	}
-	if err := networkConnect(s.root, store, n.ID, c.ID, aliases, ip); err != nil {
+	if err := networkConnect(s.root, store, n.ID, c.ID, aliases, ip, ip6); err != nil {
 		return networkError(err)
 	}
 	if n.Name == network.User {

@@ -42,12 +42,12 @@ func (d dnsOptions) given() bool {
 }
 
 // networkFlags are run's network flags: --network, repeatable, which takes
-// a network's name or Docker's NAME=VALUE,... form, and --network-alias
-// and --ip, which go with the first network named, as Docker's do.
+// a network's name or Docker's NAME=VALUE,... form, and --network-alias,
+// --ip and --ip6, which go with the first network named, as Docker's do.
 type networkFlags struct {
 	modes, aliases, publish, addHosts, expose []string
 	dns, dnsSearch, dnsOptions                []string
-	ip                                        string
+	ip, ip6                                   string
 	publishAll                                bool
 }
 
@@ -81,10 +81,16 @@ func (r networkRequest) sharesNetwork() bool {
 }
 
 // networkWant is one network a container joins, with its aliases and
-// address there.
+// addresses there, IPv4 and IPv6.
 type networkWant struct {
-	name, ip string
-	aliases  []string
+	name, ip, ip6 string
+	aliases       []string
+}
+
+// address reports whether the container asks for an address of its own on
+// the network.
+func (w networkWant) address() bool {
+	return w.ip != "" || w.ip6 != ""
 }
 
 // parseNetworkFlags checks the network flags together, resolving the
@@ -114,7 +120,9 @@ func parseNetworkRequest(f networkFlags) (networkRequest, error) {
 					w.aliases = append(w.aliases, v)
 				case "ip":
 					w.ip = v
-				case "mac-address", "driver-opt", "link-local-ip", "gw-priority", "ip6":
+				case "ip6":
+					w.ip6 = v
+				case "mac-address", "driver-opt", "link-local-ip", "gw-priority":
 					return r, fmt.Errorf("--network %s: %s is not supported", m, k)
 				default:
 					return r, fmt.Errorf("--network %s: unknown option %q", m, k)
@@ -128,16 +136,22 @@ func parseNetworkRequest(f networkFlags) (networkRequest, error) {
 			if len(f.aliases) > 0 && len(w.aliases) > 0 || f.ip != "" && w.ip != "" {
 				return r, errors.New("conflicting options: cannot specify both --network-alias or --ip and per-network ones")
 			}
+			if f.ip6 != "" && w.ip6 != "" {
+				return r, errors.New("conflicting options: cannot specify both --ip6 and per-network IPv6 address")
+			}
 			w.aliases = append(w.aliases, f.aliases...)
 			if w.ip == "" {
 				w.ip = f.ip
 			}
+			if w.ip6 == "" {
+				w.ip6 = f.ip6
+			}
 		}
 		r.attach = append(r.attach, w)
 	}
-	if len(f.modes) == 0 && (len(f.aliases) > 0 || f.ip != "") {
+	if len(f.modes) == 0 && (len(f.aliases) > 0 || f.ip != "" || f.ip6 != "") {
 		// They go with the default network, which refuses them below.
-		r.attach = []networkWant{{name: network.User, aliases: f.aliases, ip: f.ip}}
+		r.attach = []networkWant{{name: network.User, aliases: f.aliases, ip: f.ip, ip6: f.ip6}}
 	}
 	for _, s := range f.publish {
 		p, err := parsePublish(s)
@@ -168,17 +182,14 @@ func parseNetworkRequest(f networkFlags) (networkRequest, error) {
 }
 
 // parseDNS checks --dns, --dns-search and --dns-option, as Docker does:
-// servers are IPv4 addresses, as runwhp's network is IPv4 alone; a search
-// domain is a domain name, or "." for none; options pass as given.
+// servers are IP addresses, IPv4 or IPv6, with no zone; a search domain is
+// a domain name, or "." for none; options pass as given.
 func parseDNS(servers, search, options []string) (dnsOptions, error) {
 	var d dnsOptions
 	for _, s := range servers {
 		a, err := netip.ParseAddr(s)
-		switch {
-		case err != nil:
+		if err != nil || a.Zone() != "" {
 			return d, fmt.Errorf("--dns %s: not an IP address", s)
-		case !a.Unmap().Is4():
-			return d, fmt.Errorf("--dns %s: runwhp's network is IPv4 only", s)
 		}
 		d.servers = append(d.servers, a.Unmap().String())
 	}
@@ -230,7 +241,7 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 				return n, errors.New("conflicting options: cannot attach both user-defined and non-user-defined network-modes")
 			case len(w.aliases) > 0:
 				return n, errors.New("network-scoped aliases are only supported for user-defined networks")
-			case w.ip != "":
+			case w.address():
 				return n, fmt.Errorf("invalid config for network %s: invalid endpoint settings:\nuser-specified IP address is supported on user-defined networks only", w.name)
 			}
 			n.mode, n.enabled = nw.Name, nw.Name == network.User
@@ -251,6 +262,16 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 				return n, fmt.Errorf("invalid config for network %s: invalid endpoint settings:\nno configured subnet contains IP address %s", nw.Name, ip)
 			}
 			a.IPv4 = ip.String()
+		}
+		if w.ip6 != "" {
+			ip, err := parseIPv6(w.ip6)
+			if err != nil {
+				return n, err
+			}
+			if !nw.IPv6 || !nw.Subnet6.Contains(ip) {
+				return n, fmt.Errorf("invalid config for network %s: invalid endpoint settings:\nno configured subnet contains IP address %s", nw.Name, ip)
+			}
+			a.IPv6 = ip.String()
 		}
 		if n.mode == "" {
 			n.mode = nw.Name
@@ -286,6 +307,16 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 	return n, nil
 }
 
+// parseIPv6 reads an --ip6 address: IPv6, with no zone, and not an IPv4
+// address mapped into IPv6.
+func parseIPv6(s string) (netip.Addr, error) {
+	ip, err := netip.ParseAddr(s)
+	if err != nil || !ip.Is6() || ip.Is4In6() || ip.Zone() != "" {
+		return netip.Addr{}, fmt.Errorf("invalid IPv6 address: %s", s)
+	}
+	return ip, nil
+}
+
 // planSharedNetwork plans the network of a container made with --network
 // container:NAME, which runs in that container's guest and shares its
 // network, as Docker words what conflicts with that. A container that
@@ -298,7 +329,7 @@ func planSharedNetwork(root string, r networkRequest, n networkOptions) (network
 		return n, errors.New("conflicting options: cannot attach both user-defined and non-user-defined network-modes")
 	case len(w.aliases) > 0:
 		return n, errors.New("network-scoped aliases are only supported for user-defined networks")
-	case w.ip != "":
+	case w.address():
 		return n, fmt.Errorf("invalid config for network %s: invalid endpoint settings:\nuser-specified IP address is supported on user-defined networks only", w.name)
 	case len(r.publish) > 0 || r.publishAll:
 		return n, errors.New("conflicting options: port publishing and the container type network mode")

@@ -266,6 +266,24 @@ func TestParseNetworkFlags(t *testing.T) {
 		t.Errorf("by ID prefix: %+v, %v", n, err)
 	}
 
+	// --ip6 and ip6= give IPv6 addresses on a network made with --ipv6.
+	six, err := st.CreateWith("six", network.CreateOptions{IPv6: true, Subnet6: netip.MustParsePrefix("fd51:7::/64")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err = parseNetworkFlags(root, networkFlags{modes: []string{"six", "name=back,ip=172.19.0.9"}, ip6: "fd51:7::9"})
+	want = []container.Attachment{
+		{Network: back.ID, Name: "back", IPv4: "172.19.0.9"},
+		{Network: six.ID, Name: "six", IPv6: "fd51:7::9"},
+	}
+	if err != nil || n.mode != "six" || !reflect.DeepEqual(n.networks, want) {
+		t.Errorf("--ip6: %+v, %v", n, err)
+	}
+	n, err = parseNetworkFlags(root, networkFlags{modes: []string{"front", "name=six,ip6=fd51:7::a"}})
+	if err != nil || n.networks[1].IPv6 != "fd51:7::a" {
+		t.Errorf("ip6=: %+v, %v", n, err)
+	}
+
 	// The publishing network's host_binding_ipv4 is where a port given no
 	// address listens; an internal network publishes nothing, so its own
 	// is not.
@@ -320,6 +338,13 @@ func TestParseNetworkFlags(t *testing.T) {
 		{networkFlags{ip: "10.0.2.9"}, "user-specified IP address is supported on user-defined networks only"},
 		{networkFlags{modes: []string{"front"}, ip: "172.19.0.2"}, "invalid config for network front: invalid endpoint settings:\nno configured subnet contains IP address 172.19.0.2"},
 		{networkFlags{modes: []string{"front"}, ip: "fe80::1"}, "invalid IPv4 address"},
+		{networkFlags{modes: []string{"front"}, ip6: "fd51:7::9"}, "invalid config for network front: invalid endpoint settings:\nno configured subnet contains IP address fd51:7::9"},
+		{networkFlags{modes: []string{"six"}, ip6: "fd51:8::9"}, "no configured subnet contains IP address fd51:8::9"},
+		{networkFlags{modes: []string{"six"}, ip6: "172.19.0.2"}, "invalid IPv6 address: 172.19.0.2"},
+		{networkFlags{modes: []string{"six"}, ip6: "::ffff:172.19.0.2"}, "invalid IPv6 address"},
+		{networkFlags{modes: []string{"name=six,ip6=fd51:7::2"}, ip6: "fd51:7::3"}, "conflicting options: cannot specify both --ip6 and per-network IPv6 address"},
+		{networkFlags{ip6: "fd51:7::9"}, "user-specified IP address is supported on user-defined networks only"},
+		{networkFlags{modes: []string{"container:x"}, ip6: "fd51:7::9"}, "user-specified IP address is supported on user-defined networks only"},
 		{networkFlags{modes: []string{"name=front,mac-address=02:00:00:00:00:01"}}, "mac-address is not supported"},
 		{networkFlags{modes: []string{"name=front,alias=a"}, aliases: []string{"b"}}, "conflicting options"},
 		{networkFlags{modes: []string{"none"}, publish: []string{"8080:80"}}, "--network none"},
@@ -402,13 +427,13 @@ func TestParseRunOptions(t *testing.T) {
 // reach the container's config from run's flags, the API and compose, and
 // are refused with --network none in Docker's words.
 func TestDNSFlags(t *testing.T) {
-	d, err := parseDNS([]string{"192.0.2.53", "::ffff:192.0.2.54"}, []string{"corp.test.", "."}, []string{"ndots:2", "timeout:1"})
-	if err != nil || !reflect.DeepEqual(d.servers, []string{"192.0.2.53", "192.0.2.54"}) ||
+	d, err := parseDNS([]string{"192.0.2.53", "::ffff:192.0.2.54", "2001:db8::53"}, []string{"corp.test.", "."}, []string{"ndots:2", "timeout:1"})
+	if err != nil || !reflect.DeepEqual(d.servers, []string{"192.0.2.53", "192.0.2.54", "2001:db8::53"}) ||
 		!reflect.DeepEqual(d.search, []string{"corp.test", "."}) || !reflect.DeepEqual(d.options, []string{"ndots:2", "timeout:1"}) {
 		t.Errorf("parsed %+v, %v", d, err)
 	}
 	for _, bad := range []struct{ servers, search, options []string }{
-		{servers: []string{"dns.example"}}, {servers: []string{"2001:db8::53"}},
+		{servers: []string{"dns.example"}}, {servers: []string{"fe80::53%eth0"}},
 		{search: []string{"-bad"}}, {search: []string{"a b"}}, {search: []string{".x"}},
 		{options: []string{"ndots:1 timeout:2"}}, {options: []string{""}},
 	} {

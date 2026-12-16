@@ -277,9 +277,6 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 			r.HostConfig.NetworkMode = "container:x"
 			r.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{"container:x": {Aliases: []string{"a"}}}}
 		}, "invalid config for network container:x: invalid endpoint settings:\nnetwork-scoped aliases are only supported for user-defined networks"},
-		{"dns over IPv6", func(r *dcontainer.CreateRequest) {
-			r.HostConfig.DNS = []netip.Addr{netip.MustParseAddr("2606:4700::1111")}
-		}, "IPv4 only"},
 		{"sctp", func(r *dcontainer.CreateRequest) {
 			r.HostConfig.PortBindings = dnetwork.PortMap{dnetwork.MustParsePort("132/sctp"): {{HostPort: "132"}}}
 		}, "sctp ports cannot be published"},

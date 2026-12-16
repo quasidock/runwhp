@@ -610,14 +610,18 @@ func humanDuration(d time.Duration) string {
 // NetworkSettings.Networks describe it: its addresses there are empty
 // unless it runs.
 type networkState struct {
-	NetworkID   string   `json:"networkID"`
-	EndpointID  string   `json:"endpointID,omitempty"`
-	Gateway     string   `json:"gateway,omitempty"`
-	IPAddress   string   `json:"ipAddress,omitempty"`
-	IPPrefixLen int      `json:"ipPrefixLen,omitempty"`
-	MacAddress  string   `json:"macAddress,omitempty"`
-	Aliases     []string `json:"aliases,omitempty"`
-	DNSNames    []string `json:"dnsNames,omitempty"`
+	NetworkID   string `json:"networkID"`
+	EndpointID  string `json:"endpointID,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	IPAddress   string `json:"ipAddress,omitempty"`
+	IPPrefixLen int    `json:"ipPrefixLen,omitempty"`
+	// The IPv6 ones, on a network made with --ipv6.
+	IPv6Gateway         string   `json:"ipv6Gateway,omitempty"`
+	GlobalIPv6Address   string   `json:"globalIPv6Address,omitempty"`
+	GlobalIPv6PrefixLen int      `json:"globalIPv6PrefixLen,omitempty"`
+	MacAddress          string   `json:"macAddress,omitempty"`
+	Aliases             []string `json:"aliases,omitempty"`
+	DNSNames            []string `json:"dnsNames,omitempty"`
 }
 
 // withNetworks adds the container's networks to its state.
@@ -635,14 +639,22 @@ func withNetworks(root string, s containerState, c *container.Container) contain
 		}
 		ns.DNSNames = append(append(ns.DNSNames, a.Aliases...), c.Short())
 		if e, ok := store.EndpointOf(a.Network, c.ID); ok {
-			ns.EndpointID, ns.IPAddress, ns.MacAddress = e.ID, e.IP.String(), netswitch.MACString(e.MAC())
+			ns.EndpointID, ns.MacAddress = e.ID, netswitch.MACString(e.MAC())
 			if n, err := store.Get(a.Network); err == nil {
 				// An internal network routes nowhere, so a container on
 				// it has no gateway there, as with Docker.
-				if !n.Internal {
-					ns.Gateway = n.Gateway.String()
+				if e.IP.IsValid() {
+					ns.IPAddress, ns.IPPrefixLen = e.IP.String(), n.Subnet.Bits()
+					if !n.Internal {
+						ns.Gateway = n.Gateway.String()
+					}
 				}
-				ns.IPPrefixLen = n.Subnet.Bits()
+				if e.IPv6.IsValid() {
+					ns.GlobalIPv6Address, ns.GlobalIPv6PrefixLen = e.IPv6.String(), n.Subnet6.Bits()
+					if !n.Internal {
+						ns.IPv6Gateway = n.Gateway6.String()
+					}
+				}
 			}
 		}
 		s.Networks[a.Name] = ns

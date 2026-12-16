@@ -58,7 +58,7 @@ type runOptions struct {
 	debug       bool
 	networks    listFlag
 	aliases     listFlag
-	ip          string
+	ip, ip6     string
 	publish     listFlag
 	publishAll  bool
 	expose      listFlag
@@ -135,6 +135,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.Var(&o.networks, "net", "")
 	fs.Var(&o.aliases, "network-alias", "")
 	fs.StringVar(&o.ip, "ip", "", "")
+	fs.StringVar(&o.ip6, "ip6", "", "")
 	fs.Var(&o.publish, "p", "")
 	fs.Var(&o.publish, "publish", "")
 	fs.BoolVar(&o.publishAll, "P", false, "")
@@ -242,9 +243,10 @@ Flags:
       --network NETWORK  user (default: outbound access through this machine, alone), none,
                          or a network made with runwhp network create, whose containers reach
                          each other by name (repeatable); NAME=N,alias=A,ip=X gives a network
-                         its own alias and address
+                         its own alias and address (ip6=X its IPv6 address)
       --network-alias NAME  another name for the container on its first network (repeatable)
       --ip ADDRESS       the container's address on its first network
+      --ip6 ADDRESS      the container's IPv6 address on its first network, made with --ipv6
   -p, --publish [IP:][HOSTPORT:]PORT[/tcp|/udp]  forward a host port to a container port
                          (repeatable); IP defaults to RUNWHP_PUBLISH_ADDRESS or 127.0.0.1,
                          and without HOSTPORT any free port is taken, which runwhp port shows
@@ -572,7 +574,7 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 		return s, err
 	}
 	s.pidsLimit = max(o.pidsLimit, 0)
-	if s.network, err = parseNetworkRequest(networkFlags{modes: o.networks, aliases: o.aliases, ip: o.ip, publish: o.publish, addHosts: o.addHosts, expose: o.expose, publishAll: o.publishAll,
+	if s.network, err = parseNetworkRequest(networkFlags{modes: o.networks, aliases: o.aliases, ip: o.ip, ip6: o.ip6, publish: o.publish, addHosts: o.addHosts, expose: o.expose, publishAll: o.publishAll,
 		dns: o.dns, dnsSearch: o.dnsSearch, dnsOptions: o.dnsOptions}); err != nil {
 		return s, err
 	}

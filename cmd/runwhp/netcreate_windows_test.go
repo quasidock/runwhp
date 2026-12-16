@@ -59,8 +59,31 @@ func TestIPAMFlags(t *testing.T) {
 	if err := ipamOptions(&dnetwork.IPAM{Config: cfgs[1:]}, &o); err != nil || o.Subnet.IsValid() || o.Gateway.IsValid() || o.Aux != nil {
 		t.Errorf("IPv6 alone: %+v, %v", o, err)
 	}
+	// With IPv6, each family has its configuration; IPv6's given first is
+	// listed first. With NoIPv4, IPv4's is dropped.
+	o = network.CreateOptions{IPv6: true}
+	if err := ipamOptions(&dnetwork.IPAM{Config: cfgs}, &o); err != nil || o.Subnet.String() != "172.29.0.0/24" ||
+		o.Subnet6.String() != "fd00::/64" || o.Gateway6.String() != "fd00::1" || o.IPRange6.IsValid() || o.IPv6First ||
+		fmt.Sprint(o.Aux) != "map[a:172.29.0.3 b:fd00::2]" {
+		t.Errorf("dual-stack: %+v, %v", o, err)
+	}
+	o = network.CreateOptions{IPv6: true}
+	if err := ipamOptions(&dnetwork.IPAM{Config: []dnetwork.IPAMConfig{cfgs[1], cfgs[0]}}, &o); err != nil || !o.IPv6First {
+		t.Errorf("IPv6 first: %+v, %v", o, err)
+	}
+	o = network.CreateOptions{IPv6: true, NoIPv4: true}
+	if err := ipamOptions(&dnetwork.IPAM{Config: cfgs}, &o); err != nil || o.Subnet.IsValid() || o.Subnet6.String() != "fd00::/64" || !o.IPv6First {
+		t.Errorf("IPv6-only: %+v, %v", o, err)
+	}
+	two6 := []dnetwork.IPAMConfig{{Subnet: netip.MustParsePrefix("fd00::/64")}, {Subnet: netip.MustParsePrefix("fd01::/64")}}
+	if err := ipamOptions(&dnetwork.IPAM{Config: two6}, &network.CreateOptions{IPv6: true}); err == nil || err.Error() != "bridge driver doesn't support multiple subnets" {
+		t.Errorf("two IPv6 subnets: %v", err)
+	}
+	if err := ipamOptions(&dnetwork.IPAM{Config: two6}, &network.CreateOptions{}); err != nil {
+		t.Errorf("two IPv6 subnets dropped: %v", err)
+	}
 	two := []dnetwork.IPAMConfig{{Subnet: netip.MustParsePrefix("172.29.0.0/24")}, {Subnet: netip.MustParsePrefix("172.30.0.0/24")}}
-	if err := ipamOptions(&dnetwork.IPAM{Config: two}, &o); err == nil || err.Error() != "bridge driver doesn't support multiple subnets" {
+	if err := ipamOptions(&dnetwork.IPAM{Config: two}, &network.CreateOptions{}); err == nil || err.Error() != "bridge driver doesn't support multiple subnets" {
 		t.Errorf("two subnets: %v", err)
 	}
 	if err := ipamOptions(&dnetwork.IPAM{Driver: "dhcp"}, &o); err == nil || err.Error() != `plugin "dhcp" not found` {
@@ -106,7 +129,7 @@ func TestNetworkCreateOptions(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
-		{"--ipv6", "x6"}, {"--scope", "swarm", "xs"}, {"--config-from", "inside", "xc"}, {"-d", "overlay", "xo"},
+		{"--ipv4=false", "x4"}, {"--scope", "swarm", "xs"}, {"--config-from", "inside", "xc"}, {"-d", "overlay", "xo"},
 		{"--ipam-driver", "dhcp", "xd"}, {"--gateway", "172.28.0.1", "xg"}, {"-o", "com.docker.network.driver.mtu=60", "xm"},
 		{"--subnet", "172.29.0.0/25", "xp"},
 	} {
@@ -116,5 +139,35 @@ func TestNetworkCreateOptions(t *testing.T) {
 	}
 	if _, err := store.CreateWith("again", network.CreateOptions{Subnet: netip.MustParsePrefix("172.29.0.0/16")}); err == nil || !strings.Contains(err.Error(), "Pool overlaps") {
 		t.Errorf("overlap: %v", err)
+	}
+
+	// --ipv6: both families, IPv6's given first listed first; an IPv6
+	// subnet chosen if not given; --ipv4=false IPv6 alone.
+	id, code = create("--ipv6", "--subnet", "fd51:7::/64", "--subnet", "172.30.0.0/24", "--aux-address", "s=fd51:7::5", "dual")
+	if code != 0 {
+		t.Fatalf("create --ipv6: %d", code)
+	}
+	if n, err = store.Get(id); err != nil {
+		t.Fatal(err)
+	}
+	j = inspectNetwork(root, store, n)
+	if got, want := fmt.Sprintf("%v %v %+v", j.EnableIPv4, j.EnableIPv6, j.IPAM.Config),
+		"true true [{Subnet:fd51:7::/64 IPRange: Gateway:fd51:7::1 AuxiliaryAddresses:map[s:fd51:7::5]} {Subnet:172.30.0.0/24 IPRange: Gateway:172.30.0.1 AuxiliaryAddresses:map[]}]"; got != want {
+		t.Errorf("inspect --ipv6:\n%s\nwant\n%s", got, want)
+	}
+	if s := j.Status.IPAM.Subnets["fd51:7::/64"]; s.IPsInUse != 3 || s.DynamicIPsAvailable != ^uint64(0)-2 {
+		t.Errorf("IPv6 status %+v", s)
+	}
+	id, code = create("--ipv6", "--ipv4=false", "six")
+	if code != 0 {
+		t.Fatalf("create --ipv4=false: %d", code)
+	}
+	if n, err = store.Get(id); err != nil {
+		t.Fatal(err)
+	}
+	j = inspectNetwork(root, store, n)
+	if len(j.IPAM.Config) != 1 || !strings.HasPrefix(j.IPAM.Config[0].Subnet, "fd") || !strings.HasSuffix(j.IPAM.Config[0].Gateway, "::1") ||
+		j.EnableIPv4 || !j.EnableIPv6 || len(j.Status.IPAM.Subnets) != 1 {
+		t.Errorf("IPv6-only: %+v %+v", j, j.Status)
 	}
 }

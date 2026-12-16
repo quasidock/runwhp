@@ -27,7 +27,10 @@ import (
 const networkUsage = `Usage:
   runwhp network create [OPTIONS] NAME              make a network; options:
       --subnet CIDR --gateway IP --ip-range CIDR --aux-address NAME=IP...
-                                                    its IPv4 addresses, as Docker's default IPAM
+                                                    its addresses, as Docker's default IPAM: one
+                                                    IPv4 subnet, and one IPv6 subnet with --ipv6
+      --ipv6                                        IPv6 too, on a ULA /64 unless --subnet gives one
+      --ipv4=false                                  IPv6 alone, with --ipv6
       --internal                                    reach nothing beyond the network's containers
       -o, --opt K=V...                              bridge options: com.docker.network.driver.mtu,
                                                     .bridge.host_binding_ipv4, .bridge.enable_icc,
@@ -39,7 +42,7 @@ const networkUsage = `Usage:
   runwhp network inspect NETWORK...                 describe networks as JSON, with the containers on them
   runwhp network rm NETWORK...                      remove networks no container is running on
   runwhp network prune [-f]                         remove every network no container is running on
-  runwhp network connect [--alias NAME]... [--ip ADDRESS] NETWORK CONTAINER
+  runwhp network connect [--alias NAME]... [--ip ADDRESS] [--ip6 ADDRESS] NETWORK CONTAINER
                                                     put a container on a network
   runwhp network disconnect NETWORK CONTAINER       take a container off one
 
@@ -47,8 +50,8 @@ Containers on the same network reach each other by name, alias or address:
 run them with --network NAME. Each network has a subnet of its own, chosen
 as it is made unless --subnet gives it. user, runwhp's default network,
 keeps every container alone: a container on it that is not running moves
-to the network it is connected to, and one that runs cannot. none gives a
-container loopback only. connect and disconnect change a running
+to the network it is connected to, and one that runs cannot; it is IPv4
+alone. none gives a container loopback only. connect and disconnect change a running
 container's networks at once, a created one's by booting it again, and a
 stopped one's for its next start.
 `
@@ -168,14 +171,15 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 	case "connect":
 		var aliases listFlag
-		var ip string
+		var ip, ip6 string
 		fs.Var(&aliases, "alias", "")
 		fs.StringVar(&ip, "ip", "", "")
+		fs.StringVar(&ip6, "ip6", "", "")
 		if fs.Parse(args) != nil || fs.NArg() != 2 {
 			fs.Usage()
 			return 2
 		}
-		if err := networkConnect(root, store, fs.Arg(0), fs.Arg(1), aliases, ip); err != nil {
+		if err := networkConnect(root, store, fs.Arg(0), fs.Arg(1), aliases, ip, ip6); err != nil {
 			errorf("%v", err)
 			return 1
 		}
@@ -202,7 +206,7 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 
 func networkCreate(store *network.Store, fs *flag.FlagSet, args []string, stdout io.Writer) int {
 	var driver, ipamDriver, scope string
-	var attachable, internal, ipv6 bool
+	var attachable, internal, ipv6, ipv4 bool
 	var unsupported, labelArgs, opts, ipamOpts listFlag
 	var ipam ipamFlags
 	fs.StringVar(&driver, "d", "bridge", "")
@@ -212,6 +216,7 @@ func networkCreate(store *network.Store, fs *flag.FlagSet, args []string, stdout
 	fs.BoolVar(&attachable, "attachable", false, "")
 	fs.BoolVar(&internal, "internal", false, "")
 	fs.BoolVar(&ipv6, "ipv6", false, "")
+	fs.BoolVar(&ipv4, "ipv4", true, "")
 	fs.Var(&labelArgs, "label", "")
 	fs.Var((*listFlag)(&ipam.subnets), "subnet", "")
 	fs.Var((*listFlag)(&ipam.gateways), "gateway", "")
@@ -228,9 +233,6 @@ func networkCreate(store *network.Store, fs *flag.FlagSet, args []string, stdout
 	switch {
 	case driver != "bridge":
 		errorf("network driver %s is not supported: runwhp's networks are bridges", driver)
-		return 1
-	case ipv6:
-		errorf("--ipv6 is not supported: runwhp's networks are IPv4 only")
 		return 1
 	case scope != "" && scope != "local":
 		errorf("--scope %s is not supported: runwhp's networks are local", scope)
@@ -249,7 +251,7 @@ func networkCreate(store *network.Store, fs *flag.FlagSet, args []string, stdout
 		errorf("%v", err)
 		return 1
 	}
-	o := network.CreateOptions{Labels: labels, Internal: internal, Options: optionMap(opts)}
+	o := network.CreateOptions{Labels: labels, Internal: internal, Options: optionMap(opts), IPv6: ipv6, NoIPv4: !ipv4}
 	if err := ipamOptions(&dnetwork.IPAM{Driver: ipamDriver, Options: optionMap(ipamOpts), Config: cfgs}, &o); err != nil {
 		errorf("%v", err)
 		return 1
@@ -357,23 +359,12 @@ type subnetStatus struct {
 
 func inspectNetwork(root string, store *network.Store, n *network.Network) networkJSON {
 	j := networkJSON{
-		Name: n.Name, ID: n.ID, Created: n.Created, Scope: "local", Driver: n.Driver, EnableIPv4: n.Driver != "null",
+		Name: n.Name, ID: n.ID, Created: n.Created, Scope: "local", Driver: n.Driver,
+		EnableIPv4: n.Driver != "null" && n.HasIPv4(), EnableIPv6: n.IPv6,
 		IPAM:       ipamJSON{Driver: "default", Options: map[string]string{}, Config: []ipamConfig{}},
 		Containers: map[string]networkEndpoint{}, Options: map[string]string{}, Labels: withLabels(map[string]string{}, n.Labels),
 	}
-	if n.Subnet.IsValid() {
-		c := ipamConfig{Subnet: n.Subnet.String(), Gateway: n.Gateway.String()}
-		if n.IPRange.IsValid() {
-			c.IPRange = n.IPRange.String()
-		}
-		if len(n.Aux) > 0 {
-			c.AuxiliaryAddresses = map[string]string{}
-			for k, a := range n.Aux {
-				c.AuxiliaryAddresses[k] = a.String()
-			}
-		}
-		j.IPAM.Config = append(j.IPAM.Config, c)
-	}
+	j.IPAM.Config = ipamConfigs(n)
 	j.Internal = n.Internal
 	for k, v := range n.Options {
 		j.Options[k] = v
@@ -401,23 +392,77 @@ func inspectNetwork(root string, store *network.Store, n *network.Network) netwo
 	}
 	eps, _ := store.Endpoints(n.ID)
 	for _, e := range eps {
-		j.Containers[e.Container] = networkEndpoint{
-			Name: cs.Name(e.Container), EndpointID: e.ID, MacAddress: netswitch.MACString(e.MAC()),
-			IPv4Address: netip.PrefixFrom(e.IP, n.Subnet.Bits()).String(),
+		ne := networkEndpoint{Name: cs.Name(e.Container), EndpointID: e.ID, MacAddress: netswitch.MACString(e.MAC())}
+		if e.IP.IsValid() {
+			ne.IPv4Address = netip.PrefixFrom(e.IP, n.Subnet.Bits()).String()
 		}
-	}
-	// In use are the addresses the network keeps and its containers';
-	// available those of the pool that are not.
-	inUse, dynamic := n.Reserved(), n.Dynamic()
-	for _, e := range eps {
-		inUse++
-		if n.InPool(e.IP) && dynamic > 0 {
-			dynamic--
+		if e.IPv6.IsValid() {
+			ne.IPv6Address = netip.PrefixFrom(e.IPv6, n.Subnet6.Bits()).String()
 		}
+		j.Containers[e.Container] = ne
 	}
 	j.Status = &networkStatus{}
-	j.Status.IPAM.Subnets = map[string]subnetStatus{n.Subnet.String(): {IPsInUse: inUse, DynamicIPsAvailable: dynamic}}
+	j.Status.IPAM.Subnets = subnetStatuses(n, eps)
 	return j
+}
+
+// ipamConfigs are a network's IPAM configurations, as Docker lists them:
+// IPv4's, then IPv6's, unless IPv6's was given first.
+func ipamConfigs(n *network.Network) []ipamConfig {
+	out := []ipamConfig{}
+	family := func(sub netip.Prefix, gw netip.Addr, r netip.Prefix, v6 bool) {
+		if !sub.IsValid() {
+			return
+		}
+		c := ipamConfig{Subnet: sub.String(), Gateway: gw.String()}
+		if r.IsValid() {
+			c.IPRange = r.String()
+		}
+		for k, a := range n.Aux {
+			if a.Is6() != v6 {
+				continue
+			}
+			if c.AuxiliaryAddresses == nil {
+				c.AuxiliaryAddresses = map[string]string{}
+			}
+			c.AuxiliaryAddresses[k] = a.String()
+		}
+		out = append(out, c)
+	}
+	if n.IPv6First {
+		family(n.Subnet6, n.Gateway6, n.IPRange6, true)
+	}
+	family(n.Subnet, n.Gateway, n.IPRange, false)
+	if !n.IPv6First {
+		family(n.Subnet6, n.Gateway6, n.IPRange6, true)
+	}
+	return out
+}
+
+// subnetStatuses are what network inspect's Status says of each subnet:
+// in use are the addresses the network keeps and its containers';
+// available those of the pool that are not.
+func subnetStatuses(n *network.Network, eps []network.Endpoint) map[string]subnetStatus {
+	out := map[string]subnetStatus{}
+	family := func(sub netip.Prefix, inUse, dynamic uint64, addr func(network.Endpoint) netip.Addr) {
+		if !sub.IsValid() {
+			return
+		}
+		for _, e := range eps {
+			a := addr(e)
+			if !a.IsValid() {
+				continue
+			}
+			inUse++
+			if n.InPool(a) && dynamic > 0 {
+				dynamic--
+			}
+		}
+		out[sub.String()] = subnetStatus{IPsInUse: inUse, DynamicIPsAvailable: dynamic}
+	}
+	family(n.Subnet, n.Reserved(), n.Dynamic(), func(e network.Endpoint) netip.Addr { return e.IP })
+	family(n.Subnet6, n.Reserved6(), n.Dynamic6(), func(e network.Endpoint) netip.Addr { return e.IPv6 })
+	return out
 }
 
 // connectTarget resolves the network and container connect and disconnect
@@ -435,7 +480,7 @@ func connectTarget(root string, store *network.Store, netRef, ref string) (*netw
 	return n, cs, c, nil
 }
 
-func networkConnect(root string, store *network.Store, netRef, ref string, aliases []string, ip string) error {
+func networkConnect(root string, store *network.Store, netRef, ref string, aliases []string, ip, ip6 string) error {
 	n, cs, c, err := connectTarget(root, store, netRef, ref)
 	if err != nil {
 		return err
@@ -456,6 +501,16 @@ func networkConnect(root string, store *network.Store, netRef, ref string, alias
 			return fmt.Errorf("invalid endpoint settings:\nno configured subnet contains IP address %s", addr)
 		}
 		a.IPv4 = addr.String()
+	}
+	if ip6 != "" {
+		addr, err := parseIPv6(ip6)
+		if err != nil {
+			return err
+		}
+		if !n.IPv6 || !n.Subnet6.Contains(addr) {
+			return fmt.Errorf("invalid endpoint settings:\nno configured subnet contains IP address %s", addr)
+		}
+		a.IPv6 = addr.String()
 	}
 	cfg, err := c.Config.Connect(a)
 	if err != nil {
