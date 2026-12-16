@@ -211,7 +211,11 @@ func (n *Network) pick(v6 bool, ip netip.Addr, used map[netip.Addr]bool) (netip.
 	}
 	var macs map[[6]byte]netip.Addr
 	if v6 && !n.HasIPv4() {
+		// The gateway's MAC too, which the local stack answers at.
 		macs = map[[6]byte]netip.Addr{}
+		if n.Gateway6.IsValid() {
+			macs[netswitch.MAC(n.Gateway6)] = n.Gateway6
+		}
 		for a := range used {
 			if a.Is6() {
 				macs[netswitch.MAC(a)] = a

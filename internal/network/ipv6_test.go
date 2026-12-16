@@ -86,6 +86,9 @@ func TestPickAddress6NoIPv4(t *testing.T) {
 	if _, err := pickAddress6(n, a("fd51::2"), used); !errors.Is(err, ErrInUse) || !strings.Contains(err.Error(), "last 32 bits are fd51::1:0:2's") {
 		t.Errorf("asked for a clashing MAC: %v", err)
 	}
+	if _, err := pickAddress6(n, a("fd51::7:0:1"), used); !errors.Is(err, ErrInUse) || !strings.Contains(err.Error(), "last 32 bits are fd51::1's") {
+		t.Errorf("asked for the gateway's MAC: %v", err)
+	}
 	if m := (Endpoint{IPv6: a("fd51::a:b")}).MAC(); m != [6]byte{2, 0x42, 0, 0x0a, 0, 0x0b} {
 		t.Errorf("MAC of an IPv6-only endpoint: %v", netswitch.MACString(m))
 	}
