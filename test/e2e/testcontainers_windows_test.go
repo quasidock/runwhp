@@ -39,6 +39,7 @@ func TestTestcontainersJava(t *testing.T) {
 		runwhp(t)
 		t.Skip("set RUNWHP_E2E_MAVEN to Maven's mvn.cmd to run Testcontainers for Java")
 	}
+	bigMemory(t, 3) // about 2.8 GiB at most, the JVMs on the host included
 	d := clientsAPI(t, tcJavaImages...)
 	// A copy of its own, as Maven builds in the project's directory.
 	src, _ := filepath.Abs(filepath.Join("..", "clients", "java"))
@@ -61,9 +62,11 @@ func TestTestcontainersJava(t *testing.T) {
 // TestTestcontainersNode runs Testcontainers for Node's suite, with Ryuk
 // on: the core, and the PostgreSQL, MySQL, Kafka and Redis modules; then
 // Ryuk removes what it left. Node's library reaches only docker_engine,
-// which the test's API serves too.
+// which the test's API serves too: the test runs alone, as those that
+// touch Docker's own pipe do, which also keeps its 2.8 GiB at most of the
+// host's memory away from the parallel tests'.
 func TestTestcontainersNode(t *testing.T) {
-	parallel(t)
+	runwhp(t)
 	modules := os.Getenv("RUNWHP_E2E_TCNODE")
 	if modules == "" {
 		runwhp(t)

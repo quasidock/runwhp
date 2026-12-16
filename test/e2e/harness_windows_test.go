@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // defaultImages are the images tests run from the user's store. TestMain
@@ -66,6 +69,23 @@ func parallel(t *testing.T) {
 	if os.Getenv("RUNWHP_E2E_SERIAL") != "1" {
 		t.Parallel()
 	}
+}
+
+// memoryBudget is how many GiB the parallel tests that take gigabytes of
+// the host's memory may take at once, as many as iteration 49's memory
+// tests did: with Testcontainers' suites besides, the matrix took the
+// test machine, of 16 GB, within 0.4 GiB of its commit limit, and a
+// guest's write failed.
+var memoryBudget = semaphore.NewWeighted(6)
+
+// bigMemory has a parallel test that takes gib GiB of the host's memory
+// wait for its share of memoryBudget, until it ends.
+func bigMemory(t *testing.T, gib int64) {
+	t.Helper()
+	if err := memoryBudget.Acquire(context.Background(), gib); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { memoryBudget.Release(gib) })
 }
 
 // subtest is a named part of a test, for concurrently.

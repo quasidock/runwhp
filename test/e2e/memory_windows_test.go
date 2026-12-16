@@ -120,6 +120,7 @@ func TestMemoryTooLarge(t *testing.T) {
 // limit still holds it, as Docker's does.
 func TestMemoryLargeMapping(t *testing.T) {
 	parallel(t)
+	bigMemory(t, 1)
 	dd := "dd if=/dev/zero of=/dev/null bs=1G count=1"
 	if r := run(t, alpine, "sh", "-c", dd); r.code != 0 {
 		t.Errorf("a buffer of 1 GiB: %+v", r)
@@ -169,6 +170,7 @@ func TestMemoryPlugged(t *testing.T) {
 	if otherKernel() {
 		t.Skip("a guest on another kernel boots with all its memory")
 	}
+	bigMemory(t, 2)
 	name := newName(t)
 	detached(t, "--name", name, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "300")
 	total := func() uint64 {
@@ -248,6 +250,7 @@ func needBalloon(t *testing.T, name string) {
 // Windows and gives it back.
 func TestMemoryGivenBack(t *testing.T) {
 	parallel(t)
+	bigMemory(t, 2)
 	name := newName(t)
 	detached(t, "--name", name, "-m", "3g", "--tmpfs", "/t:size=2g", alpine, "sleep", "300")
 	needBalloon(t, name)
@@ -280,6 +283,7 @@ func TestMemoryGivenBack(t *testing.T) {
 // to. The two containers run at once.
 func TestMemoryReclaimedWhenIdle(t *testing.T) {
 	parallel(t)
+	bigMemory(t, 2)
 	cached := func(t *testing.T, name string) uint64 {
 		t.Helper()
 		r := execIn(t, name, "grep", "^Cached:", "/proc/meminfo")
