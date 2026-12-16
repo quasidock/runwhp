@@ -1,7 +1,7 @@
 "use strict";
 // Testcontainers' modules: databases, a broker and a cache, through their
 // clients.
-const { test } = require("node:test");
+const { before, test } = require("node:test");
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { PostgreSqlContainer } = require("@testcontainers/postgresql");
@@ -13,6 +13,8 @@ const mysql = require("mysql2/promise");
 const { Kafka, logLevel } = require("kafkajs");
 const { createClient } = require("redis");
 const images = require("./images.cjs");
+
+before(images.ready);
 
 // KafkaJS warns of its default partitioner on every producer.
 process.env.KAFKAJS_NO_PARTITIONER_WARNING = "1";

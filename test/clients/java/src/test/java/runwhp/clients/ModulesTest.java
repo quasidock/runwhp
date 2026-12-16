@@ -24,7 +24,10 @@ import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.kafka.KafkaContainer;
@@ -32,7 +35,13 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** Testcontainers' modules: databases and a broker, through their clients. */
+@TestMethodOrder(MethodOrderer.MethodName.class)
 class ModulesTest {
+    @BeforeAll
+    static void ready() {
+        Images.ready();
+    }
+
     private static String query(String url, String user, String password, String... sql) throws Exception {
         try (Connection conn = DriverManager.getConnection(url, user, password); Statement st = conn.createStatement()) {
             for (int i = 0; i < sql.length - 1; i++) {

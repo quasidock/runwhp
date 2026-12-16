@@ -12,6 +12,13 @@ module.exports = {
   // The Kafka module runs Confluent's images, cp-kafka's start script and all.
   KAFKA: "confluentinc/cp-kafka:8.4.1",
 
+  // ready connects, runs Testcontainers' checks and starts Ryuk, which the
+  // first container a file starts would otherwise pay for in its timing.
+  async ready() {
+    const { getContainerRuntimeClient, getReaper } = require("testcontainers");
+    await getReaper(await getContainerRuntimeClient());
+  },
+
   // timing prints how long a step took, for out/bench to collect.
   timing(what, t0) {
     console.log(`runwhp-timing: ${what} ${(performance.now() - t0).toFixed(1)} ms`);

@@ -1,6 +1,6 @@
 "use strict";
 // Testcontainers' GenericContainer, as most tests use it.
-const { test } = require("node:test");
+const { before, test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -9,6 +9,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { GenericContainer, Network, TestContainers, Wait } = require("testcontainers");
 const images = require("./images.cjs");
+
+before(images.ready);
 
 const T = { timeout: 180_000 };
 

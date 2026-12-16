@@ -1,5 +1,6 @@
 package runwhp.clients;
 
+import org.testcontainers.DockerClientFactory;
 import org.testcontainers.utility.DockerImageName;
 
 /**
@@ -17,6 +18,15 @@ final class Images {
     static final DockerImageName KAFKA = DockerImageName.parse("apache/kafka-native:4.4.0");
 
     private Images() {}
+
+    /**
+     * Connects, runs Testcontainers' start-up checks and starts Ryuk, which
+     * the first container a class starts would otherwise pay for in its
+     * timing.
+     */
+    static void ready() {
+        DockerClientFactory.instance().client();
+    }
 
     /** Prints how long a step took, for out/bench to collect. */
     static void timing(String what, long startNanos) {

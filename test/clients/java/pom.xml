@@ -113,6 +113,9 @@
         <version>3.7.0</version>
         <configuration>
           <argLine>-Duser.home=${tc.home}</argLine>
+          <!-- One order everywhere, for timings to compare: the file
+               system's differs between Windows and Linux. -->
+          <runOrder>alphabetical</runOrder>
           <trimStackTrace>false</trimStackTrace>
           <systemPropertyVariables>
             <org.slf4j.simpleLogger.defaultLogLevel>info</org.slf4j.simpleLogger.defaultLogLevel>
