@@ -465,3 +465,34 @@ func TestPingIPv6(t *testing.T) {
 		t.Errorf("pinger asked %d times for addresses the guest may not reach: %+v", n, f.calls()[before:])
 	}
 }
+
+// A UDP datagram over IPv6 that the stack left without a checksum gets
+// one, which Linux needs; one with a checksum, and UDP over IPv4, are left
+// as they are.
+func TestFillUDP6Checksum(t *testing.T) {
+	src, dst := tcpip.AddrFrom16([16]byte{0xfd, 0x51, 15: 1}), tcpip.AddrFrom16([16]byte{0xfd, 0x51, 15: 2})
+	payload := []byte("an answer, of odd length")
+	frame := make([]byte, header.EthernetMinimumSize+header.IPv6MinimumSize+header.UDPMinimumSize+len(payload))
+	header.Ethernet(frame).Encode(&header.EthernetFields{Type: header.IPv6ProtocolNumber})
+	ip := header.IPv6(frame[header.EthernetMinimumSize:])
+	ip.Encode(&header.IPv6Fields{PayloadLength: uint16(header.UDPMinimumSize + len(payload)),
+		TransportProtocol: header.UDPProtocolNumber, HopLimit: 64, SrcAddr: src, DstAddr: dst})
+	u := header.UDP(ip.Payload())
+	u.Encode(&header.UDPFields{SrcPort: 53, DstPort: 40000, Length: uint16(len(u))})
+	copy(u.Payload(), payload)
+
+	fillUDP6Checksum(frame)
+	sum := header.PseudoHeaderChecksum(header.UDPProtocolNumber, src, dst, uint16(len(u)))
+	if u.Checksum() == 0 || checksum.Checksum(u, sum) != 0xffff {
+		t.Fatalf("checksum %#x does not check", u.Checksum())
+	}
+	u.SetChecksum(0x1234)
+	if fillUDP6Checksum(frame); u.Checksum() != 0x1234 {
+		t.Errorf("a checksum given was changed to %#x", u.Checksum())
+	}
+	u.SetChecksum(0)
+	header.Ethernet(frame).Encode(&header.EthernetFields{Type: header.IPv4ProtocolNumber})
+	if fillUDP6Checksum(frame); u.Checksum() != 0 {
+		t.Errorf("an IPv4 frame was changed")
+	}
+}

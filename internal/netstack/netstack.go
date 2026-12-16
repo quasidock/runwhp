@@ -25,6 +25,7 @@ import (
 	gvlog "gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/link/ethernet"
@@ -591,6 +592,33 @@ func tcpSegment(frame []byte) (tcpip.NetworkProtocolNumber, tcpip.Address, tcpip
 	return proto, src, dst, seg, true
 }
 
+// fillUDP6Checksum computes the checksum of a UDP datagram over IPv6 that
+// the stack left without one, as it does with the guest's checksums
+// offloaded: the frame goes to the guest marked as checked, which serves
+// TCP, and UDP over IPv4, whose zero checksum means none; but IPv6 makes
+// UDP's checksum mandatory, and Linux drops a datagram whose checksum is
+// zero however it is marked.
+func fillUDP6Checksum(frame []byte) {
+	if len(frame) < header.EthernetMinimumSize+header.IPv6MinimumSize+header.UDPMinimumSize ||
+		header.Ethernet(frame).Type() != header.IPv6ProtocolNumber {
+		return
+	}
+	ip := header.IPv6(frame[header.EthernetMinimumSize:])
+	if !ip.IsValid(len(ip)) || ip.NextHeader() != uint8(header.UDPProtocolNumber) {
+		return
+	}
+	u := header.UDP(ip.Payload())
+	if len(u) < header.UDPMinimumSize || u.Checksum() != 0 || int(u.Length()) != len(u) {
+		return
+	}
+	sum := header.PseudoHeaderChecksum(header.UDPProtocolNumber, ip.SourceAddress(), ip.DestinationAddress(), uint16(len(u)))
+	c := ^checksum.Checksum(u, sum)
+	if c == 0 {
+		c = 0xffff
+	}
+	u.SetChecksum(c)
+}
+
 // Inject hands the stack a frame from the guest, which the stack keeps. It
 // never blocks: when the stack is behind, the frame is dropped, as a full NIC
 // queue would drop it.
@@ -742,6 +770,7 @@ func (s *Stack) outbound() {
 			virtio.PutFrame(frame)
 			continue
 		}
+		fillUDP6Checksum(frame)
 		s.cfg.Output(frame)
 		if nettrace.On {
 			s.outFrames.Add(1)
