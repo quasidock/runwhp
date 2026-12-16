@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,6 +93,7 @@ func (s *Store) CreateWith(name string, o CreateOptions) (*Network, error) {
 	if err := CheckName(name); err != nil {
 		return nil, err
 	}
+	o.normalize()
 	if err := o.check(); err != nil {
 		return nil, invalid{err}
 	}
@@ -110,30 +112,63 @@ func (s *Store) CreateWith(name string, o CreateOptions) (*Network, error) {
 	}
 	taken := []netip.Prefix{netstack.Subnet}
 	for _, n := range nets {
-		taken = append(taken, n.Subnet)
+		if n.Subnet.IsValid() {
+			taken = append(taken, n.Subnet)
+		}
+		if n.Subnet6.IsValid() {
+			taken = append(taken, n.Subnet6)
+		}
 	}
-	subnet := o.Subnet
-	if subnet.IsValid() {
-		for _, t := range taken {
-			if subnet.Overlaps(t) {
-				return nil, invalid{errors.New("invalid pool request: Pool overlaps with other one on this address space")}
+	hosts := s.HostPrefixes
+	if hosts == nil {
+		hosts = hostPrefixes
+	}
+	var hostTaken []netip.Prefix
+	pick := func(given netip.Prefix, choose func([]netip.Prefix) (netip.Prefix, error)) (netip.Prefix, error) {
+		if given.IsValid() {
+			for _, t := range taken {
+				if given.Overlaps(t) {
+					return netip.Prefix{}, invalid{errors.New("invalid pool request: Pool overlaps with other one on this address space")}
+				}
 			}
+			return given, nil
 		}
-	} else {
-		hosts := s.HostPrefixes
-		if hosts == nil {
-			hosts = hostPrefixes
+		if hostTaken == nil {
+			hostTaken = append(slices.Clone(taken), hosts()...)
 		}
-		if subnet, err = pickSubnet(append(taken, hosts()...)); err != nil {
-			return nil, err
-		}
+		return choose(hostTaken)
 	}
 	n := &Network{
-		ID: container.NewID(), Name: name, Created: time.Now(), Driver: "bridge", Subnet: subnet, Gateway: o.Gateway,
-		IPRange: o.IPRange, Aux: o.Aux, Internal: o.Internal, Options: o.Options, IPAMOptions: o.IPAMOptions, Labels: o.Labels,
+		ID: container.NewID(), Name: name, Created: time.Now(), Driver: "bridge", Aux: o.Aux, Internal: o.Internal,
+		Options: o.Options, IPAMOptions: o.IPAMOptions, Labels: o.Labels, IPv6: o.IPv6, NoIPv4: o.NoIPv4,
 	}
-	if !n.Gateway.IsValid() {
-		n.Gateway = n.firstFree()
+	if !o.NoIPv4 {
+		if n.Subnet, err = pick(o.Subnet, pickSubnet); err != nil {
+			return nil, err
+		}
+		n.Gateway, n.IPRange = o.Gateway, o.IPRange
+		if !n.Gateway.IsValid() {
+			n.Gateway = n.firstFree()
+		}
+	}
+	if o.IPv6 {
+		choose := func(taken []netip.Prefix) (netip.Prefix, error) {
+			global, err := s.ulaGlobal()
+			if err != nil {
+				return netip.Prefix{}, err
+			}
+			return pickSubnet6(global, taken)
+		}
+		if n.Subnet6, err = pick(o.Subnet6, choose); err != nil {
+			return nil, err
+		}
+		n.Gateway6, n.IPRange6 = o.Gateway6, o.IPRange6
+		if !n.Gateway6.IsValid() {
+			n.Gateway6 = firstFree(n.Subnet6, n.IPRange6)
+		}
+		// Configurations given come first, as Docker lists them: the IPv6
+		// one, given alone or first, before an IPv4 one chosen.
+		n.IPv6First = o.NoIPv4 || o.IPv6First || (o.Subnet6.IsValid() && !o.Subnet.IsValid())
 	}
 
 	// Made aside and moved into place whole, then named.
@@ -169,8 +204,8 @@ func (s *Store) CreateWith(name string, o CreateOptions) (*Network, error) {
 	return n, nil
 }
 
-// hostPrefixes are the subnets of the host's interfaces, less loopback
-// and link-local ones.
+// hostPrefixes are the subnets of the host's interfaces, of either family,
+// less loopback and link-local ones.
 func hostPrefixes() []netip.Prefix {
 	var ps []netip.Prefix
 	ifaces, _ := net.Interfaces()
@@ -182,14 +217,41 @@ func hostPrefixes() []netip.Prefix {
 				continue
 			}
 			ip, ok := netip.AddrFromSlice(ipn.IP)
-			if !ok || !ip.Unmap().Is4() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			if !ok {
+				continue
+			}
+			ip = ip.Unmap()
+			if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
 				continue
 			}
 			bits, _ := ipn.Mask.Size()
-			ps = append(ps, netip.PrefixFrom(ip.Unmap(), bits).Masked())
+			ps = append(ps, netip.PrefixFrom(ip, bits).Masked())
 		}
 	}
 	return ps
+}
+
+// ulaGlobal is the global ID of the store's unique local IPv6 prefix, from
+// which networks made with IPv6 and no subnet get theirs, as Docker's come
+// from a /48 its engine's ID names: made at random once, and kept in
+// networks\ula. The networks' lock is held.
+func (s *Store) ulaGlobal() ([5]byte, error) {
+	var g [5]byte
+	path := filepath.Join(s.dir(), "ula")
+	if data, err := storefile.Read(path); err == nil {
+		if b, err := hex.DecodeString(strings.TrimSpace(string(data))); err == nil && len(b) == len(g) {
+			copy(g[:], b)
+			return g, nil
+		}
+	}
+	if _, err := rand.Read(g[:]); err != nil {
+		return g, err
+	}
+	os.Remove(path)
+	if err := storefile.Create(path, []byte(hex.EncodeToString(g[:]))); err != nil {
+		return g, err
+	}
+	return g, nil
 }
 
 // Get is the network with the full ID id.
@@ -368,7 +430,12 @@ func (s *Store) Subnets() []netip.Prefix {
 	nets, _ := s.records()
 	var ps []netip.Prefix
 	for _, n := range nets {
-		ps = append(ps, n.Subnet)
+		if n.Subnet.IsValid() {
+			ps = append(ps, n.Subnet)
+		}
+		if n.Subnet6.IsValid() {
+			ps = append(ps, n.Subnet6)
+		}
 	}
 	return ps
 }

@@ -44,18 +44,27 @@ import (
 	"github.com/quasidock/runwhp/internal/virtio"
 )
 
-// Peer is a guest on a network: its container, address and MAC.
+// Peer is a guest on a network: its container, addresses and MAC. IP is
+// its IPv4 address, on a network with IPv4, and IPv6 its IPv6 one, on a
+// network with IPv6.
 type Peer struct {
 	Container string
 	IP        netip.Addr
+	IPv6      netip.Addr
 	MAC       [6]byte
 }
 
 // MAC is the MAC address of a guest at ip on a user-defined network:
-// 02:42 and the address, as Docker's were. Every address has one, and the
-// router reads a frame's destination address back from it.
+// 02:42 and the address, as Docker's were, or for an IPv6 address, as on
+// a network without IPv4, its last 32 bits. Every address has one; on a
+// network with IPv4 the router reads a frame's destination address back
+// from it.
 func MAC(ip netip.Addr) [6]byte {
-	a := ip.As4()
+	if ip.Is6() && !ip.Is4In6() {
+		a := ip.As16()
+		return [6]byte{0x02, 0x42, a[12], a[13], a[14], a[15]}
+	}
+	a := ip.Unmap().As4()
 	return [6]byte{0x02, 0x42, a[0], a[1], a[2], a[3]}
 }
 

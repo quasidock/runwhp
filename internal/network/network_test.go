@@ -127,7 +127,13 @@ func TestCreateOptionsCheck(t *testing.T) {
 		"failed to allocate gateway (172.29.0.0): Address already in use":                                                    {Subnet: sub, Gateway: a("172.29.0.0")},
 		"failed to allocate gateway (172.29.0.255): Address already in use":                                                  {Subnet: sub, Gateway: a("172.29.0.255")},
 		"failed to allocate secondary ip address (g:172.29.0.1): Address already in use":                                     {Subnet: sub, Aux: map[string]netip.Addr{"g": a("172.29.0.1")}},
-		"invalid subnet fd00::/64: runwhp's networks are IPv4 only":                                                          {Subnet: p("fd00::/64")},
+		"invalid subnet: an IPv4 subnet in Subnet, and an IPv6 one in Subnet6":                                               {Subnet: p("fd00::/64")},
+		"IPv4 or IPv6 must be enabled":                                                                                       {NoIPv4: true},
+		"no matching subnet for gateway fd51:8::1":                                                                           {IPv6: true, Subnet6: p("fd51:7::/64"), Gateway6: a("fd51:8::1")},
+		"invalid network config:\ninvalid subnet fd51:7::1/64: it should be fd51:7::/64":                                     {IPv6: true, Subnet6: p("fd51:7::1/64")},
+		"no matching subnet for aux-address fd51:a::9":                                                                       {IPv6: true, Aux: map[string]netip.Addr{"a": a("fd51:a::9")}},
+		"failed to allocate gateway (fd51:7::): Address already in use":                                                      {IPv6: true, Subnet6: p("fd51:7::/64"), Gateway6: a("fd51:7::")},
+		"Cannot read IPv6 setup for bridge: an MTU of 1200 is below the 1280 IPv6 needs":                                     {IPv6: true, Options: map[string]string{OptMTU: "1200"}},
 	} {
 		want = strings.TrimSpace(want)
 		if err := o.check(); err == nil || err.Error() != want {

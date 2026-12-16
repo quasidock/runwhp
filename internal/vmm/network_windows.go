@@ -408,7 +408,7 @@ func (n *guestNetwork) newNIC(l *network.Lease, name string, refuse []netip.Pref
 	stack, err := netstack.New(netstack.Config{
 		Output:         nic.dev.Deliver,
 		GuestChecksums: nic.dev.GuestChecksums,
-		Addresses:      l.Net.Addresses(l.IP),
+		Addresses:      l.Net.Addresses(l.IP, l.IPv6),
 		Refuse:         refuse,
 		HostGateway:    u.hostGateway,
 		Internal:       l.Net.Internal,

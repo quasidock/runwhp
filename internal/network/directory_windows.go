@@ -44,7 +44,8 @@ type Directory struct {
 
 type snapshot struct {
 	at     time.Time
-	byIP   map[netip.Addr]Endpoint // every live endpoint, this one's too
+	byIP   map[netip.Addr]Endpoint // every live endpoint, by each address, this one's too
+	byMAC  map[[6]byte]Endpoint
 	byName map[string][]netip.Addr // lower-case names
 	nameOf map[netip.Addr]string
 	peers  []netswitch.Peer // every one but this
@@ -72,19 +73,30 @@ func (d *Directory) refreshLocked() {
 	if err != nil {
 		return
 	}
-	sn := &snapshot{at: at, byIP: map[netip.Addr]Endpoint{}, byName: map[string][]netip.Addr{}, nameOf: map[netip.Addr]string{}}
+	sn := &snapshot{at: at, byIP: map[netip.Addr]Endpoint{}, byMAC: map[[6]byte]Endpoint{}, byName: map[string][]netip.Addr{}, nameOf: map[netip.Addr]string{}}
 	for _, e := range eps {
-		sn.byIP[e.IP] = e
+		var addrs []netip.Addr
+		for _, a := range []netip.Addr{e.IP, e.IPv6} {
+			if a.IsValid() {
+				addrs = append(addrs, a)
+				sn.byIP[a] = e
+			}
+		}
+		sn.byMAC[e.MAC()] = e
 		if e.Container != d.self {
 			sn.peers = append(sn.peers, e.Peer())
 		}
 		name := d.names.Name(e.Container)
 		var keys []string
+		var fqdn string
 		if name != "" {
 			keys = append(keys, name)
-			sn.nameOf[e.IP] = name + "." + d.net.Name
+			fqdn = name + "." + d.net.Name
 		} else {
-			sn.nameOf[e.IP] = e.Container[:12] + "." + d.net.Name
+			fqdn = e.Container[:12] + "." + d.net.Name
+		}
+		for _, a := range addrs {
+			sn.nameOf[a] = fqdn
 		}
 		keys = append(keys, e.Aliases...)
 		keys = append(keys, e.Container[:12])
@@ -96,7 +108,7 @@ func (d *Directory) refreshLocked() {
 			for _, k := range []string{strings.ToLower(k), strings.ToLower(k + "." + d.net.Name)} {
 				if !seen[k] {
 					seen[k] = true
-					sn.byName[k] = append(sn.byName[k], e.IP)
+					sn.byName[k] = append(sn.byName[k], addrs...)
 				}
 			}
 		}
@@ -160,6 +172,16 @@ func (d *Directory) Await(ip netip.Addr) (netswitch.Peer, bool) {
 	d.mu.Unlock()
 	e, ok := d.snap.Load().byIP[ip]
 	if !ok || e.Container == d.self {
+		return netswitch.Peer{}, false
+	}
+	return e.Peer(), true
+}
+
+// LookupMAC implements netswitch.Directory.
+func (d *Directory) LookupMAC(mac [6]byte) (netswitch.Peer, bool) {
+	e, ok := d.current().byMAC[mac]
+	if !ok || e.Container == d.self {
+		d.missed()
 		return netswitch.Peer{}, false
 	}
 	return e.Peer(), true

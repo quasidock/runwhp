@@ -24,8 +24,9 @@ type Request struct {
 	// Network is the network's ID, and Name what the container's
 	// configuration calls it, for errors.
 	Network, Name string
-	// IP is the address asked for; the zero Addr means any.
-	IP      netip.Addr
+	// IP and IP6 are the addresses asked for, IPv4 and IPv6; the zero
+	// Addr means any, on a network of that family.
+	IP, IP6 netip.Addr
 	Aliases []string
 }
 
@@ -86,17 +87,34 @@ func (s *Store) join(cid, hostname, pipe string, r Request) (*Lease, error) {
 			return nil, fmt.Errorf("container %.12s is already on network %s", cid, n.Name)
 		}
 		if ep, err := readEndpoint(p); err == nil {
-			used[ep.IP] = true
+			used[ep.IP], used[ep.IPv6] = true, true
 		}
 	}
-	ip, err := pickAddress(n, r.IP, used)
-	if err != nil {
-		if r.IP.IsValid() && !errors.Is(err, ErrInUse) {
-			return nil, fmt.Errorf("invalid config for network %s: %w", n.Name, err)
+	delete(used, netip.Addr{})
+	// An address asked for of a family the network has not is in no
+	// subnet it has, in Docker's words.
+	pick := func(has bool, asked netip.Addr, pickFn func(*Network, netip.Addr, map[netip.Addr]bool) (netip.Addr, error)) (netip.Addr, error) {
+		if !has {
+			if asked.IsValid() {
+				return netip.Addr{}, fmt.Errorf("invalid config for network %s: invalid endpoint settings:\nno configured subnet contains IP address %s", n.Name, asked)
+			}
+			return netip.Addr{}, nil
 		}
+		ip, err := pickFn(n, asked, used)
+		if err != nil && asked.IsValid() && !errors.Is(err, ErrInUse) {
+			return netip.Addr{}, fmt.Errorf("invalid config for network %s: %w", n.Name, err)
+		}
+		return ip, err
+	}
+	ip, err := pick(n.HasIPv4(), r.IP, pickAddress)
+	if err != nil {
 		return nil, err
 	}
-	ep := Endpoint{Network: n.ID, Container: cid, ID: container.NewID(), IP: ip, Hostname: hostname, Aliases: r.Aliases, Pipe: pipe}
+	ip6, err := pick(n.IPv6, r.IP6, pickAddress6)
+	if err != nil {
+		return nil, err
+	}
+	ep := Endpoint{Network: n.ID, Container: cid, ID: container.NewID(), IP: ip, IPv6: ip6, Hostname: hostname, Aliases: r.Aliases, Pipe: pipe}
 	path := filepath.Join(dir, cid+".json")
 	h, err := createHeld(path)
 	if err != nil {
@@ -191,7 +209,7 @@ func (s *Store) Endpoints(id string) ([]Endpoint, error) {
 			continue
 		}
 		// One just made may not be written yet; it is skipped until it is.
-		if ep, err := readEndpoint(p); err == nil && ep.IP.IsValid() {
+		if ep, err := readEndpoint(p); err == nil && ep.Valid() {
 			eps = append(eps, ep)
 		}
 	}
@@ -206,5 +224,5 @@ func (s *Store) EndpointOf(id, cid string) (Endpoint, bool) {
 		return Endpoint{}, false
 	}
 	ep, err := readEndpoint(p)
-	return ep, err == nil && ep.IP.IsValid()
+	return ep, err == nil && ep.Valid()
 }

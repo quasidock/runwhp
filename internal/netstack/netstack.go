@@ -55,10 +55,14 @@ var (
 )
 
 // Addresses are the addresses on a guest's link: its subnet, the guest's
-// own address, and the gateway and DNS server, which the stack answers at.
+// own address, and the gateway and DNS server, which the stack answers at;
+// and on an IPv6 link, its IPv6 subnet, the guest's IPv6 address and the
+// gateway's, which answers DNS too. A link without IPv4 has only those.
 type Addresses struct {
 	Subnet              netip.Prefix
 	Gateway, DNS, Guest netip.Addr
+	Subnet6             netip.Prefix
+	Gateway6, Guest6    netip.Addr
 	GatewayMAC          [6]byte
 }
 
