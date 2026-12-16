@@ -19,8 +19,9 @@ var (
 	peer2  = netip.MustParseAddr("172.18.0.4")
 )
 
-// fakeDir is a Directory over a set of peers, counting misses. Peers in
-// later have joined since it was read: Await finds them, Lookup does not.
+// fakeDir is a Directory over a set of peers, by the address their MAC
+// follows from, counting misses. Peers in later have joined since it was
+// read: Await finds them, Lookup does not.
 type fakeDir struct {
 	mu     sync.Mutex
 	peers  map[netip.Addr]Peer
@@ -37,17 +38,33 @@ func newFakeDir(ips ...netip.Addr) *fakeDir {
 	return d
 }
 
-func (d *fakeDir) Lookup(ip netip.Addr) (Peer, bool) {
+// find is the peer in d.peers that match says is the one; d.mu is held.
+func (d *fakeDir) find(match func(Peer) bool) (Peer, bool) {
+	for _, p := range d.peers {
+		if match(p) {
+			return p, true
+		}
+	}
+	return Peer{}, false
+}
+
+func byAddr(ip netip.Addr) func(Peer) bool {
+	return func(p Peer) bool { return p.IP == ip || p.IPv6 == ip }
+}
+
+func byMAC(mac [6]byte) func(Peer) bool { return func(p Peer) bool { return p.MAC == mac } }
+
+func (d *fakeDir) lookup(match func(Peer) bool) (Peer, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	p, ok := d.peers[ip]
+	p, ok := d.find(match)
 	if !ok {
 		d.misses++
 	}
 	return p, ok
 }
 
-func (d *fakeDir) Await(ip netip.Addr) (Peer, bool) {
+func (d *fakeDir) await(match func(Peer) bool) (Peer, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.awaits++
@@ -55,9 +72,13 @@ func (d *fakeDir) Await(ip netip.Addr) (Peer, bool) {
 		d.peers[k] = p
 	}
 	clear(d.later)
-	p, ok := d.peers[ip]
-	return p, ok
+	return d.find(match)
 }
+
+func (d *fakeDir) Lookup(ip netip.Addr) (Peer, bool)  { return d.lookup(byAddr(ip)) }
+func (d *fakeDir) Await(ip netip.Addr) (Peer, bool)   { return d.await(byAddr(ip)) }
+func (d *fakeDir) LookupMAC(mac [6]byte) (Peer, bool) { return d.lookup(byMAC(mac)) }
+func (d *fakeDir) AwaitMAC(mac [6]byte) (Peer, bool)  { return d.await(byMAC(mac)) }
 
 func (d *fakeDir) counts() (misses, awaits int) {
 	d.mu.Lock()
@@ -388,8 +409,24 @@ func TestMAC(t *testing.T) {
 	if MACString(m) != "02:42:ac:12:00:0a" {
 		t.Errorf("MAC %s", MACString(m))
 	}
-	if ip, ok := ipOfMAC(m[:]); !ok || ip.String() != "172.18.0.10" {
-		t.Errorf("back to %v %v", ip, ok)
+	if m := MAC(netip.MustParseAddr("::ffff:172.18.0.10")); MACString(m) != "02:42:ac:12:00:0a" {
+		t.Errorf("mapped: MAC %s", MACString(m))
+	}
+	m = MAC(netip.MustParseAddr("fd2b:e712:a82f:1::1:2"))
+	if MACString(m) != "02:42:00:01:00:02" {
+		t.Errorf("IPv6: MAC %s", MACString(m))
+	}
+	ll := linkLocal(m)
+	if ll.String() != "fe80::42:ff:fe01:2" {
+		t.Errorf("link-local %s", ll)
+	}
+	if back, ok := macOfLinkLocal(ll); !ok || back != m {
+		t.Errorf("back to %s %v", MACString(back), ok)
+	}
+	for _, s := range []string{"fe80::1", "fd00::42:1ff:fe01:2", "172.18.0.1"} {
+		if _, ok := macOfLinkLocal(netip.MustParseAddr(s)); ok {
+			t.Errorf("%s made a MAC", s)
+		}
 	}
 }
 

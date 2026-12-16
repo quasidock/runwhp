@@ -9,8 +9,15 @@ import (
 	"testing"
 )
 
-// The first of a guest's networks that knows a name answers; addresses and
-// names nobody knows go to the host's resolver, as do AAAA lookups.
+// multiNames is a NameDirectory with any number of addresses to a name.
+type multiNames map[string][]netip.Addr
+
+func (n multiNames) Resolve(name string) []netip.Addr { return n[name] }
+func (n multiNames) NameOf(netip.Addr) (string, bool) { return "", false }
+
+// The first of a guest's networks that knows a name answers, with its
+// addresses of the family asked for, or none; addresses and names nobody
+// knows go to the host's resolver.
 func TestNames(t *testing.T) {
 	first := names{"x": netip.MustParseAddr("172.18.0.2")}
 	second := names{"x": netip.MustParseAddr("172.19.0.2"), "y": netip.MustParseAddr("172.19.0.3")}
@@ -25,8 +32,25 @@ func TestNames(t *testing.T) {
 	if _, err := n.LookupNetIP(ctx, "ip4", "z"); err == nil {
 		t.Error("z resolved")
 	}
-	if _, err := n.LookupNetIP(ctx, "ip6", "x"); err == nil {
-		t.Error("x resolved for ip6")
+	if got, err := n.LookupNetIP(ctx, "ip6", "x"); err != nil || len(got) != 0 {
+		t.Errorf("x for ip6: %v %v", got, err)
+	}
+	d4, d6 := netip.MustParseAddr("172.20.0.2"), netip.MustParseAddr("fd00::2")
+	dual := &Names{Networks: []NameDirectory{multiNames{"d": {d4, d6}, "s": {d6}}}, Next: failResolver{}}
+	for _, c := range []struct {
+		network, name string
+		want          []netip.Addr
+	}{
+		{"ip4", "d", []netip.Addr{d4}},
+		{"ip6", "d", []netip.Addr{d6}},
+		{"ip", "d", []netip.Addr{d4, d6}},
+		{"ip4", "s", nil},
+		{"ip6", "s", []netip.Addr{d6}},
+	} {
+		got, err := dual.LookupNetIP(ctx, c.network, c.name)
+		if err != nil || len(got) != len(c.want) || len(got) > 0 && (got[0] != c.want[0] || got[len(got)-1] != c.want[len(c.want)-1]) {
+			t.Errorf("%s for %s: %v %v", c.name, c.network, got, err)
+		}
 	}
 	if got, err := n.LookupAddr(ctx, "172.19.0.3"); err != nil || len(got) != 1 || got[0] != "y.net." {
 		t.Errorf("PTR: %v %v", got, err)

@@ -41,9 +41,10 @@ type Hello struct {
 	Network string `json:"network"`
 	From    string `json:"from"`
 	To      string `json:"to"`
-	// FromIP is the sender's address on the network, from which its MAC
-	// follows.
-	FromIP string `json:"fromIP"`
+	// FromIP and FromIP6 are the sender's addresses on the network, IPv4
+	// and IPv6, as it has them; its MAC follows from the first.
+	FromIP  string `json:"fromIP,omitempty"`
+	FromIP6 string `json:"fromIP6,omitempty"`
 }
 
 // HelloReply answers a Hello: OK, or why not.
@@ -467,9 +468,37 @@ func (l *link) drain() {
 
 // PeerFromHello is the peer a Hello says it comes from.
 func PeerFromHello(h Hello) (Peer, error) {
-	ip, err := netip.ParseAddr(h.FromIP)
-	if err != nil || !ip.Is4() {
-		return Peer{}, fmt.Errorf("bad address %q", h.FromIP)
+	p := Peer{Container: h.From}
+	if h.FromIP != "" {
+		ip, err := netip.ParseAddr(h.FromIP)
+		if err != nil || !ip.Is4() {
+			return Peer{}, fmt.Errorf("bad address %q", h.FromIP)
+		}
+		p.IP = ip
 	}
-	return Peer{Container: h.From, IP: ip, MAC: MAC(ip)}, nil
+	if h.FromIP6 != "" {
+		ip, err := netip.ParseAddr(h.FromIP6)
+		if err != nil || !ip.Is6() || ip.Is4In6() || ip.Zone() != "" {
+			return Peer{}, fmt.Errorf("bad address %q", h.FromIP6)
+		}
+		p.IPv6 = ip
+	}
+	if !p.Addr().IsValid() {
+		return Peer{}, errors.New("no address")
+	}
+	p.MAC = MAC(p.Addr())
+	return p, nil
+}
+
+// HelloFrom is the Hello a guest at p sends on network to the container
+// to.
+func HelloFrom(network string, p Peer, to string) Hello {
+	h := Hello{Network: network, From: p.Container, To: to}
+	if p.IP.IsValid() {
+		h.FromIP = p.IP.String()
+	}
+	if p.IPv6.IsValid() {
+		h.FromIP6 = p.IPv6.String()
+	}
+	return h
 }

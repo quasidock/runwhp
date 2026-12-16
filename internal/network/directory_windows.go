@@ -164,12 +164,7 @@ func (d *Directory) Lookup(ip netip.Addr) (netswitch.Peer, bool) {
 // unless a read began after it was called, as one under way then may not
 // have the guest.
 func (d *Directory) Await(ip netip.Addr) (netswitch.Peer, bool) {
-	called := d.now()
-	d.mu.Lock()
-	if !d.snap.Load().at.After(called) {
-		d.refreshLocked()
-	}
-	d.mu.Unlock()
+	d.awaitRead()
 	e, ok := d.snap.Load().byIP[ip]
 	if !ok || e.Container == d.self {
 		return netswitch.Peer{}, false
@@ -177,11 +172,32 @@ func (d *Directory) Await(ip netip.Addr) (netswitch.Peer, bool) {
 	return e.Peer(), true
 }
 
+// awaitRead reads the endpoints again unless a read began since it was
+// called.
+func (d *Directory) awaitRead() {
+	called := d.now()
+	d.mu.Lock()
+	if !d.snap.Load().at.After(called) {
+		d.refreshLocked()
+	}
+	d.mu.Unlock()
+}
+
 // LookupMAC implements netswitch.Directory.
 func (d *Directory) LookupMAC(mac [6]byte) (netswitch.Peer, bool) {
 	e, ok := d.current().byMAC[mac]
 	if !ok || e.Container == d.self {
 		d.missed()
+		return netswitch.Peer{}, false
+	}
+	return e.Peer(), true
+}
+
+// AwaitMAC implements netswitch.Directory, as Await does.
+func (d *Directory) AwaitMAC(mac [6]byte) (netswitch.Peer, bool) {
+	d.awaitRead()
+	e, ok := d.snap.Load().byMAC[mac]
+	if !ok || e.Container == d.self {
 		return netswitch.Peer{}, false
 	}
 	return e.Peer(), true

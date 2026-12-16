@@ -422,13 +422,13 @@ func (n *guestNetwork) newNIC(l *network.Lease, name string, refuse []netip.Pref
 	}
 	nic.stack = stack
 	nic.sender = &netswitch.Sender{
-		Hello:  netswitch.Hello{Network: l.Net.ID, From: u.id, FromIP: l.IP.String()},
+		Hello:  netswitch.HelloFrom(l.Net.ID, l.Peer(), ""),
 		Dial:   u.st.Dialer(l.Net.ID),
 		Failed: d.Failed,
 		Logf:   u.logf,
 	}
 	nic.router = &netswitch.Router{
-		Self: l.Peer(), Gateway: l.Net.Gateway, GatewayMAC: netswitch.MAC(l.Net.Gateway),
+		Self: l.Peer(), Gateway: l.Net.Gateway, Gateway6: l.Net.Gateway6, GatewayMAC: l.Net.GatewayMAC(),
 		Local: stack.Inject, LocalParts: stack.InjectParts, Deliver: nic.dev.DeliverWith, Dir: d, Links: nic.sender,
 		Isolated: l.Net.Isolated(),
 	}
@@ -469,13 +469,13 @@ func (n *guestNetwork) acceptLink(h netswitch.Hello) (*guestNIC, netswitch.Peer,
 	}
 	// A link from a guest the directory does not know yet, as one just
 	// booted: look again.
-	p, ok := nic.dir.Lookup(from.IP)
-	if !ok || p.Container != from.Container {
+	p, ok := nic.dir.Lookup(from.Addr())
+	if !ok || p != from {
 		nic.dir.Refresh()
-		p, ok = nic.dir.Lookup(from.IP)
+		p, ok = nic.dir.Lookup(from.Addr())
 	}
-	if !ok || p.Container != from.Container {
-		return nil, netswitch.Peer{}, fmt.Errorf("%s is not on the network at %s", from.Container, from.IP)
+	if !ok || p != from {
+		return nil, netswitch.Peer{}, fmt.Errorf("%s is not on the network at %s", from.Container, from.Addr())
 	}
 	return nic, from, nil
 }

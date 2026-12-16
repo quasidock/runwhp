@@ -83,14 +83,17 @@ func (internalResolver) LookupSRV(context.Context, string, string, string) (stri
 	return "", nil, errInternal
 }
 
+// LookupNetIP gives a guest's name the addresses it has of the family
+// network names, ip4, ip6 or ip for both. A guest with none of the family
+// has none, as Docker's server answers, and the name goes no further.
 func (n *Names) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	networks, next := n.now()
-	if network != "ip6" {
-		name := strings.TrimSuffix(host, ".")
-		for _, d := range networks {
-			if addrs := d.Resolve(name); len(addrs) > 0 {
-				return addrs, nil
-			}
+	name := strings.TrimSuffix(host, ".")
+	for _, d := range networks {
+		if addrs := d.Resolve(name); len(addrs) > 0 {
+			return slices.DeleteFunc(slices.Clone(addrs), func(a netip.Addr) bool {
+				return network == "ip4" && !a.Is4() || network == "ip6" && !a.Is6()
+			}), nil
 		}
 	}
 	return next.LookupNetIP(ctx, network, host)

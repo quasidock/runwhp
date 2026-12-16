@@ -21,6 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/link/ethernet"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
@@ -29,12 +30,17 @@ import (
 	"github.com/quasidock/runwhp/internal/virtio"
 )
 
-var subnet = netip.MustParsePrefix("172.18.0.0/16")
+var (
+	subnet  = netip.MustParsePrefix("172.18.0.0/16")
+	subnet6 = netip.MustParsePrefix("fd2b:e712:a82f::/64")
+)
 
 // testGuest is a gVisor stack standing in for a guest's kernel, on a link
 // whose far end is a Router, as a virtio-net device would join them.
 type testGuest struct {
-	ip     netip.Addr
+	ip     netip.Addr // invalid on a network without IPv4
+	ip6    netip.Addr // valid on a network with IPv6
+	peer   Peer
 	stack  *stack.Stack
 	link   *channel.Endpoint
 	router *Router
@@ -83,11 +89,38 @@ func (failResolver) LookupSRV(context.Context, string, string, string) (string, 
 	return "", nil, io.EOF
 }
 
+// The networks twoGuestsOn joins guests on.
+type family int
+
+const (
+	onlyIPv4 family = iota
+	dualStack
+	onlyIPv6
+)
+
 // twoGuests joins two guests on 172.18.0.0/16, each with its router, its
 // local stack and links to the other.
-func twoGuests(t *testing.T) (a, b *testGuest) {
-	a, b = &testGuest{ip: selfIP}, &testGuest{ip: peerIP}
-	byIP := map[netip.Addr]*testGuest{a.ip: a, b.ip: b}
+func twoGuests(t *testing.T) (a, b *testGuest) { return twoGuestsOn(t, onlyIPv4) }
+
+// twoGuestsOn is twoGuests on a network of family fam: IPv4 on
+// 172.18.0.0/16, IPv6 on fd2b:e712:a82f::/64, or both.
+func twoGuestsOn(t *testing.T, fam family) (a, b *testGuest) {
+	a, b = &testGuest{ip: selfIP, ip6: self6}, &testGuest{ip: peerIP, ip6: peer6}
+	for _, g := range []*testGuest{a, b} {
+		switch fam {
+		case onlyIPv4:
+			g.ip6 = netip.Addr{}
+		case onlyIPv6:
+			g.ip = netip.Addr{}
+		}
+		g.peer = Peer{Container: "c-" + g.addr().String(), IP: g.ip, IPv6: g.ip6}
+		g.peer.MAC = MAC(g.peer.Addr())
+	}
+	gatewayMAC := MAC(gwIP)
+	if fam == onlyIPv6 {
+		gatewayMAC = MAC(gw6)
+	}
+	byAddr := map[netip.Addr]*testGuest{a.addr(): a, b.addr(): b}
 	table := names{"a": a.ip, "b": b.ip, "b.net": b.ip}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -96,20 +129,33 @@ func twoGuests(t *testing.T) (a, b *testGuest) {
 		if g == a {
 			other = b
 		}
-		g.link = channel.New(512, netstack.MTU+header.EthernetMinimumSize, tcpip.LinkAddress(string(func() []byte { m := MAC(g.ip); return m[:] }())))
+		g.link = channel.New(512, netstack.MTU+header.EthernetMinimumSize, tcpip.LinkAddress(g.peer.MAC[:]))
 		g.stack = stack.New(stack.Options{
-			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
+			NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol,
+				// As Linux has it: a link-local address by EUI-64.
+				ipv6.NewProtocolWithOptions(ipv6.Options{AutoGenLinkLocal: true})},
 			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 		})
 		if err := g.stack.CreateNIC(1, ethernet.New(g.link)); err != nil {
 			t.Fatal(err)
 		}
-		own := tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4(g.ip.As4()), PrefixLen: subnet.Bits()}
-		g.stack.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: own}, stack.AddressProperties{})
-		g.stack.SetRouteTable([]tcpip.Route{
-			{Destination: own.Subnet(), NIC: 1},
-			{Destination: header.IPv4EmptySubnet, Gateway: tcpip.AddrFrom4(gwIP.As4()), NIC: 1},
-		})
+		var routes []tcpip.Route
+		if g.ip.IsValid() {
+			own := tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4(g.ip.As4()), PrefixLen: subnet.Bits()}
+			g.stack.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: own}, stack.AddressProperties{})
+			routes = append(routes,
+				tcpip.Route{Destination: own.Subnet(), NIC: 1},
+				tcpip.Route{Destination: header.IPv4EmptySubnet, Gateway: tcpip.AddrFrom4(gwIP.As4()), NIC: 1})
+		}
+		if g.ip6.IsValid() {
+			own := tcpip.AddressWithPrefix{Address: tcpip.AddrFrom16(g.ip6.As16()), PrefixLen: subnet6.Bits()}
+			g.stack.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv6.ProtocolNumber, AddressWithPrefix: own}, stack.AddressProperties{})
+			routes = append(routes,
+				tcpip.Route{Destination: own.Subnet(), NIC: 1},
+				tcpip.Route{Destination: header.IPv6LinkLocalPrefix.Subnet(), NIC: 1},
+				tcpip.Route{Destination: header.IPv6EmptySubnet, Gateway: tcpip.AddrFrom16(gw6.As16()), NIC: 1})
+		}
+		g.stack.SetRouteTable(routes)
 		var err error
 		g.local, err = netstack.New(netstack.Config{
 			Output:    func(f []byte) { g.deliver(f, virtio.Offload{}) },
@@ -120,9 +166,9 @@ func twoGuests(t *testing.T) (a, b *testGuest) {
 			t.Fatal(err)
 		}
 		g.sender = &Sender{
-			Hello: Hello{Network: "net", From: "c-" + g.ip.String(), FromIP: g.ip.String()},
+			Hello: HelloFrom("net", g.peer, ""),
 			Dial: func(ctx context.Context, p Peer) (io.ReadWriteCloser, error) {
-				to := byIP[p.IP]
+				to := byAddr[p.Addr()]
 				c1, c2 := net.Pipe()
 				go Serve(context.Background(), c2, func(h Hello) (*Router, Peer, error) {
 					from, err := PeerFromHello(h)
@@ -131,9 +177,17 @@ func twoGuests(t *testing.T) (a, b *testGuest) {
 				return c1, nil
 			},
 		}
+		dir := newFakeDir()
+		dir.peers[other.addr()] = other.peer
 		g.router = &Router{
-			Self: Peer{Container: "c-" + g.ip.String(), IP: g.ip, MAC: MAC(g.ip)}, Gateway: gwIP, GatewayMAC: MAC(gwIP),
-			Local: g.local.Inject, Deliver: g.deliver, Dir: newFakeDir(other.ip), Links: g.sender,
+			Self: g.peer, GatewayMAC: gatewayMAC,
+			Local: g.local.Inject, Deliver: g.deliver, Dir: dir, Links: g.sender,
+		}
+		if g.ip.IsValid() {
+			g.router.Gateway = gwIP
+		}
+		if g.ip6.IsValid() {
+			g.router.Gateway6 = gw6
 		}
 		g.router.Start()
 	}
@@ -164,15 +218,36 @@ func twoGuests(t *testing.T) (a, b *testGuest) {
 	return a, b
 }
 
+// addr is the address the guest's MAC follows from.
+func (g *testGuest) addr() netip.Addr { return g.peer.Addr() }
+
 func full(a netip.Addr, port uint16) tcpip.FullAddress {
-	return tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(a.As4()), Port: port}
+	return tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFromSlice(a.AsSlice()), Port: port}
+}
+
+// proto is the network protocol of address a.
+func proto(a netip.Addr) tcpip.NetworkProtocolNumber {
+	if a.Is4() {
+		return ipv4.ProtocolNumber
+	}
+	return ipv6.ProtocolNumber
 }
 
 // transfer sends size random bytes from one guest to a listener on the
 // other and checks what arrives.
 func transfer(t *testing.T, from, to *testGuest, size int) {
 	t.Helper()
-	ln, err := gonet.ListenTCP(to.stack, full(to.ip, 5000), ipv4.ProtocolNumber)
+	transferTo(t, from, to, to.ip, size)
+}
+
+// transferTo is transfer to address dst of guest to.
+func transferTo(t *testing.T, from, to *testGuest, dst netip.Addr, size int) {
+	t.Helper()
+	listen := full(dst, 5000)
+	if dst.IsLinkLocalUnicast() {
+		listen.Addr = tcpip.Address{} // any of the guest's
+	}
+	ln, err := gonet.ListenTCP(to.stack, listen, proto(dst))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,9 +266,9 @@ func transfer(t *testing.T, from, to *testGuest, size int) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c, err := gonet.DialContextTCP(ctx, from.stack, full(to.ip, 5000), ipv4.ProtocolNumber)
+	c, err := gonet.DialContextTCP(ctx, from.stack, full(dst, 5000), proto(dst))
 	if err != nil {
-		t.Fatalf("%s to %s: %v; %s %s; %s %s", from.ip, to.ip, err, from.router.Stats(), from.sender.Stats(), to.router.Stats(), to.sender.Stats())
+		t.Fatalf("%s to %s: %v; %s %s; %s %s", from.addr(), dst, err, from.router.Stats(), from.sender.Stats(), to.router.Stats(), to.sender.Stats())
 	}
 	data := make([]byte, size)
 	rand.Read(data)
@@ -204,10 +279,10 @@ func transfer(t *testing.T, from, to *testGuest, size int) {
 	select {
 	case sum := <-got:
 		if sum != sha256.Sum256(data) {
-			t.Errorf("%s to %s: %d bytes arrived different", from.ip, to.ip, size)
+			t.Errorf("%s to %s: %d bytes arrived different", from.addr(), dst, size)
 		}
 	case <-time.After(60 * time.Second):
-		t.Fatalf("%s to %s: transfer timed out", from.ip, to.ip)
+		t.Fatalf("%s to %s: transfer timed out", from.addr(), dst)
 	}
 }
 
@@ -217,20 +292,27 @@ func TestTwoGuestsTCP(t *testing.T) {
 	transfer(t, a, b, 20<<20)
 	transfer(t, b, a, 20<<20)
 	t.Logf("40 MB in %v; %s; %s", time.Since(start), a.router.Stats(), a.sender.Stats())
-	if a.router.toPeers.Load() == 0 || b.router.fromPeers.Load() == 0 || a.router.arpAnswered.Load() == 0 {
+	if a.router.toPeers.Load() == 0 || b.router.fromPeers.Load() == 0 || a.router.answered.Load() == 0 {
 		t.Errorf("frames went another way: %s / %s", a.router.Stats(), b.router.Stats())
 	}
 }
 
 func TestTwoGuestsUDP(t *testing.T) {
 	a, b := twoGuests(t)
-	bc, err := gonet.DialUDP(b.stack, &tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(b.ip.As4()), Port: 6000}, nil, ipv4.ProtocolNumber)
+	udpBetween(t, a, b, a.ip, b.ip)
+}
+
+// udpBetween sends a datagram from guest a at src to guest b at dst.
+func udpBetween(t *testing.T, a, b *testGuest, src, dst netip.Addr) {
+	t.Helper()
+	bind := full(dst, 6000)
+	bc, err := gonet.DialUDP(b.stack, &bind, nil, proto(dst))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bc.Close()
-	to := full(b.ip, 6000)
-	ac, err := gonet.DialUDP(a.stack, nil, &to, ipv4.ProtocolNumber)
+	to := full(dst, 6000)
+	ac, err := gonet.DialUDP(a.stack, nil, &to, proto(dst))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +325,7 @@ func TestTwoGuestsUDP(t *testing.T) {
 		bc.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 		n, from, err := bc.ReadFrom(got)
 		if err == nil {
-			if !bytes.Equal(got[:n], payload) || from.(*net.UDPAddr).IP.String() != a.ip.String() {
+			if !bytes.Equal(got[:n], payload) || from.(*net.UDPAddr).IP.String() != src.String() {
 				t.Errorf("got %d bytes from %v", n, from)
 			}
 			return
