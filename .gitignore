@@ -1,1 +1,3 @@
 out/
+test/clients/java/target/
+test/clients/node/node_modules/
