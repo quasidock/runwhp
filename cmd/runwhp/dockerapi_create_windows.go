@@ -15,6 +15,7 @@ import (
 	dnetwork "github.com/moby/moby/api/types/network"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/dockerapi"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/netstack"
 	"github.com/quasidock/runwhp/internal/network"
@@ -325,7 +326,7 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 	}
 	f.publishAll = hc.PublishAllPorts
 	sort.Strings(f.publish)
-	f.addHosts = hc.ExtraHosts
+	f.addHosts = dockerapi.ExtraHosts(hc.ExtraHosts)
 	for _, a := range hc.DNS {
 		f.dns = append(f.dns, a.String())
 	}
