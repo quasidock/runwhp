@@ -363,3 +363,29 @@ func TestParseMountsDelegated(t *testing.T) {
 		t.Errorf("one layer too many: %v", err)
 	}
 }
+
+// A socket whose pipe nothing serves is warned of, with a hint for the
+// Engine API's; with no writer, as runwhp's compose makes containers, the
+// warning goes to stderr.
+func TestWarnUnservedPipes(t *testing.T) {
+	pipe := `\\.\pipe\runwhp_engine-unserved-test`
+	mounts := []guestspec.Mount{{Kind: socketKind, Pipe: pipe, Target: "/var/run/docker.sock"}, {Kind: bindKind, Target: "/data"}}
+	var b strings.Builder
+	warnUnservedPipes(&b, mounts)
+	if got := b.String(); strings.Count(got, "warning") != 1 || !strings.Contains(got, pipe) || !strings.Contains(got, "docker-api start") {
+		t.Errorf("warning %q", got)
+	}
+
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	saved := os.Stderr
+	os.Stderr = f
+	warnUnservedPipes(nil, mounts)
+	os.Stderr = saved
+	if got, _ := os.ReadFile(f.Name()); !strings.Contains(string(got), pipe) {
+		t.Errorf("stderr %q", got)
+	}
+}

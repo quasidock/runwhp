@@ -389,7 +389,11 @@ func pipeExists(pipe string) bool {
 
 // warnUnservedPipes warns of sockets whose pipe nothing serves yet: the
 // container is made all the same, and its connections fail until it is.
+// With no w, as runwhp's compose makes containers, it warns on stderr.
 func warnUnservedPipes(w io.Writer, mounts []guestspec.Mount) {
+	if w == nil {
+		w = os.Stderr
+	}
 	for _, m := range mounts {
 		if m.Kind != guestspec.MountSocket || pipeExists(m.Pipe) {
 			continue
