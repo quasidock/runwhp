@@ -115,6 +115,20 @@ func TestMemoryTooLarge(t *testing.T) {
 	}
 }
 
+// A process maps more than a growing guest has yet, as on a machine with
+// the container's memory: Kafka's JVM commits a heap of 1 GiB at once. A
+// limit still holds it, as Docker's does.
+func TestMemoryLargeMapping(t *testing.T) {
+	parallel(t)
+	dd := "dd if=/dev/zero of=/dev/null bs=1G count=1"
+	if r := run(t, alpine, "sh", "-c", dd); r.code != 0 {
+		t.Errorf("a buffer of 1 GiB: %+v", r)
+	}
+	if r := run(t, "-m", "512m", alpine, "sh", "-c", dd); r.code == 0 {
+		t.Errorf("a buffer of 1 GiB under -m 512m: %+v", r)
+	}
+}
+
 // TestMemoryCommittedLazily checks that a guest takes from Windows only
 // what it touches: its kernel's page descriptors, 1/64 of the RAM it boots
 // with, and what it uses besides.

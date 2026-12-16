@@ -61,6 +61,9 @@ func openMemFiles() *memFiles {
 	if m.compact, err = os.OpenFile("/proc/sys/vm/compact_memory", os.O_WRONLY, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		logf("opening compact_memory: %v", err)
 	}
+	if overcommit, err = os.OpenFile("/proc/sys/vm/overcommit_memory", os.O_WRONLY, 0); err != nil {
+		logf("opening overcommit_memory: %v", err)
+	}
 	if asMember {
 		// The hierarchy is the guest's, mounted already; the guest's page
 		// cache is init's to reclaim. RCU is the guest's too: mountLayers

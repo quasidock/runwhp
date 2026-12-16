@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -29,10 +30,31 @@ var (
 	growWake = -1
 )
 
+// overcommit is /proc/sys/vm/overcommit_memory, opened as init starts, or
+// nil. In a guest that grows, init sets it to 1, always: Linux's default
+// heuristic refuses a mapping larger than all the guest has now, 256 MiB
+// at first, where the container may have gigabytes, as a JVM's heap of
+// 1 GiB committed at once, which Kafka's images start with. The
+// container's memory.max holds it instead, as Docker's limit does.
+var (
+	overcommit     *os.File
+	overcommitOnce sync.Once
+)
+
 // setGrowLimit records the container's memory, which setLimits has made
 // its memory.max, and has the watcher hold memory.high under it.
 func setGrowLimit(limit uint64) {
 	growLimit.Store(limit)
+	if limit > 0 {
+		overcommitOnce.Do(func() {
+			if overcommit == nil {
+				return
+			}
+			if _, err := overcommit.WriteAt([]byte("1"), 0); err != nil {
+				logf("setting overcommit_memory: %v", err)
+			}
+		})
+	}
 	wakeGrowth()
 }
 
