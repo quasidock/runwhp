@@ -118,4 +118,9 @@ func TestParseLogTime(t *testing.T) {
 			t.Errorf("parseTail(%q) took it", in)
 		}
 	}
+	for in, want := range map[string]int{"all": -1, "": -1, "-1": -1, "-5": -1, "abc": -1, "1.5": -1, "0": 0, "25": 25} {
+		if got := apiTail(in); got != want {
+			t.Errorf("apiTail(%q) = %d, want %d", in, got, want)
+		}
+	}
 }

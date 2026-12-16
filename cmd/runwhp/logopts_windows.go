@@ -202,6 +202,17 @@ func isDigits(s string) bool {
 	return true
 }
 
+// apiTail reads the Engine API's tail, as Docker's daemon does: a number
+// of lines; anything else, a word or a negative number, as Testcontainers
+// for Node sends, means all.
+func apiTail(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return -1
+	}
+	return n
+}
+
 // parseTail reads logs --tail: a number of lines, or all.
 func parseTail(s string) (int, error) {
 	if strings.EqualFold(s, "all") || s == "" {

@@ -1012,10 +1012,8 @@ func (s *apiServer) getContainerLogs(w http.ResponseWriter, r *http.Request) err
 	follow := boolParam(r, "follow")
 	f := container.LogFilter{Timestamps: boolParam(r, "timestamps"), Tail: -1, Follow: follow}
 	now := time.Now()
-	if t := q.Get("tail"); t != "" && t != "all" {
-		if f.Tail, err = parseTail(t); err != nil {
-			return badRequest("%v", err)
-		}
+	if t := q.Get("tail"); t != "" {
+		f.Tail = apiTail(t)
 	}
 	if f.Since, err = apiTime(q.Get("since"), now); err != nil {
 		return err
