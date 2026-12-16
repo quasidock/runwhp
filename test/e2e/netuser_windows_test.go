@@ -87,13 +87,13 @@ func TestUserNetworkCommands(t *testing.T) {
 		t.Fatalf("create printed %q", id)
 	}
 	for args, want := range map[string]string{
-		"network create front":           "network with name front already exists",
-		"network create bridge":          "operation is not permitted on predefined bridge network",
-		"network create -d macvlan back": "network driver macvlan is not supported",
-		"network create --ipv6 back":     "--ipv6 is not supported",
-		"network rm user":                "operation is not permitted on predefined user network",
-		"network rm nosuch":              "network nosuch not found",
-		"network inspect nosuch":         "network nosuch not found",
+		"network create front":             "network with name front already exists",
+		"network create bridge":            "operation is not permitted on predefined bridge network",
+		"network create -d macvlan back":   "network driver macvlan is not supported",
+		"network create --ipv4=false back": "IPv4 or IPv6 must be enabled",
+		"network rm user":                  "operation is not permitted on predefined user network",
+		"network rm nosuch":                "network nosuch not found",
+		"network inspect nosuch":           "network nosuch not found",
 	} {
 		if r := s.cli("", strings.Fields(args)...); r.code != 1 || !strings.Contains(r.stderr, want) {
 			t.Errorf("%s: %+v, want %q", args, r, want)
@@ -626,38 +626,42 @@ func startHostDNS(t *testing.T) string {
 			hostDNS.err = err
 			return
 		}
-		go func() {
-			buf := make([]byte, 1500)
-			for {
-				n, from, err := pc.ReadFrom(buf)
-				if err != nil {
-					return
-				}
-				var m dnsmessage.Message
-				if m.Unpack(buf[:n]) != nil || len(m.Questions) != 1 {
-					continue
-				}
-				q := m.Questions[0]
-				m.Header.Response, m.Header.RecursionAvailable = true, true
-				switch {
-				case q.Name.String() == "fixture.test." && q.Type == dnsmessage.TypeA:
-					m.Answers = []dnsmessage.Resource{{
-						Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60},
-						Body:   &dnsmessage.AResource{A: [4]byte{192, 0, 2, 7}},
-					}}
-				case q.Name.String() != "fixture.test.":
-					m.Header.RCode = dnsmessage.RCodeNameError
-				}
-				if reply, err := m.Pack(); err == nil {
-					pc.WriteTo(reply, from)
-				}
-			}
-		}()
+		go answerFixture(pc)
 	})
 	if hostDNS.err != nil {
 		t.Skipf("no DNS server of the test's own on the host: %v", hostDNS.err)
 	}
 	return "127.0.0.77"
+}
+
+// answerFixture answers DNS questions on pc: fixture.test's A record is
+// 192.0.2.7, and other names are not found.
+func answerFixture(pc net.PacketConn) {
+	buf := make([]byte, 1500)
+	for {
+		n, from, err := pc.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		var m dnsmessage.Message
+		if m.Unpack(buf[:n]) != nil || len(m.Questions) != 1 {
+			continue
+		}
+		q := m.Questions[0]
+		m.Header.Response, m.Header.RecursionAvailable = true, true
+		switch {
+		case q.Name.String() == "fixture.test." && q.Type == dnsmessage.TypeA:
+			m.Answers = []dnsmessage.Resource{{
+				Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60},
+				Body:   &dnsmessage.AResource{A: [4]byte{192, 0, 2, 7}},
+			}}
+		case q.Name.String() != "fixture.test.":
+			m.Header.RCode = dnsmessage.RCodeNameError
+		}
+		if reply, err := m.Pack(); err == nil {
+			pc.WriteTo(reply, from)
+		}
+	}
 }
 
 // TestDNSForward gives a container on a user-defined network a DNS server

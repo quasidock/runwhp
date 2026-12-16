@@ -223,7 +223,8 @@ func TestUserNetworkInternal(t *testing.T) {
 	port := hostServer(t, []byte("host\n"))
 	probe := "nc -w 2 " + x + " 5000 </dev/null; ip route | grep -q default || echo no route; " +
 		"wget -q -T 3 -O- http://host.docker.internal:" + port + "/ 2>/dev/null || echo no host"
-	r := run(t, "--network", in, "--add-host", hostGateway, alpine, "sh", "-c", probe+"; nslookup example.com 2>&1 | grep -o SERVFAIL")
+	// busybox's nslookup asks A and AAAA, and each fails.
+	r := run(t, "--network", in, "--add-host", hostGateway, alpine, "sh", "-c", probe+"; nslookup example.com 2>&1 | grep -o SERVFAIL | sort -u")
 	expect(t, r, x+"\nno route\nno host\nSERVFAIL\n", 0)
 	r = run(t, "--network", in, "--network", out, "--add-host", hostGateway, alpine, "sh", "-c", probe)
 	expect(t, r, x+"\nhost\n", 0)
