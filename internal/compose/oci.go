@@ -24,6 +24,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"github.com/quasidock/runwhp/internal/storefile"
 )
 
 // What Docker Compose's OCI artifacts are made of, as its publish pushes
@@ -355,9 +357,11 @@ func ociEntryMatches(dir string, dgst digest.Digest) bool {
 }
 
 // moveOCIEntry puts the artifact pulled into tmp in place at local, unless
-// another pull has, setting aside what else is there.
+// another pull has, setting aside what else is there. tmp's files are
+// new, which Windows' antivirus may hold for a moment, refusing the rename:
+// RenameNew waits that out.
 func moveOCIEntry(cache, tmp, local string, dgst digest.Digest) error {
-	if err := os.Rename(tmp, local); err == nil || ociEntryMatches(local, dgst) {
+	if err := storefile.RenameNew(tmp, local); err == nil || ociEntryMatches(local, dgst) {
 		return nil
 	}
 	aside, err := os.MkdirTemp(cache, ociStaleEntryPrefix)
@@ -368,7 +372,7 @@ func moveOCIEntry(cache, tmp, local string, dgst digest.Digest) error {
 	if err := os.Rename(local, filepath.Join(aside, filepath.Base(local))); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.Rename(tmp, local); err != nil && !ociEntryMatches(local, dgst) {
+	if err := storefile.RenameNew(tmp, local); err != nil && !ociEntryMatches(local, dgst) {
 		return err
 	}
 	return nil

@@ -34,3 +34,7 @@ func Replace(path string, data []byte) error {
 	}
 	return nil
 }
+
+// RenameNew renames from, a file or directory just made, to to, which must
+// not exist.
+func RenameNew(from, to string) error { return os.Rename(from, to) }
