@@ -64,6 +64,7 @@ func openMemFiles() *memFiles {
 	if overcommit, err = os.OpenFile("/proc/sys/vm/overcommit_memory", os.O_WRONLY, 0); err != nil {
 		logf("opening overcommit_memory: %v", err)
 	}
+	openIPv6Conf()
 	if asMember {
 		// The hierarchy is the guest's, mounted already; the guest's page
 		// cache is init's to reclaim. RCU is the guest's too: mountLayers

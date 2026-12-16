@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 	"unsafe"
@@ -199,7 +200,7 @@ func configureInterface(iface net.Interface, n guestspec.Network) error {
 		return fmt.Errorf("bringing up %s: %w", iface.Name, err)
 	}
 	if prefix6.IsValid() {
-		if err := netlinkDo(addressMessage(prefix6, uint32(iface.Index)), 0); err != nil {
+		if err := netlinkDo(addressMessage(prefix6, uint32(iface.Index))); err != nil {
 			return fmt.Errorf("setting the address of %s to %s: %w", iface.Name, prefix6, err)
 		}
 	}
@@ -214,10 +215,31 @@ func configureInterface(iface net.Interface, n guestspec.Network) error {
 	return nil
 }
 
+// ipv6ConfDir is /proc/sys/net/ipv6/conf, opened as init starts, while
+// /proc/sys is writable, or nil: a container's is read-only by the time an
+// interface is plugged in for a live network connect.
+var ipv6ConfDir *os.File
+
+func openIPv6Conf() {
+	var err error
+	if ipv6ConfDir, err = os.Open("/proc/sys/net/ipv6/conf"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		logf("opening /proc/sys/net/ipv6/conf: %v", err)
+	}
+}
+
 // ipv6Conf sets an interface's IPv6 sysctl. A kernel without IPv6 has
 // none, and needs none set.
 func ipv6Conf(iface, name, value string) error {
-	err := os.WriteFile("/proc/sys/net/ipv6/conf/"+iface+"/"+name, []byte(value), 0)
+	var err error
+	if ipv6ConfDir != nil {
+		var fd int
+		if fd, err = unix.Openat(int(ipv6ConfDir.Fd()), iface+"/"+name, unix.O_WRONLY|unix.O_CLOEXEC, 0); err == nil {
+			_, err = unix.Write(fd, []byte(value))
+			unix.Close(fd)
+		}
+	} else {
+		err = os.WriteFile("/proc/sys/net/ipv6/conf/"+iface+"/"+name, []byte(value), 0)
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("setting %s of %s: %w", name, iface, err)
 	}
@@ -258,19 +280,20 @@ const (
 
 // defaultRoute changes the default route of gateway's family with one
 // rtnetlink request, and waits for the kernel's answer. Deleting a route
-// that is not there is not an error; a delete's gateway names only the
-// family, as the unspecified address of it.
+// that is not there is not an error, which IPv4 gives as ESRCH, IPv6 as
+// ENOENT, and a kernel without IPv6 as EAFNOSUPPORT; a delete's gateway
+// names only the family, as the unspecified address of it.
 func defaultRoute(op routeOp, gateway netip.Addr, ifindex uint32) error {
-	var ignore syscall.Errno
+	var ignore []syscall.Errno
 	if op == routeDelete {
-		ignore = syscall.ESRCH
+		ignore = []syscall.Errno{syscall.ESRCH, syscall.ENOENT, syscall.EAFNOSUPPORT}
 	}
-	return netlinkDo(routeMessage(op, gateway, ifindex), ignore)
+	return netlinkDo(routeMessage(op, gateway, ifindex), ignore...)
 }
 
 // netlinkDo sends one rtnetlink request and waits for the kernel's
-// answer, taking error ignore as none.
-func netlinkDo(msg []byte, ignore syscall.Errno) error {
+// answer, taking the errors ignore lists as none.
+func netlinkDo(msg []byte, ignore ...syscall.Errno) error {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
@@ -291,7 +314,7 @@ func netlinkDo(msg []byte, ignore syscall.Errno) error {
 	for _, m := range msgs {
 		if m.Header.Type == unix.NLMSG_ERROR && len(m.Data) >= 4 {
 			if errno := syscall.Errno(-int32(binary.NativeEndian.Uint32(m.Data))); errno != 0 {
-				if ignore != 0 && errno == ignore {
+				if slices.Contains(ignore, errno) {
 					return nil
 				}
 				return errno
