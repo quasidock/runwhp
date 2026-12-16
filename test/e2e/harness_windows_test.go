@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sync/semaphore"
 )
@@ -28,7 +29,10 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	start := time.Now()
+	enableCrashDumps()
 	code := m.Run()
+	keepCrashDumps(start)
 	for _, dir := range helperDirs.list() {
 		os.RemoveAll(dir)
 	}
