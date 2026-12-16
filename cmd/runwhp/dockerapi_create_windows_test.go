@@ -170,6 +170,18 @@ func TestSpecFromCreateBridgeAliases(t *testing.T) {
 	if err != nil || len(s.network.attach) != 1 || s.network.attach[0].name != network.User {
 		t.Fatalf("bridge with an address: %+v, %v", s.network.attach, err)
 	}
+	// The docker CLI puts --ip6 given no --network on the endpoint
+	// "default", which planNetwork refuses, as Docker does.
+	req.HostConfig.NetworkMode = "default"
+	req.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
+		"default": {IPAMConfig: &dnetwork.EndpointIPAMConfig{IPv6Address: netip.MustParseAddr("fd5e::9")}}}}
+	s, _, err = specFromCreate(req)
+	if err != nil || len(s.network.attach) != 1 || s.network.attach[0].name != network.User || s.network.attach[0].ip6 != "fd5e::9" {
+		t.Fatalf("default with an address: %+v, %v", s.network.attach, err)
+	}
+	if _, err := planNetwork(t.TempDir(), s.network); err == nil || !strings.Contains(err.Error(), "user-specified IP address is supported on user-defined networks only") {
+		t.Errorf("default with an address planned: %v", err)
+	}
 }
 
 // Docker's socket, as Testcontainers' Ryuk, Docker Compose's

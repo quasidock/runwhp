@@ -260,7 +260,10 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 		names = append(names, mode)
 	}
 	for name := range endpoints {
-		if !strings.EqualFold(name, mode) {
+		// The mode's endpoint is named first, but for the default
+		// network's, where the docker CLI puts --ip and --ip6 given no
+		// --network, which is named only here.
+		if !strings.EqualFold(name, mode) || mode == "default" {
 			names = append(names, name)
 		}
 	}
