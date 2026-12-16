@@ -217,17 +217,26 @@ func gitServer(t *testing.T, files map[string][]byte) (string, string) {
 	return srv.URL, repos
 }
 
-// gitRun runs git in dir, as the test's own user, LF line ends kept.
+// gitRun runs git in dir, as the test's own user, LF line ends kept. An
+// init that cannot replace the config it has just written, as gitClone's
+// clone can fail, is tried again, from nothing, up to three times.
 func gitRun(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "-c", "core.autocrlf=false",
-		"-c", "init.defaultBranch=main"}, args...)...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	for try := 1; ; try++ {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "-c", "core.autocrlf=false",
+			"-c", "init.defaultBranch=main"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return strings.TrimSpace(string(out))
+		}
+		if args[0] != "init" || try == 3 || !strings.Contains(string(out), "Permission denied") {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		t.Logf("git init in %s, try %d: %s", dir, try, strings.TrimSpace(string(out)))
+		os.RemoveAll(filepath.Join(dir, ".git"))
+		time.Sleep(500 * time.Millisecond)
 	}
-	return strings.TrimSpace(string(out))
 }
 
 // gitClone makes dst in dir a bare clone of src. Under the matrix's load,
