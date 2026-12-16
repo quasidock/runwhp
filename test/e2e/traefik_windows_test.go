@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -41,16 +42,22 @@ func TestTraefik(t *testing.T) {
 	d := clientsAPI(t, traefikImage, whoamiImage, "nginx:alpine")
 	port := freePort(t)
 	d.dok("network", "create", "tr")
-	d.dok("run", "-d", "--name", "traefik", "--network", "tr", "-p", "127.0.0.1:"+port+":80",
-		"-v", "//var/run/docker.sock:/var/run/docker.sock", traefikImage,
-		"--providers.docker=true", "--providers.docker.exposedbydefault=false",
-		"--providers.docker.network=tr", "--entrypoints.web.address=:80")
-	tr := newTraefikClient(t, "127.0.0.1:"+port)
 	whoami := func(name string) string {
 		d.dok(append(append([]string{"run", "-d", "--name", name, "--network", "tr"}, whoamiLabels...), whoamiImage)...)
 		return strings.TrimSpace(d.dok("inspect", "-f", "{{.Config.Hostname}}", name))
 	}
+	// The first whoami runs before Traefik: Traefik lists the containers,
+	// skipping those not running, before it follows events, and so never
+	// routes to one that starts in between, with Docker as with runwhp.
 	w1 := whoami("w1")
+	d.dok("run", "-d", "--name", "traefik", "--network", "tr", "-p", "127.0.0.1:"+port+":80",
+		"-v", "//var/run/docker.sock:/var/run/docker.sock", traefikImage,
+		"--providers.docker=true", "--providers.docker.exposedbydefault=false",
+		"--providers.docker.network=tr", "--entrypoints.web.address=:80", "--log.level=DEBUG")
+	tr := newTraefikClient(t, "127.0.0.1:"+port, func() string {
+		logs := d.docker1("logs", "-t", "traefik")
+		return d.docker1("ps", "-a").stdout + logs.stdout + logs.stderr + d.apiLog()
+	})
 	tr.waitRoutes("w.localhost", w1)
 	w2 := whoami("w2")
 	tr.waitRoutes("w.localhost", w1, w2)
@@ -79,7 +86,10 @@ func TestTraefik(t *testing.T) {
 }
 
 // traefikCompose is Traefik and a whoami as a compose project, Traefik
-// published on the port it is formatted with.
+// published on the port it is formatted with. Traefik starts after the
+// whoami, as in TestTraefik, which it would otherwise miss if the whoami
+// started after Traefik listed the containers but before it followed
+// events.
 const traefikCompose = `services:
   traefik:
     image: ` + traefikImage + `
@@ -87,6 +97,8 @@ const traefikCompose = `services:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
       - --entrypoints.web.address=:80
+      - --log.level=DEBUG
+    depends_on: [whoami]
     ports:
       - "127.0.0.1:%s:80"
     volumes:
@@ -116,7 +128,11 @@ func TestTraefikCompose(t *testing.T) {
 	}
 	port := freePort(t)
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": fmt.Sprintf(traefikCompose, port)})
-	tr := newTraefikClient(t, "127.0.0.1:"+port)
+	tr := newTraefikClient(t, "127.0.0.1:"+port, func() string {
+		logs := p.run("logs", "-t", "traefik")
+		return p.run("ps", "-a").stdout + logs.stdout + logs.stderr +
+			s.cli("", "state", "proj-traefik-1").stdout + s.cli("", "state", "proj-whoami-1").stdout + s.apiLog()
+	})
 	p.ok("up", "-d")
 	tr.waitReplicas("w.localhost", 1)
 	p.ok("up", "-d", "--scale", "whoami=3")
@@ -139,7 +155,12 @@ func TestTraefikCompose(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { d.run(dir, nil, d.docker, "compose", "-p", "tr", "down", "-t", "0") })
-	tr = newTraefikClient(t, "127.0.0.1:"+port)
+	tr = newTraefikClient(t, "127.0.0.1:"+port, func() string {
+		ps := d.run(dir, nil, d.docker, "compose", "-p", "tr", "ps", "-a")
+		logs := d.run(dir, nil, d.docker, "compose", "-p", "tr", "logs", "-t", "traefik")
+		started := d.docker1("inspect", "-f", "{{.Name}} {{.State.StartedAt}}", "tr-traefik-1", "tr-whoami-1")
+		return ps.stdout + ps.stderr + logs.stdout + logs.stderr + started.stdout + d.apiLog()
+	})
 	compose("up", "-d")
 	tr.waitReplicas("w.localhost", 1)
 	compose("up", "-d", "--scale", "whoami=3")
@@ -148,17 +169,26 @@ func TestTraefikCompose(t *testing.T) {
 	tr.waitReplicas("w.localhost", 1)
 }
 
+// apiLog is the store's API server's log.
+func (s *ownStore) apiLog() string {
+	data, _ := os.ReadFile(filepath.Join(s.root, "docker-api", "server.log"))
+	return string(data)
+}
+
 // traefikClient asks Traefik for a host, on connections it keeps, as a
 // browser would: a new connection for each request runs into Windows'
 // TIME-WAIT on the published port after a few thousand.
 type traefikClient struct {
-	t   *testing.T
-	url string
-	c   *http.Client
+	t       *testing.T
+	url     string
+	c       *http.Client
+	lastErr error         // the last request's error
+	state   func() string // what a failure prints of Traefik's containers
+	routed  bool          // whether a wait has ended well yet
 }
 
-func newTraefikClient(t *testing.T, addr string) *traefikClient {
-	return &traefikClient{t, "http://" + addr + "/", &http.Client{
+func newTraefikClient(t *testing.T, addr string, state func() string) *traefikClient {
+	return &traefikClient{t: t, url: "http://" + addr + "/", state: state, c: &http.Client{
 		Timeout:   2 * time.Second,
 		Transport: &http.Transport{MaxIdleConnsPerHost: 4},
 	}}
@@ -177,6 +207,7 @@ func (tr *traefikClient) sample(host string, n int) map[string]int {
 		resp, err := tr.c.Do(req)
 		if err != nil {
 			got["error"]++
+			tr.lastErr = err
 			continue
 		}
 		body, _ := io.ReadAll(resp.Body)
@@ -190,15 +221,15 @@ func (tr *traefikClient) sample(host string, n int) map[string]int {
 	return got
 }
 
-// waitRoutes waits up to 20 s for host's answers to be want's alone, each
-// of them in a sample.
+// waitRoutes waits for host's answers to be want's alone, each of them in a
+// sample.
 func (tr *traefikClient) waitRoutes(host string, want ...string) {
 	tr.t.Helper()
 	tr.wait(host, fmt.Sprint(want), func(got map[string]int) bool { return answeredBy(got, want...) })
 }
 
-// waitReplicas waits up to 20 s for host's answers to come from n whoamis,
-// and nothing else.
+// waitReplicas waits for host's answers to come from n whoamis, and
+// nothing else.
 func (tr *traefikClient) waitReplicas(host string, n int) {
 	tr.t.Helper()
 	tr.wait(host, fmt.Sprintf("%d whoamis", n), func(got map[string]int) bool {
@@ -213,14 +244,23 @@ func (tr *traefikClient) waitReplicas(host string, n int) {
 
 func (tr *traefikClient) wait(host, what string, ok func(map[string]int) bool) {
 	tr.t.Helper()
+	// 60 s for Traefik to start, under the e2e's load, and 20 s for each
+	// change after: it applies one configuration in 2 s at most.
+	limit := 20 * time.Second
+	if !tr.routed {
+		limit = time.Minute
+	}
 	var got map[string]int
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+	start := time.Now()
+	for deadline := start.Add(limit); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		// Enough for Traefik's round robin to reach three replicas each.
 		if got = tr.sample(host, 12); ok(got) {
+			tr.routed = true
 			return
 		}
 	}
-	tr.t.Fatalf("Traefik's answers for %s: %v after 20 s, want %s", host, got, what)
+	tr.t.Fatalf("Traefik's answers for %s: %v after %v, want %s; the last error: %v\n%s",
+		host, got, time.Since(start).Round(time.Millisecond), what, tr.lastErr, tr.state())
 }
 
 // answeredBy tells whether got's answers are want's, no more and no fewer.
