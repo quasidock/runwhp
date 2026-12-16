@@ -61,11 +61,18 @@ func (s *Store) Directory(n *Network, cid string) *Directory {
 func (d *Directory) Refresh() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.refreshLocked()
+}
+
+// refreshLocked is Refresh, with d.mu held. The snapshot's time is when
+// the read began: it has every endpoint written before.
+func (d *Directory) refreshLocked() {
+	at := d.now()
 	eps, err := d.store.Endpoints(d.net.ID)
 	if err != nil {
 		return
 	}
-	sn := &snapshot{at: d.now(), byIP: map[netip.Addr]Endpoint{}, byName: map[string][]netip.Addr{}, nameOf: map[netip.Addr]string{}}
+	sn := &snapshot{at: at, byIP: map[netip.Addr]Endpoint{}, byName: map[string][]netip.Addr{}, nameOf: map[netip.Addr]string{}}
 	for _, e := range eps {
 		sn.byIP[e.IP] = e
 		if e.Container != d.self {
@@ -136,6 +143,23 @@ func (d *Directory) Lookup(ip netip.Addr) (netswitch.Peer, bool) {
 	e, ok := d.current().byIP[ip]
 	if !ok || e.Container == d.self {
 		d.missed()
+		return netswitch.Peer{}, false
+	}
+	return e.Peer(), true
+}
+
+// Await implements netswitch.Directory: it reads the endpoints again
+// unless a read began after it was called, as one under way then may not
+// have the guest.
+func (d *Directory) Await(ip netip.Addr) (netswitch.Peer, bool) {
+	called := d.now()
+	d.mu.Lock()
+	if !d.snap.Load().at.After(called) {
+		d.refreshLocked()
+	}
+	d.mu.Unlock()
+	e, ok := d.snap.Load().byIP[ip]
+	if !ok || e.Container == d.self {
 		return netswitch.Peer{}, false
 	}
 	return e.Peer(), true

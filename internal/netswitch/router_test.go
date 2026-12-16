@@ -19,15 +19,18 @@ var (
 	peer2  = netip.MustParseAddr("172.18.0.4")
 )
 
-// fakeDir is a Directory over a fixed set of peers, counting misses.
+// fakeDir is a Directory over a set of peers, counting misses. Peers in
+// later have joined since it was read: Await finds them, Lookup does not.
 type fakeDir struct {
 	mu     sync.Mutex
 	peers  map[netip.Addr]Peer
+	later  map[netip.Addr]Peer
 	misses int
+	awaits int
 }
 
 func newFakeDir(ips ...netip.Addr) *fakeDir {
-	d := &fakeDir{peers: map[netip.Addr]Peer{}}
+	d := &fakeDir{peers: map[netip.Addr]Peer{}, later: map[netip.Addr]Peer{}}
 	for _, ip := range ips {
 		d.peers[ip] = Peer{Container: "c-" + ip.String(), IP: ip, MAC: MAC(ip)}
 	}
@@ -42,6 +45,24 @@ func (d *fakeDir) Lookup(ip netip.Addr) (Peer, bool) {
 		d.misses++
 	}
 	return p, ok
+}
+
+func (d *fakeDir) Await(ip netip.Addr) (Peer, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.awaits++
+	for k, p := range d.later {
+		d.peers[k] = p
+	}
+	clear(d.later)
+	p, ok := d.peers[ip]
+	return p, ok
+}
+
+func (d *fakeDir) counts() (misses, awaits int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.misses, d.awaits
 }
 
 func (d *fakeDir) Peers() []Peer {
@@ -182,7 +203,7 @@ func TestRouterARP(t *testing.T) {
 	}
 
 	// For an unknown address, for itself, and one claiming another MAC:
-	// dropped; the unknown one looked for.
+	// dropped; the unknown one looked for again, off the vCPU thread.
 	tr.fromGuest(ether(broadcast, self, etherARP, arpPacket(1, self, selfIP, [6]byte{}, peer2)), virtio.Offload{})
 	tr.fromGuest(ether(broadcast, self, etherARP, arpPacket(1, self, selfIP, [6]byte{}, selfIP)), virtio.Offload{})
 	other := MAC(peer2)
@@ -193,8 +214,39 @@ func TestRouterARP(t *testing.T) {
 		t.Errorf("answered % x", f)
 	case <-time.After(100 * time.Millisecond):
 	}
-	if tr.dir.misses != 2 || tr.dropped.Load() != 4 || len(tr.takeLocal()) != 0 || len(tr.links.take()) != 0 {
-		t.Errorf("misses %d dropped %d", tr.dir.misses, tr.dropped.Load())
+	if m, a := tr.dir.counts(); m != 1 || a != 1 || tr.dropped.Load() != 4 || len(tr.takeLocal()) != 0 || len(tr.links.take()) != 0 {
+		t.Errorf("misses %d awaits %d dropped %d", m, a, tr.dropped.Load())
+	}
+}
+
+// A guest that joined since the directory was read is answered at once,
+// not when the guest asks again a second later.
+func TestRouterARPLateJoiner(t *testing.T) {
+	tr := newTestRouter(t, peerIP)
+	self := tr.Self.MAC
+	tr.dir.mu.Lock()
+	tr.dir.later[peer2] = Peer{Container: "late", IP: peer2, MAC: MAC(peer2)}
+	tr.dir.mu.Unlock()
+	tr.fromGuest(ether(broadcast, self, etherARP, arpPacket(1, self, selfIP, [6]byte{}, peer2)), virtio.Offload{})
+	select {
+	case f := <-tr.delivered:
+		<-tr.offs
+		a := f[14:]
+		if [6]byte(f[6:12]) != MAC(peer2) || [6]byte(a[8:14]) != MAC(peer2) || netip.AddrFrom4([4]byte(a[14:18])) != peer2 {
+			t.Errorf("ARP reply % x", f)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no ARP reply for the late joiner")
+	}
+	if m, a := tr.dir.counts(); m != 1 || a != 1 {
+		t.Errorf("misses %d awaits %d", m, a)
+	}
+	// Known now: Lookup answers, with no Await.
+	tr.fromGuest(ether(broadcast, self, etherARP, arpPacket(1, self, selfIP, [6]byte{}, peer2)), virtio.Offload{})
+	<-tr.delivered
+	<-tr.offs
+	if m, a := tr.dir.counts(); m != 1 || a != 1 {
+		t.Errorf("then misses %d awaits %d", m, a)
 	}
 }
 
@@ -230,8 +282,43 @@ func TestRouterFromGuest(t *testing.T) {
 	tr.fromGuest(ether(MAC(netip.MustParseAddr("172.18.0.9")), self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
 	tr.fromGuest(ether([6]byte{0x0e, 1, 2, 3, 4, 5}, self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
 	tr.fromGuest(ether([6]byte{0x33, 0x33, 0, 0, 0, 1}, self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	// The unknown peer's, once the directory has been read again.
+	for deadline := time.Now().Add(5 * time.Second); tr.dropped.Load() < 4 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if s := tr.links.take(); len(s) != 0 || tr.dropped.Load() != 4 {
 		t.Errorf("sent %d, dropped %d", len(s), tr.dropped.Load())
+	}
+	if m, a := tr.dir.counts(); m != 1 || a != 1 {
+		t.Errorf("misses %d awaits %d", m, a)
+	}
+	// Again at once: the address was found empty lately, and is not
+	// looked for again.
+	tr.fromGuest(ether(MAC(netip.MustParseAddr("172.18.0.9")), self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	for deadline := time.Now().Add(5 * time.Second); tr.dropped.Load() < 5 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if m, a := tr.dir.counts(); m != 2 || a != 1 || tr.dropped.Load() != 5 {
+		t.Errorf("again: misses %d awaits %d dropped %d", m, a, tr.dropped.Load())
+	}
+}
+
+// A frame for a guest that joined since the directory was read, at an
+// address whose MAC the guest knew, goes to it, with its offload.
+func TestRouterFromGuestLateJoiner(t *testing.T) {
+	tr := newTestRouter(t, peerIP)
+	tr.dir.mu.Lock()
+	tr.dir.later[peer2] = Peer{Container: "late", IP: peer2, MAC: MAC(peer2)}
+	tr.dir.mu.Unlock()
+	off := virtio.Offload{NeedsCsum: true, Start: 34, Offset: 16}
+	tr.fromGuest(ether(MAC(peer2), tr.Self.MAC, etherIPv4, ipv4Packet(60)), off)
+	var s []sent
+	for deadline := time.Now().Add(5 * time.Second); len(s) == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+		s = tr.links.take()
+	}
+	if len(s) != 1 || s[0].to.Container != "late" || s[0].off != off || tr.dropped.Load() != 0 {
+		t.Errorf("sent %+v, dropped %d", s, tr.dropped.Load())
 	}
 }
 

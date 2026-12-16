@@ -14,12 +14,16 @@
 //
 //   - ARP for the gateway, and frames for the gateway's MAC, go to the local
 //     stack; ARP requests for a live peer are answered from a goroutine, with
-//     the peer's MAC, which is derived from its address; other ARP is
-//     dropped, and a peer that is not known yet is looked for.
+//     the peer's MAC, which is derived from its address; one for a peer the
+//     directory does not know yet is answered once a fresh reading of the
+//     network finds it; other ARP is dropped.
 //   - Broadcast and IPv4 multicast frames go to every live peer, as a
 //     bridge floods them, and not to the local stack, which takes none.
 //   - Frames for a peer's MAC go to that peer, if it is live, and only if
-//     the guest sent them from its own MAC.
+//     the guest sent them from its own MAC. One for an address the
+//     directory does not know yet goes once a fresh reading finds a peer
+//     there: the MAC follows from the address, so a guest that knew it
+//     sends to a peer that reuses the address without asking ARP first.
 //   - Anything else is dropped.
 //
 // Frames from peers reach the guest only from the peer's own MAC, and only
@@ -35,6 +39,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/virtio"
 )
@@ -73,6 +78,10 @@ type Directory interface {
 	// block: when it does not know ip, it may look for it in the
 	// background, and say no meanwhile.
 	Lookup(ip netip.Addr) (Peer, bool)
+	// Await is Lookup in a reading of the network made after it was
+	// called, so it finds a guest that joined since the last. It may
+	// block, and is called off the vCPU thread.
+	Await(ip netip.Addr) (Peer, bool)
 	// Peers are every live guest other than this one; it must not block.
 	Peers() []Peer
 }
@@ -109,6 +118,8 @@ type Router struct {
 	Isolated bool
 
 	arp       chan arpRequest
+	pending   chan pendingFrame
+	absent    map[netip.Addr]time.Time // the slow goroutine's: see await
 	done      chan struct{}
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -118,10 +129,23 @@ type Router struct {
 }
 
 type arpRequest struct {
-	peer Peer
-	sha  [6]byte
-	spa  [4]byte
+	peer  Peer
+	sha   [6]byte
+	spa   [4]byte
+	await bool // peer.IP alone is known: look for it again
 }
+
+// pendingFrame is a frame for an address the directory did not know.
+type pendingFrame struct {
+	ip    netip.Addr
+	frame []byte
+	off   virtio.Offload
+}
+
+// absentFor is how long the slow goroutine takes an address it found no
+// one at as still empty, so that a guest sending to a peer that has gone
+// has the network read again once in a while, not for every frame.
+const absentFor = 50 * time.Millisecond
 
 const (
 	etherIPv4 = 0x0800
@@ -131,12 +155,15 @@ const (
 
 var broadcast = [6]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 
-// Start starts the goroutine that answers the guest's ARP requests.
+// Start starts the goroutine that answers the guest's ARP requests, and
+// sends its frames for addresses the directory did not know.
 func (r *Router) Start() {
 	r.arp = make(chan arpRequest, 64)
+	r.pending = make(chan pendingFrame, 64)
+	r.absent = map[netip.Addr]time.Time{}
 	r.done = make(chan struct{})
 	r.wg.Add(1)
-	go r.answerARP()
+	go r.slow()
 }
 
 // Close stops the router. Frames that arrive after it are dropped.
@@ -192,7 +219,15 @@ func (r *Router) FromGuest(frame []byte, off virtio.Offload) {
 			return
 		}
 		p, ok := r.Dir.Lookup(ip)
-		if !ok || p.MAC != dst {
+		if !ok {
+			select {
+			case r.pending <- pendingFrame{ip, frame, off}:
+			default:
+				r.dropped.Add(1)
+			}
+			return
+		}
+		if p.MAC != dst {
 			r.dropped.Add(1)
 			return
 		}
@@ -253,37 +288,76 @@ func (r *Router) fromGuestARP(frame []byte) {
 		// The gateway's: a request for it, or the guest's answer to the
 		// stack's request for the guest.
 		r.local(frame)
-	case op != 1 || [6]byte(a[8:14]) != r.Self.MAC || [6]byte(frame[6:12]) != r.Self.MAC:
+	case op != 1 || [6]byte(a[8:14]) != r.Self.MAC || [6]byte(frame[6:12]) != r.Self.MAC, tpa == r.Self.IP:
+		// Not a request of its own, or gratuitous, for itself.
 		r.dropped.Add(1)
 	default:
-		p, ok := r.Dir.Lookup(tpa)
-		if !ok {
-			// Gratuitous, for itself, or for a guest not known yet: the
-			// guest asks again, by when the directory may know it.
-			r.dropped.Add(1)
-			return
+		req := arpRequest{sha: r.Self.MAC, spa: [4]byte(a[14:18])}
+		if p, ok := r.Dir.Lookup(tpa); ok {
+			req.peer = p
+		} else {
+			// Perhaps a guest that joined since the directory was read, as
+			// one does when a client learns its address from Docker's API
+			// and connects at once. The guest would ask again only a
+			// second later: the goroutine reads the network again now.
+			req.peer, req.await = Peer{IP: tpa}, true
 		}
 		select {
-		case r.arp <- arpRequest{peer: p, sha: r.Self.MAC, spa: [4]byte(a[14:18])}:
+		case r.arp <- req:
 		default:
 			r.dropped.Add(1)
 		}
 	}
 }
 
-// answerARP answers the guest's ARP requests for peers. Deliver cannot be
-// called on the vCPU thread, from FromGuest.
-func (r *Router) answerARP() {
+// slow answers the guest's ARP requests for peers, and sends its frames
+// for addresses the directory did not know, which FromGuest cannot do on
+// the vCPU thread: Deliver and Await may not be called there.
+func (r *Router) slow() {
 	defer r.wg.Done()
 	for {
 		select {
 		case req := <-r.arp:
+			if req.await {
+				p, ok := r.await(req.peer.IP)
+				if !ok {
+					r.dropped.Add(1)
+					continue
+				}
+				req.peer = p
+			}
 			r.Deliver(arpReply(req), virtio.Offload{})
 			r.arpAnswered.Add(1)
+		case f := <-r.pending:
+			p, ok := r.await(f.ip)
+			if !ok || p.MAC != [6]byte(f.frame[0:6]) {
+				r.dropped.Add(1)
+				continue
+			}
+			r.Links.Send(p, f.frame, f.off)
+			r.toPeers.Add(1)
 		case <-r.done:
 			return
 		}
 	}
+}
+
+// await is Dir.Await, but for an address it found no one at lately.
+func (r *Router) await(ip netip.Addr) (Peer, bool) {
+	now := time.Now()
+	if t, ok := r.absent[ip]; ok && now.Sub(t) < absentFor {
+		return Peer{}, false
+	}
+	p, ok := r.Dir.Await(ip)
+	if !ok {
+		if len(r.absent) >= 64 {
+			clear(r.absent)
+		}
+		r.absent[ip] = now
+		return Peer{}, false
+	}
+	delete(r.absent, ip)
+	return p, true
 }
 
 // arpReply is the ARP reply req's peer would send.

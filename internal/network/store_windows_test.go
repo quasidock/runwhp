@@ -432,6 +432,55 @@ func TestDirectory(t *testing.T) {
 	}
 }
 
+// Await finds a guest that joined after the last read, which Lookup does
+// not until a background read is done; a read that began after the call
+// is enough.
+func TestDirectoryAwait(t *testing.T) {
+	s := testStore(t)
+	n, err := s.Create("await")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, peer := container.NewID(), container.NewID()
+	ls, err := s.Join(self, "", "p", []Request{{Network: n.ID, Name: n.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls[0].Release()
+	clock := time.Unix(1000, 0)
+	var mu sync.Mutex
+	d := s.Directory(n, self)
+	d.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	defer d.Close()
+	d.Refresh()
+
+	pl, err := s.Join(peer, "", "p", []Request{{Network: n.ID, Name: n.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pl[0].Release()
+	ip := pl[0].IP
+	if p, ok := d.Await(ip); !ok || p.Container != peer || p.MAC != pl[0].Peer().MAC {
+		t.Errorf("Await after the join: %+v %v", p, ok)
+	}
+	if _, ok := d.Await(ls[0].IP); ok {
+		t.Error("Await found the container itself")
+	}
+	if _, ok := d.Await(netip.MustParseAddr("172.31.255.254")); ok {
+		t.Error("Await found an address no one has")
+	}
+
+	// A read that began after the call is not made again: the clock is
+	// set back, so the snapshot is newer than the next call.
+	pl[0].Release()
+	mu.Lock()
+	clock = clock.Add(-time.Second)
+	mu.Unlock()
+	if _, ok := d.Await(ip); !ok {
+		t.Error("Await read again, though its snapshot was newer than the call")
+	}
+}
+
 func TestLabels(t *testing.T) {
 	s := testStore(t)
 	n, err := s.CreateWith("labelled", CreateOptions{Labels: map[string]string{"com.docker.compose.project": "p", "b": ""}})
