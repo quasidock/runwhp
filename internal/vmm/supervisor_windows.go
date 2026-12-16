@@ -377,16 +377,23 @@ func (s *Supervisor) isReady(b *vmBoot) {
 // it recorded first, a start request say, persists it itself.
 func (s *Supervisor) started(b *vmBoot, pid int) {
 	now := time.Now()
+	hc := s.rec.Config.Healthcheck
 	s.updateLater(func(st *container.State) {
 		st.Status, st.GuestPid, st.StartedAt = container.Running, pid, now.UTC()
 		// As Docker's daemon has a running container, with no exit code or
 		// error of a start that failed before.
 		st.ExitCode, st.Error = 0, ""
+		// And its health starting with it, not once the health loop runs:
+		// a client that waits for it, as Docker Compose's up --wait does,
+		// takes a running container with no health for one with no check.
+		if hc.Enabled() {
+			st.Health = container.StartHealth(st.Health)
+		}
 		b.startedAt, s.armed = now, true
 	})
 	close(b.running)
 	s.watchSession()
-	if hc := s.rec.Config.Healthcheck; hc.Enabled() {
+	if hc.Enabled() {
 		go s.healthLoop(b, hc, s.execProbe)
 	}
 }

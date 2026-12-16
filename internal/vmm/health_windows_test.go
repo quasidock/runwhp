@@ -51,6 +51,36 @@ func waitHealth(t *testing.T, s *Supervisor, status string, streak int) {
 	}
 }
 
+// TestStartedHealth checks that a container with a check is recorded
+// starting as it is recorded running, in one change: a client reading
+// the store between two would find a running container with no health,
+// or the last run's.
+func TestStartedHealth(t *testing.T) {
+	s := testSupervisor(t, "")
+	s.rec.Config.Healthcheck = &container.Healthcheck{Test: []string{"CMD", "check"}, Interval: time.Hour}
+	last := container.HealthResult{ExitCode: 1, Output: "down"}
+	s.state.Health = &container.Health{Status: container.HealthUnhealthy, FailingStreak: 3, Log: []container.HealthResult{last}}
+	b := s.beginBoot(testProxy(t))
+	s.started(b, 1)
+	check := func(what string, st container.State) {
+		t.Helper()
+		if st.Status != container.Running || st.Health == nil || st.Health.Status != container.HealthStarting ||
+			st.Health.FailingStreak != 0 || len(st.Health.Log) != 1 {
+			t.Errorf("%s: %s with health %+v, want running and starting with the last run's result", what, st.Status, st.Health)
+		}
+	}
+	s.mu.Lock()
+	check("in memory", s.state)
+	s.mu.Unlock()
+	s.pending.Wait()
+	c, err := s.store.Get(s.rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("in the store", c.State)
+	s.endBoot(b, 0, nil)
+}
+
 func TestHealthLoop(t *testing.T) {
 	s := testSupervisor(t, "")
 	hc := &container.Healthcheck{Test: []string{"CMD", "check"}, Interval: 10 * time.Millisecond, Retries: 2}
