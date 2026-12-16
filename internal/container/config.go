@@ -277,8 +277,12 @@ func (c *Config) NetworkContainer() (string, bool) {
 var ErrSharedNetwork = errors.New("container sharing network namespace with another container or host cannot be connected to any other network")
 
 // Connect is the configuration with the container on network a too, which
-// it must not be on yet. A container on the default network, or none,
-// cannot join another, nor can one that shares another's network.
+// it must not be on yet. A container on none cannot join another, nor can
+// one that shares another's network. One on runwhp's default network moves
+// to a, where Docker's would be on both: the default network keeps every
+// container alone, and gives it nothing a user-defined network does not,
+// the host, the outside and published ports. Only one that is not running
+// can move: see DefaultNetworkRunning.
 func (c *Config) Connect(a Attachment) (*Config, error) {
 	if _, ok := c.NetworkContainer(); ok {
 		return nil, ErrSharedNetwork
@@ -287,7 +291,11 @@ func (c *Config) Connect(a Attachment) (*Config, error) {
 	case "none":
 		return nil, errors.New("container cannot be connected to multiple networks with one of the networks in private (none) mode")
 	case "user":
-		return nil, fmt.Errorf("container %s is on runwhp's default network, which cannot be joined with another; make it with --network %s instead", c.ID, a.Name)
+		n := *c
+		n.NetworkMode = a.Name
+		n.Networks = []Attachment{a}
+		n.Network = true
+		return &n, nil
 	}
 	for _, x := range c.Networks {
 		if x.Network == a.Network {
@@ -299,6 +307,13 @@ func (c *Config) Connect(a Attachment) (*Config, error) {
 	SortNetworks(n.Networks)
 	n.Network = true
 	return &n, nil
+}
+
+// DefaultNetworkRunning refuses to connect a running container on runwhp's
+// default network to network name: its guest cannot leave the default
+// network as it runs.
+func DefaultNetworkRunning(id, name string) error {
+	return fmt.Errorf("container %s runs on runwhp's default network, which it cannot leave as it runs: stop it first, or make it with --network %s", id, name)
 }
 
 // Disconnect is the configuration with the container off the network with

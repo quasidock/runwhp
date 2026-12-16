@@ -267,6 +267,11 @@ func (s *apiServer) postNetworkConnect(w http.ResponseWriter, r *http.Request) e
 	if err := networkConnect(s.root, store, n.ID, c.ID, aliases, ip); err != nil {
 		return networkError(err)
 	}
+	if n.Name == network.User {
+		// Left as it was: see connectDefault.
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}
 	s.emit(events.NetworkEventType, events.ActionConnect, n.ID, map[string]string{"name": n.Name, "container": c.ID, "type": "bridge"})
 	w.WriteHeader(http.StatusOK)
 	return nil

@@ -865,6 +865,10 @@ func (s *Supervisor) Networks(req container.Request) container.Reply {
 	defer s.updateMu.Unlock()
 	s.mu.Lock()
 	status, b := s.state.Status, s.cur
+	if status == container.Running && req.Connect != nil && s.rec.Config.Mode() == "user" {
+		s.mu.Unlock()
+		return container.Reply{Error: container.DefaultNetworkRunning(s.rec.ID, req.Connect.Name).Error()}
+	}
 	if status == container.Running && b != nil && b.vm != nil && b.vm.network != nil {
 		h, old := b.vm, s.rec.Config
 		s.mu.Unlock()

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -39,15 +40,17 @@ const networkUsage = `Usage:
   runwhp network rm NETWORK...                      remove networks no container is running on
   runwhp network prune [-f]                         remove every network no container is running on
   runwhp network connect [--alias NAME]... [--ip ADDRESS] NETWORK CONTAINER
-                                                    put a container that is not running on a network
-  runwhp network disconnect NETWORK CONTAINER       take a container that is not running off one
+                                                    put a container on a network
+  runwhp network disconnect NETWORK CONTAINER       take a container off one
 
 Containers on the same network reach each other by name, alias or address:
 run them with --network NAME. Each network has a subnet of its own, chosen
 as it is made unless --subnet gives it. user, runwhp's default network,
-keeps every container alone;
-none gives a container loopback only. connect and disconnect take effect as
-the container next boots, and refuse a running container.
+keeps every container alone: a container on it that is not running moves
+to the network it is connected to, and one that runs cannot. none gives a
+container loopback only. connect and disconnect change a running
+container's networks at once, a created one's by booting it again, and a
+stopped one's for its next start.
 `
 
 // cmdNetwork runs runwhp network. It returns 1 when a command fails and 2
@@ -441,7 +444,7 @@ func networkConnect(root string, store *network.Store, netRef, ref string, alias
 	case network.None:
 		return errors.New("container cannot be connected to multiple networks with one of the networks in private (none) mode")
 	case network.User:
-		return errors.New("runwhp cannot connect a container to its default network, which keeps every container alone")
+		return connectDefault(c)
 	}
 	a := container.Attachment{Network: n.ID, Name: n.Name, Aliases: aliases}
 	if ip != "" {
@@ -464,6 +467,28 @@ func networkConnect(root string, store *network.Store, netRef, ref string, alias
 	return changeNetworks(root, cs, c, container.Request{Op: container.OpNetworks, Connect: &a}, func(cfg *container.Config) (*container.Config, error) {
 		return cfg.Connect(a)
 	})
+}
+
+// connectDefault connects a container to runwhp's default network, which
+// keeps every container alone. One that is not running is left as it is:
+// it has the default network whenever it has no other, as Testcontainers'
+// exposeHostPorts wants of one it connects there before its start, and
+// Docker takes such a connect of a container that is on it already. A
+// running one is refused, in Docker's words if it is on it.
+func connectDefault(c *container.Container) error {
+	if _, ok := c.Config.NetworkContainer(); ok {
+		return container.ErrSharedNetwork
+	}
+	mode := c.Config.Mode()
+	switch {
+	case mode == "none":
+		return errors.New("container cannot be connected to multiple networks with one of the networks in private (none) mode")
+	case c.State.Status != container.Running:
+		return nil
+	case mode == "user":
+		return fmt.Errorf("endpoint with name %s already exists in network bridge", cmp.Or(c.Name, c.Short()))
+	}
+	return errors.New("runwhp cannot connect a running container to its default network, which keeps every container alone")
 }
 
 func networkDisconnect(root string, store *network.Store, netRef, ref string) error {

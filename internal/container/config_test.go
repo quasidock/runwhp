@@ -57,8 +57,14 @@ func TestConnectDisconnect(t *testing.T) {
 	if _, err := (&Config{ID: id}).Connect(Attachment{Network: "b", Name: "back"}); err == nil || !strings.Contains(err.Error(), "private (none) mode") {
 		t.Errorf("none: %v", err)
 	}
-	if _, err := (&Config{ID: id, Network: true}).Connect(Attachment{Network: "b", Name: "back"}); err == nil || !strings.Contains(err.Error(), "default network") {
-		t.Errorf("default network: %v", err)
+	// One on the default network moves to the one it joins.
+	def := &Config{ID: id, Network: true, NetworkMode: "user", Hostname: "h"}
+	m, err := def.Connect(Attachment{Network: "b", Name: "back", Aliases: []string{"db"}})
+	if err != nil || m.Mode() != "back" || m.NetworkMode != "back" || !m.Network || len(m.Networks) != 1 || m.Networks[0].Aliases[0] != "db" || m.Hostname != "h" {
+		t.Errorf("default network: %+v %v", m, err)
+	}
+	if def.Mode() != "user" || def.Networks != nil {
+		t.Error("Connect changed the original")
 	}
 	// One that shares another's network is refused in Docker's words, and
 	// is on no network to leave.
