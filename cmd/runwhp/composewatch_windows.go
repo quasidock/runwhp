@@ -119,16 +119,17 @@ func (c *composeCtx) newWatcher(services []string, prune, quiet bool, log func(s
 }
 
 // run syncs what the rules with initial_sync name, then watches until ctx
-// is done.
+// is done. It says the watch is enabled once it is, as Docker Compose does,
+// so that a change made after the line is seen.
 func (w *composeWatcher) run(ctx context.Context) {
 	w.initialSync(ctx)
-	w.log("Watch enabled")
-	w.watch(ctx)
+	w.watch(ctx, func() { w.log("Watch enabled") })
 }
 
-// watch acts on the changes to the rules' files until ctx is done. While
-// it acts, attached up goes on, though no container runs.
-func (w *composeWatcher) watch(ctx context.Context) {
+// watch acts on the changes to the rules' files until ctx is done, and
+// calls armed once it watches them. While it acts, attached up goes on,
+// though no container runs.
+func (w *composeWatcher) watch(ctx context.Context, armed func()) {
 	var roots []string
 	for _, r := range w.rules {
 		if !slices.ContainsFunc(roots, func(p string) bool { return strings.EqualFold(p, r.Path) }) {
@@ -136,7 +137,7 @@ func (w *composeWatcher) watch(ctx context.Context) {
 		}
 	}
 	trace := slices.Contains(strings.Split(os.Getenv("RUNWHP_TRACE"), ","), "watch")
-	dirwatch.Watch(ctx, roots, watchQuiet, func(evs []dirwatch.Event) {
+	dirwatch.Watch(ctx, roots, watchQuiet, armed, func(evs []dirwatch.Event) {
 		if trace {
 			w.c.mu.Lock()
 			for _, e := range evs {

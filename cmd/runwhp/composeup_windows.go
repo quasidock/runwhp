@@ -242,8 +242,17 @@ func (c *composeCtx) up(ctx context.Context, second <-chan struct{}, o upOptions
 		watchCtx, stopWatch := context.WithCancel(ctx)
 		defer stopWatch()
 		w.initialSync(watchCtx)
-		w.log("Watch enabled")
-		go w.watch(watchCtx)
+		// Attached once the watch is up: a change made as the services'
+		// first lines show is seen.
+		armed := make(chan struct{})
+		go w.watch(watchCtx, func() {
+			w.log("Watch enabled")
+			close(armed)
+		})
+		select {
+		case <-armed:
+		case <-ctx.Done():
+		}
 	}
 	return c.attached(ctx, second, plan, o, started)
 }

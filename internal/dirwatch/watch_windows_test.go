@@ -38,16 +38,20 @@ func watching(t *testing.T, roots ...string) <-chan []Event {
 	t.Helper()
 	ch := make(chan []Event, 64)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
+	done, armed := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		Watch(ctx, roots, quiet, func(evs []Event) { ch <- evs })
+		Watch(ctx, roots, quiet, func() { close(armed) }, func(evs []Event) { ch <- evs })
 	}()
 	t.Cleanup(func() {
 		cancel()
 		<-done
 	})
-	time.Sleep(100 * time.Millisecond) // the watches are up
+	select {
+	case <-armed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watches not up in 5 s")
+	}
 	return ch
 }
 

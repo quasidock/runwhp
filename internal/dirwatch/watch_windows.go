@@ -40,18 +40,27 @@ const (
 // last change; emit may take as long as it likes, and changes made
 // meanwhile wait for the next batch. A root that does not exist yet is
 // watched from the nearest directory above it that does, and from itself
-// once it is made. Watch returns once ctx is done.
+// once it is made. armed, if not nil, is called once each root is watched,
+// or has failed its first watch: a change made after that is told of.
+// Watch returns once ctx is done.
 //
 // A watched directory is held open, so Windows will not rename a directory
 // above it while it is watched.
-func Watch(ctx context.Context, roots []string, quiet time.Duration, emit func([]Event)) {
+func Watch(ctx context.Context, roots []string, quiet time.Duration, armed func(), emit func([]Event)) {
 	b := newBatcher(quiet, emit)
-	var wg sync.WaitGroup
+	var wg, arming sync.WaitGroup
 	for _, r := range roots {
 		wg.Add(1)
+		arming.Add(1)
 		go func() {
 			defer wg.Done()
-			watchRoot(ctx, filepath.Clean(r), b.add)
+			watchRoot(ctx, filepath.Clean(r), sync.OnceFunc(arming.Done), b.add)
+		}()
+	}
+	if armed != nil {
+		go func() {
+			arming.Wait()
+			armed()
 		}()
 	}
 	b.run(ctx)
@@ -90,13 +99,16 @@ func targetOf(root string) target {
 }
 
 // watchRoot watches root until ctx is done, starting again whenever what
-// it watches goes or root comes.
-func watchRoot(ctx context.Context, root string, add func([]Event)) {
+// it watches goes or root comes. It calls armed once its first watch is
+// up, or has failed.
+func watchRoot(ctx context.Context, root string, armed func(), add func([]Event)) {
+	defer armed()
 	backoff := 50 * time.Millisecond
 	for ctx.Err() == nil {
 		t := targetOf(root)
 		started := time.Now()
-		err := watchDir(ctx, root, t, add)
+		err := watchDir(ctx, root, t, armed, add)
+		armed()
 		if ctx.Err() != nil {
 			return
 		}
@@ -124,8 +136,10 @@ func watchRoot(ctx context.Context, root string, add func([]Event)) {
 // errRearm says root came, and is to be watched from itself.
 var errRearm = errors.New("root made")
 
-// watchDir watches t.dir for root until ctx is done, or an error.
-func watchDir(ctx context.Context, root string, t target, add func([]Event)) error {
+// watchDir watches t.dir for root until ctx is done, or an error, and
+// calls armed once Windows has its first read of the directory's changes:
+// what changes after that, it keeps until the next read.
+func watchDir(ctx context.Context, root string, t target, armed func(), add func([]Event)) error {
 	name, err := windows.UTF16PtrFromString(t.dir)
 	if err != nil {
 		return err
@@ -163,6 +177,7 @@ func watchDir(ctx context.Context, root string, t target, add func([]Event)) err
 		if err != nil {
 			return err
 		}
+		armed()
 		var n uint32
 		if err := windows.GetOverlappedResult(h, &ov, &n, true); err != nil {
 			if errors.Is(err, windows.ERROR_OPERATION_ABORTED) && ctx.Err() != nil {
