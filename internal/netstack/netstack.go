@@ -30,6 +30,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/link/ethernet"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/icmp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
@@ -64,6 +65,25 @@ type Addresses struct {
 	Subnet6             netip.Prefix
 	Gateway6, Guest6    netip.Addr
 	GatewayMAC          [6]byte
+}
+
+// has4 and has6 say whether the link has IPv4 and IPv6.
+func (a Addresses) has4() bool { return a.Gateway.IsValid() }
+func (a Addresses) has6() bool { return a.Gateway6.IsValid() }
+
+// guests are the guest's addresses to reach it at, best first, for a
+// client of a published port over IPv6 or not: its IPv6 address before
+// its IPv4 one for the first, as Docker's proxy reaches a container on
+// the family its client came on; the IPv4 one alone for the second, but
+// for a guest without, as before there was IPv6.
+func (a Addresses) guests(v6 bool) []netip.Addr {
+	switch {
+	case !a.Guest.IsValid():
+		return []netip.Addr{a.Guest6}
+	case v6 && a.Guest6.IsValid():
+		return []netip.Addr{a.Guest6, a.Guest}
+	}
+	return []netip.Addr{a.Guest}
 }
 
 // Default is the default network's addresses.
@@ -170,6 +190,10 @@ type Config struct {
 	// Resolver answers DNS queries; nil means net.DefaultResolver, which on
 	// Windows asks the system resolver.
 	Resolver Resolver
+	// AAAA has AAAA questions go to Resolver; without it they get an empty
+	// answer, which sends clients straight to IPv4, as on the default
+	// network, where IPv6 goes nowhere.
+	AAAA bool
 	// Ping sends the guest's echo requests for addresses beyond the link
 	// from the host; nil means the system's, where there is one. Without
 	// one, only the stack's own addresses answer pings.
@@ -191,8 +215,10 @@ type Stack struct {
 	cancel context.CancelFunc
 	loops  sync.WaitGroup
 
-	dnsUDP *gonet.UDPConn
-	dnsTCP *gonet.TCPListener
+	// The DNS server's sockets: at the IPv4 DNS address, and the IPv6
+	// gateway, as the link has them.
+	dnsUDP []*gonet.UDPConn
+	dnsTCP []*gonet.TCPListener
 	// pub serves cfg.Publish's ports, through this stack alone; nil for
 	// none.
 	pub *Publisher
@@ -259,7 +285,7 @@ func New(cfg Config) (*Stack, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
-	if !cfg.Addresses.Guest.IsValid() {
+	if !cfg.Addresses.Guest.IsValid() && !cfg.Addresses.Guest6.IsValid() {
 		cfg.Addresses = Default
 	}
 	// gVisor logs to stderr by default, which in runwhp is the container's
@@ -276,10 +302,18 @@ func New(cfg Config) (*Stack, error) {
 		}
 	}
 
-	s.stack = stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4},
-	})
+	protos := []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol}
+	transports := []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4}
+	if cfg.Addresses.has6() {
+		// The gateway's address is the guest's router by its route, not
+		// by advertisement: no router solicitations or advertisements, no
+		// duplicate address detection, no addresses of its own making.
+		protos = append(protos, ipv6.NewProtocolWithOptions(ipv6.Options{
+			NDPConfigs: ipv6.NDPConfigurations{HandleRAs: ipv6.HandlingRAsDisabled},
+		}))
+		transports = append(transports, icmp.NewProtocol6)
+	}
+	s.stack = stack.New(stack.Options{NetworkProtocols: protos, TransportProtocols: transports})
 	mtu := cfg.MTU
 	if mtu <= 0 || mtu > MTU {
 		mtu = MTU
@@ -292,11 +326,15 @@ func New(cfg Config) (*Stack, error) {
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 
-	s.loops.Add(4)
+	s.loops.Add(2 + len(s.dnsUDP) + len(s.dnsTCP))
 	go s.inbound()
 	go s.outbound()
-	go s.serveDNSUDP()
-	go s.serveDNSTCP()
+	for _, c := range s.dnsUDP {
+		go s.serveDNSUDP(c)
+	}
+	for _, ln := range s.dnsTCP {
+		go s.serveDNSTCP(ln)
+	}
 	if s.pub != nil {
 		s.pub.SetTarget(s)
 	}
@@ -318,17 +356,29 @@ func (s *Stack) setup() error {
 		return fmt.Errorf("netstack: %s", err)
 	}
 	as := s.cfg.Addresses
-	for i, a := range []netip.Addr{as.Gateway, as.DNS} {
-		if i == 1 && a == as.Gateway {
-			break // DNS at the gateway
+	var own []tcpip.ProtocolAddress
+	var routes []tcpip.Route
+	if as.has4() {
+		for i, a := range []netip.Addr{as.Gateway, as.DNS} {
+			if i == 1 && a == as.Gateway {
+				break // DNS at the gateway
+			}
+			own = append(own, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber,
+				AddressWithPrefix: tcpip.AddressWithPrefix{Address: addr(a), PrefixLen: as.Subnet.Bits()}})
 		}
-		pa := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber,
-			AddressWithPrefix: tcpip.AddressWithPrefix{Address: addr(a), PrefixLen: as.Subnet.Bits()}}
+		routes = append(routes, tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: nicID})
+	}
+	if as.has6() {
+		own = append(own, tcpip.ProtocolAddress{Protocol: ipv6.ProtocolNumber,
+			AddressWithPrefix: tcpip.AddressWithPrefix{Address: addr(as.Gateway6), PrefixLen: as.Subnet6.Bits()}})
+		routes = append(routes, tcpip.Route{Destination: header.IPv6EmptySubnet, NIC: nicID})
+	}
+	for _, pa := range own {
 		if err := st.AddProtocolAddress(nicID, pa, stack.AddressProperties{}); err != nil {
-			return fmt.Errorf("netstack: adding %s: %s", a, err)
+			return fmt.Errorf("netstack: adding %s: %s", pa.AddressWithPrefix.Address, err)
 		}
 	}
-	st.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: nicID}})
+	st.SetRouteTable(routes)
 	sack := tcpip.TCPSACKEnabled(true)
 	st.SetTransportProtocolOption(tcp.ProtocolNumber, &sack)
 	var rcv tcpip.TCPReceiveBufferSizeRangeOption
@@ -350,22 +400,76 @@ func (s *Stack) setup() error {
 
 	st.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(st, 0, tcpInFlight, s.forwardTCP).HandlePacket)
 	st.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(st, s.forwardUDP).HandlePacket)
-	// The ICMP transport has to be registered for its handler to run.
+	// The ICMP transports have to be registered for their handlers to run.
 	st.SetTransportProtocolHandler(icmp.ProtocolNumber4, s.forwardICMP)
-
-	dns := tcpip.FullAddress{NIC: nicID, Addr: addr(as.DNS), Port: 53}
-	var err error
-	if s.dnsUDP, err = gonet.DialUDP(st, &dns, nil, ipv4.ProtocolNumber); err != nil {
-		return fmt.Errorf("netstack: DNS over UDP: %w", err)
+	if as.has6() {
+		st.SetTransportProtocolHandler(icmp.ProtocolNumber6, s.forwardICMP6)
 	}
-	if s.dnsTCP, err = gonet.ListenTCP(st, dns, ipv4.ProtocolNumber); err != nil {
-		s.dnsUDP.Close()
-		return fmt.Errorf("netstack: DNS over TCP: %w", err)
+
+	var servers []netip.Addr
+	if as.has4() {
+		servers = append(servers, as.DNS)
+	}
+	if as.has6() {
+		servers = append(servers, as.Gateway6)
+	}
+	for _, a := range servers {
+		dns := tcpip.FullAddress{NIC: nicID, Addr: addr(a), Port: 53}
+		c, err := gonet.DialUDP(st, &dns, nil, protocol(a))
+		if err != nil {
+			s.closeDNS()
+			return fmt.Errorf("netstack: DNS over UDP at %s: %w", a, err)
+		}
+		s.dnsUDP = append(s.dnsUDP, c)
+		ln, err := gonet.ListenTCP(st, dns, protocol(a))
+		if err != nil {
+			s.closeDNS()
+			return fmt.Errorf("netstack: DNS over TCP at %s: %w", a, err)
+		}
+		s.dnsTCP = append(s.dnsTCP, ln)
 	}
 	return nil
 }
 
-func addr(a netip.Addr) tcpip.Address { return tcpip.AddrFrom4(a.As4()) }
+// closeDNS closes the DNS server's sockets.
+func (s *Stack) closeDNS() {
+	for _, c := range s.dnsUDP {
+		c.Close()
+	}
+	for _, ln := range s.dnsTCP {
+		ln.Close()
+	}
+}
+
+// addr is a in gVisor's terms, IPv4 or IPv6; nothing for no address.
+func addr(a netip.Addr) tcpip.Address {
+	switch a = a.Unmap(); {
+	case a.Is4():
+		return tcpip.AddrFrom4(a.As4())
+	case a.Is6():
+		return tcpip.AddrFrom16(a.As16())
+	}
+	return tcpip.Address{}
+}
+
+// fromAddr is gVisor's address a as a netip.Addr.
+func fromAddr(a tcpip.Address) netip.Addr {
+	switch a.Len() {
+	case 4:
+		return netip.AddrFrom4(a.As4())
+	case 16:
+		return netip.AddrFrom16(a.As16())
+	}
+	return netip.Addr{}
+}
+
+// protocol is the network protocol of address a.
+func protocol(a netip.Addr) tcpip.NetworkProtocolNumber {
+	if a.Unmap().Is4() {
+		return ipv4.ProtocolNumber
+	}
+	return ipv6.ProtocolNumber
+}
 
 // link is the NIC's end of the guest's link, whose checksum offloads follow
 // the guest's driver.
@@ -402,25 +506,17 @@ func (f logEmitter) Emit(_ int, _ gvlog.Level, _ time.Time, format string, a ...
 // a reset that acknowledges nothing it sent, but then sends its SYN again
 // a few milliseconds on, as the forwarder may not have answered yet.
 func (s *Stack) reuseTimeWait(frame []byte) {
-	if len(frame) < header.EthernetMinimumSize+header.IPv4MinimumSize ||
-		header.Ethernet(frame).Type() != header.IPv4ProtocolNumber {
-		return
-	}
-	ip := header.IPv4(frame[header.EthernetMinimumSize:])
-	if !ip.IsValid(len(ip)) || ip.TransportProtocol() != header.TCPProtocolNumber || ip.More() || ip.FragmentOffset() != 0 {
-		return
-	}
-	seg := header.TCP(ip.Payload())
-	if len(seg) < header.TCPMinimumSize || seg.Flags()&(header.TCPFlagSyn|header.TCPFlagAck) != header.TCPFlagSyn {
+	proto, src, dst, seg, ok := tcpSegment(frame)
+	if !ok || seg.Flags()&(header.TCPFlagSyn|header.TCPFlagAck) != header.TCPFlagSyn {
 		return
 	}
 	id := stack.TransportEndpointID{
 		LocalPort:     seg.DestinationPort(),
-		LocalAddress:  ip.DestinationAddress(),
+		LocalAddress:  dst,
 		RemotePort:    seg.SourcePort(),
-		RemoteAddress: ip.SourceAddress(),
+		RemoteAddress: src,
 	}
-	ep, ok := s.stack.FindTransportEndpoint(ipv4.ProtocolNumber, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
+	ep, ok := s.stack.FindTransportEndpoint(proto, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
 	if ok && ep.EndpointState() == tcp.StateTimeWait {
 		s.abortMu.Lock()
 		if s.aborted == nil {
@@ -440,23 +536,15 @@ func (s *Stack) reuseTimeWait(frame []byte) {
 // connection reuseTimeWait ended, which is not sent; it forgets one whose
 // reset has not come in a few seconds.
 func (s *Stack) dropAbortReset(frame []byte) bool {
-	if len(frame) < header.EthernetMinimumSize+header.IPv4MinimumSize ||
-		header.Ethernet(frame).Type() != header.IPv4ProtocolNumber {
-		return false
-	}
-	ip := header.IPv4(frame[header.EthernetMinimumSize:])
-	if !ip.IsValid(len(ip)) || ip.TransportProtocol() != header.TCPProtocolNumber {
-		return false
-	}
-	seg := header.TCP(ip.Payload())
-	if len(seg) < header.TCPMinimumSize || seg.Flags()&header.TCPFlagRst == 0 {
+	_, src, dst, seg, ok := tcpSegment(frame)
+	if !ok || seg.Flags()&header.TCPFlagRst == 0 {
 		return false
 	}
 	id := stack.TransportEndpointID{
 		LocalPort:     seg.SourcePort(),
-		LocalAddress:  ip.SourceAddress(),
+		LocalAddress:  src,
 		RemotePort:    seg.DestinationPort(),
-		RemoteAddress: ip.DestinationAddress(),
+		RemoteAddress: dst,
 	}
 	s.abortMu.Lock()
 	defer s.abortMu.Unlock()
@@ -468,6 +556,39 @@ func (s *Stack) dropAbortReset(frame []byte) bool {
 		}
 	}
 	return drop
+}
+
+// tcpSegment is the TCP segment in Ethernet frame, IPv4 or IPv6, if it
+// holds one whole: its network protocol, addresses and segment. An IPv6
+// packet with extension headers is not taken apart.
+func tcpSegment(frame []byte) (tcpip.NetworkProtocolNumber, tcpip.Address, tcpip.Address, header.TCP, bool) {
+	if len(frame) < header.EthernetMinimumSize {
+		return 0, tcpip.Address{}, tcpip.Address{}, nil, false
+	}
+	var src, dst tcpip.Address
+	var payload []byte
+	proto := header.Ethernet(frame).Type()
+	switch b := frame[header.EthernetMinimumSize:]; proto {
+	case header.IPv4ProtocolNumber:
+		ip := header.IPv4(b)
+		if len(b) < header.IPv4MinimumSize || !ip.IsValid(len(ip)) || ip.TransportProtocol() != header.TCPProtocolNumber || ip.More() || ip.FragmentOffset() != 0 {
+			return 0, src, dst, nil, false
+		}
+		src, dst, payload = ip.SourceAddress(), ip.DestinationAddress(), ip.Payload()
+	case header.IPv6ProtocolNumber:
+		ip := header.IPv6(b)
+		if !ip.IsValid(len(ip)) || ip.TransportProtocol() != header.TCPProtocolNumber {
+			return 0, src, dst, nil, false
+		}
+		src, dst, payload = ip.SourceAddress(), ip.DestinationAddress(), ip.Payload()
+	default:
+		return 0, src, dst, nil, false
+	}
+	seg := header.TCP(payload)
+	if len(seg) < header.TCPMinimumSize {
+		return 0, src, dst, nil, false
+	}
+	return proto, src, dst, seg, true
 }
 
 // Inject hands the stack a frame from the guest, which the stack keeps. It
@@ -535,8 +656,7 @@ func (s *Stack) Close() {
 	for c := range closers {
 		c.Close()
 	}
-	s.dnsUDP.Close()
-	s.dnsTCP.Close()
+	s.closeDNS()
 	s.stack.Close()
 	s.link.Close()
 	s.loops.Wait()
@@ -633,9 +753,10 @@ func (s *Stack) outbound() {
 
 // target maps the destination of a guest flow to the host address it is
 // carried to. ok is false when the guest may not reach it: the gateway
-// without HostGateway, the rest of its own subnet, the default network's and
-// those Refuse lists, and addresses that would otherwise end up on the
-// host's loopback or broadcast. Root in the guest can address packets to
+// without HostGateway, the rest of its own subnets, the default network's
+// and those Refuse lists, addresses that would otherwise end up on the
+// host's loopback or broadcast, and for IPv6 link-local, multicast and
+// IPv4-mapped addresses, and anything on a link without IPv6. Root in the guest can address packets to
 // 127.0.0.1, so loopback is refused here rather than trusted to the guest's
 // routing. A flow to the gateway goes to whichever of the host's loopback
 // addresses listens on its port, for udp or TCP.
@@ -660,18 +781,22 @@ var loopbackFor = hostLoopback
 
 // targetAddr is target for the address alone, as for a ping.
 func (s *Stack) targetAddr(a tcpip.Address) (netip.Addr, bool) {
-	if a.Len() != 4 || s.cfg.Internal {
+	as := s.cfg.Addresses
+	if s.cfg.Internal {
 		return netip.Addr{}, false
 	}
-	ip := netip.AddrFrom4(a.As4())
+	ip := fromAddr(a)
 	switch {
-	case ip == s.cfg.Addresses.Gateway, ip == Gateway:
+	case ip.Is4() && as.has6() && !as.has4(), ip.Is6() && !as.has6():
+		return netip.Addr{}, false
+	case ip.Is4() && (ip == as.Gateway || ip == Gateway), ip.Is6() && ip == as.Gateway6:
 		if !s.cfg.HostGateway {
 			return netip.Addr{}, false
 		}
 		ip = netip.AddrFrom4([4]byte{127, 0, 0, 1})
-	case s.cfg.Addresses.Subnet.Contains(ip), Subnet.Contains(ip), ip.IsLoopback(), ip.IsUnspecified(), ip.IsMulticast(),
-		ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}):
+	case ip.Is4() && (as.Subnet.Contains(ip) || Subnet.Contains(ip) || ip == netip.AddrFrom4([4]byte{255, 255, 255, 255})),
+		ip.Is6() && (as.Subnet6.Contains(ip) || ip.IsLinkLocalUnicast() || ip.Is4In6()),
+		!ip.IsValid(), ip.IsLoopback(), ip.IsUnspecified(), ip.IsMulticast():
 		return netip.Addr{}, false
 	}
 	for _, p := range s.cfg.Refuse {
@@ -790,11 +915,21 @@ func (s *Stack) relayUDP(guest *gonet.UDPConn, dst netip.AddrPort) {
 	<-done
 }
 
-// publish carries a connection to a published port to the guest's port.
+// publish carries a connection to a published port to the guest's port:
+// to its IPv6 address for a client that came over IPv6, if it has one,
+// and to its IPv4 address if the guest refuses it there, as a server
+// listening on 0.0.0.0 alone does; to its IPv4 address for the rest.
 func (s *Stack) publish(c net.Conn, port uint16) {
-	ctx, cancel := context.WithTimeout(s.ctx, dialTimeout)
-	guest, err := gonet.DialContextTCP(ctx, s.stack, tcpip.FullAddress{NIC: nicID, Addr: addr(s.cfg.Addresses.Guest), Port: port}, ipv4.ProtocolNumber)
-	cancel()
+	var guest net.Conn
+	var err error
+	for _, a := range s.cfg.Addresses.guests(overIPv6(c.LocalAddr())) {
+		ctx, cancel := context.WithTimeout(s.ctx, dialTimeout)
+		guest, err = gonet.DialContextTCP(ctx, s.stack, tcpip.FullAddress{NIC: nicID, Addr: addr(a), Port: port}, protocol(a))
+		cancel()
+		if err == nil || !refused(err) {
+			break
+		}
+	}
 	if err != nil {
 		s.cfg.Logf("published port %d: %v", port, err)
 		c.Close()
@@ -802,6 +937,25 @@ func (s *Stack) publish(c net.Conn, port uint16) {
 	}
 	s.publishedConns.Add(1)
 	s.splice(c, guest)
+}
+
+// overIPv6 says whether a published port's client, whose connection or
+// datagram came to local, came over IPv6: not to an IPv4 address, nor to
+// one an IPv6 socket maps an IPv4 client's to.
+func overIPv6(local net.Addr) bool {
+	switch a := local.(type) {
+	case *net.TCPAddr:
+		return a.IP.To4() == nil
+	case *net.UDPAddr:
+		return a.IP.To4() == nil
+	}
+	return false
+}
+
+// refused says whether err, from dialling the guest, is its refusal: a
+// reset for the SYN.
+func refused(err error) bool {
+	return strings.HasSuffix(err.Error(), (&tcpip.ErrConnectionRefused{}).String())
 }
 
 // splice copies both ways between two connections, passing on half-closes,

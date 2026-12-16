@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 )
 
 // Resolver is the part of *net.Resolver the DNS server uses. Asking the
@@ -35,12 +36,12 @@ const (
 	dnsTCPTimeout = 10 * time.Second
 )
 
-func (s *Stack) serveDNSUDP() {
+func (s *Stack) serveDNSUDP(c *gonet.UDPConn) {
 	defer s.loops.Done()
 	buf := make([]byte, 64<<10)
 	sem := make(chan struct{}, dnsInFlight)
 	for {
-		n, from, err := s.dnsUDP.ReadFrom(buf)
+		n, from, err := c.ReadFrom(buf)
 		if err != nil {
 			return
 		}
@@ -53,17 +54,17 @@ func (s *Stack) serveDNSUDP() {
 		s.dnsQueries.Add(1)
 		go func() {
 			defer func() { <-sem }()
-			if reply := answerDNS(s.ctx, s.cfg.Resolver, query, true); reply != nil {
-				s.dnsUDP.WriteTo(reply, from)
+			if reply := answerDNS(s.ctx, s.cfg.Resolver, query, true, s.cfg.AAAA); reply != nil {
+				c.WriteTo(reply, from)
 			}
 		}()
 	}
 }
 
-func (s *Stack) serveDNSTCP() {
+func (s *Stack) serveDNSTCP(ln *gonet.TCPListener) {
 	defer s.loops.Done()
 	for {
-		c, err := s.dnsTCP.Accept()
+		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
@@ -93,7 +94,7 @@ func (s *Stack) dnsConn(c net.Conn) {
 			return
 		}
 		s.dnsQueries.Add(1)
-		reply := answerDNS(s.ctx, s.cfg.Resolver, query, false)
+		reply := answerDNS(s.ctx, s.cfg.Resolver, query, false, s.cfg.AAAA)
 		if reply == nil {
 			return
 		}
@@ -106,8 +107,9 @@ func (s *Stack) dnsConn(c net.Conn) {
 
 // answerDNS builds the reply to one query, or returns nil when the message
 // deserves none. Over UDP a reply too large for the client is cut down to
-// its question with the TC bit set, so the client retries over TCP.
-func answerDNS(ctx context.Context, r Resolver, query []byte, udp bool) []byte {
+// its question with the TC bit set, so the client retries over TCP. AAAA
+// questions go to r only with aaaa.
+func answerDNS(ctx context.Context, r Resolver, query []byte, udp, aaaa bool) []byte {
 	var p dnsmessage.Parser
 	h, err := p.Start(query)
 	if err != nil || h.Response {
@@ -153,7 +155,7 @@ func answerDNS(ctx context.Context, r Resolver, query []byte, udp bool) []byte {
 		reply.RCode = dnsmessage.RCodeFormatError
 	default:
 		ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
-		reply.Answers, reply.RCode = lookup(ctx, r, questions[0])
+		reply.Answers, reply.RCode = lookup(ctx, r, questions[0], aaaa)
 		cancel()
 	}
 	out := pack(&reply)
@@ -176,10 +178,9 @@ func pack(m *dnsmessage.Message) []byte {
 	return out
 }
 
-// lookup answers one question through the resolver. IPv6 is not routed to
-// the guest, so AAAA questions get an empty answer, which sends clients
-// straight to IPv4.
-func lookup(ctx context.Context, r Resolver, q dnsmessage.Question) ([]dnsmessage.Resource, dnsmessage.RCode) {
+// lookup answers one question through the resolver. Without aaaa, AAAA
+// questions get an empty answer, which sends clients straight to IPv4.
+func lookup(ctx context.Context, r Resolver, q dnsmessage.Question, aaaa bool) ([]dnsmessage.Resource, dnsmessage.RCode) {
 	if q.Class != dnsmessage.ClassINET {
 		return nil, dnsmessage.RCodeNotImplemented
 	}
@@ -202,6 +203,18 @@ func lookup(ctx context.Context, r Resolver, q dnsmessage.Question) ([]dnsmessag
 			}
 		}
 	case dnsmessage.TypeAAAA:
+		if !aaaa {
+			break
+		}
+		ips, err := r.LookupNetIP(ctx, "ip6", name)
+		if err != nil {
+			return nil, rcode(err)
+		}
+		for _, ip := range ips {
+			if ip.Is6() && !ip.Is4In6() {
+				add(&dnsmessage.AAAAResource{AAAA: ip.As16()})
+			}
+		}
 	case dnsmessage.TypeCNAME:
 		cname, err := r.LookupCNAME(ctx, name)
 		if err != nil {
@@ -212,6 +225,9 @@ func lookup(ctx context.Context, r Resolver, q dnsmessage.Question) ([]dnsmessag
 		}
 	case dnsmessage.TypePTR:
 		ip, ok := reverseIPv4(name)
+		if !ok {
+			ip, ok = reverseIPv6(name)
+		}
 		if !ok {
 			return nil, dnsmessage.RCodeNameError
 		}
@@ -295,6 +311,34 @@ func reverseIPv4(name string) (netip.Addr, bool) {
 	}
 	ip, err := netip.ParseAddr(strings.Join(parts, "."))
 	return ip, err == nil && ip.Is4()
+}
+
+// reverseIPv6 reads the address out of a name like
+// b.a.9.8.7.6.5.0.4.0.0.0.3.0.0.0.2.0.0.0.1.0.0.0.0.0.0.0.1.2.3.4.ip6.arpa,
+// its 32 nibbles last first.
+func reverseIPv6(name string) (netip.Addr, bool) {
+	rest, ok := strings.CutSuffix(strings.ToLower(name), ".ip6.arpa")
+	if !ok || len(rest) != 63 {
+		return netip.Addr{}, false
+	}
+	var a [16]byte
+	for i := range 32 {
+		c := rest[62-2*i]
+		if i < 31 && rest[62-2*i-1] != '.' {
+			return netip.Addr{}, false
+		}
+		var v byte
+		switch {
+		case c >= '0' && c <= '9':
+			v = c - '0'
+		case c >= 'a' && c <= 'f':
+			v = c - 'a' + 10
+		default:
+			return netip.Addr{}, false
+		}
+		a[i/2] |= v << (4 * (1 - i%2))
+	}
+	return netip.AddrFrom16(a), true
 }
 
 // split255 cuts a TXT record into the 255-byte strings DNS carries.

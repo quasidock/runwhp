@@ -11,7 +11,6 @@ import (
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
-	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 )
 
 // udpFlowsPerPort bounds the clients a published UDP port serves at once;
@@ -48,6 +47,10 @@ type udpFlows struct {
 // datagramIn carries a datagram a client sent published UDP port pc to the
 // guest's port, in the client's flow, which ends when neither side has
 // sent anything for udpIdle, as Docker's proxy keeps them.
+//
+// The flow reaches the guest's IPv6 address for a client that came over
+// IPv6, if it has one, as publish does, but with nothing to fall back on:
+// UDP has no refusal to tell.
 func (s *Stack) datagramIn(pc *net.UDPConn, port uint16, client netip.AddrPort, data []byte) {
 	u := &s.udpIn
 	k := udpFlowKey{port, client}
@@ -59,8 +62,9 @@ func (s *Stack) datagramIn(pc *net.UDPConn, port uint16, client netip.AddrPort, 
 			s.udpInDropped.Add(1)
 			return
 		}
-		guest := tcpip.FullAddress{NIC: nicID, Addr: addr(s.cfg.Addresses.Guest), Port: port}
-		c, err := gonet.DialUDP(s.stack, nil, &guest, ipv4.ProtocolNumber)
+		a := s.cfg.Addresses.guests(!client.Addr().Unmap().Is4())[0]
+		guest := tcpip.FullAddress{NIC: nicID, Addr: addr(a), Port: port}
+		c, err := gonet.DialUDP(s.stack, nil, &guest, protocol(a))
 		if err != nil {
 			u.mu.Unlock()
 			s.cfg.Logf("published port %d/udp: %v", port, err)

@@ -24,6 +24,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/link/ethernet"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
@@ -46,24 +47,36 @@ func newGuestWith(t *testing.T, cfg Config, caps stack.LinkEndpointCapabilities,
 	link := channel.New(512, MTU+header.EthernetMinimumSize, tcpip.LinkAddress(GuestMAC[:]))
 	link.LinkEPCapabilities = caps
 	gs := stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
 	if err := gs.CreateNIC(1, ethernet.New(link)); err != nil {
 		t.Fatal(err)
 	}
 	as := cfg.Addresses
-	if !as.Guest.IsValid() {
+	if !as.Guest.IsValid() && !as.Guest6.IsValid() {
 		as = Default
 	}
-	own := tcpip.AddressWithPrefix{Address: addr(as.Guest), PrefixLen: as.Subnet.Bits()}
-	if err := gs.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: own}, stack.AddressProperties{}); err != nil {
-		t.Fatal(err)
+	var routes []tcpip.Route
+	if as.Guest.IsValid() {
+		own := tcpip.AddressWithPrefix{Address: addr(as.Guest), PrefixLen: as.Subnet.Bits()}
+		if err := gs.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: own}, stack.AddressProperties{}); err != nil {
+			t.Fatal(err)
+		}
+		routes = append(routes,
+			tcpip.Route{Destination: own.Subnet(), NIC: 1},
+			tcpip.Route{Destination: header.IPv4EmptySubnet, Gateway: addr(as.Gateway), NIC: 1})
 	}
-	gs.SetRouteTable([]tcpip.Route{
-		{Destination: own.Subnet(), NIC: 1},
-		{Destination: header.IPv4EmptySubnet, Gateway: addr(as.Gateway), NIC: 1},
-	})
+	if as.Guest6.IsValid() {
+		own := tcpip.AddressWithPrefix{Address: addr(as.Guest6), PrefixLen: as.Subnet6.Bits()}
+		if err := gs.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv6.ProtocolNumber, AddressWithPrefix: own}, stack.AddressProperties{}); err != nil {
+			t.Fatal(err)
+		}
+		routes = append(routes,
+			tcpip.Route{Destination: own.Subnet(), NIC: 1},
+			tcpip.Route{Destination: header.IPv6EmptySubnet, Gateway: addr(as.Gateway6), NIC: 1})
+	}
+	gs.SetRouteTable(routes)
 
 	cfg.Output = func(frame []byte) {
 		if tap != nil {
@@ -110,7 +123,7 @@ func full(a netip.Addr, port uint16) tcpip.FullAddress {
 func (g *guest) dialTCP(to netip.AddrPort, timeout time.Duration) (*gonet.TCPConn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return gonet.DialContextTCP(ctx, g.stack, full(to.Addr(), to.Port()), ipv4.ProtocolNumber)
+	return gonet.DialContextTCP(ctx, g.stack, full(to.Addr(), to.Port()), protocol(to.Addr()))
 }
 
 // redirect is a Dial hook that sends every flow to target and records where
@@ -239,6 +252,55 @@ func TestTarget(t *testing.T) {
 		dst  string
 		want string
 	}{on, "10.0.2.2:8086", "[::1]:8086"})
+
+	// IPv6, on dual-stack, IPv4-only and IPv6-only links.
+	dual := Addresses{Subnet: netip.MustParsePrefix("172.18.0.0/16"), Gateway: netip.MustParseAddr("172.18.0.1"), DNS: netip.MustParseAddr("172.18.0.1"), Guest: netip.MustParseAddr("172.18.0.2"),
+		Subnet6: netip.MustParsePrefix("fd00:1::/64"), Gateway6: netip.MustParseAddr("fd00:1::1"), Guest6: netip.MustParseAddr("fd00:1::2")}
+	only6 := dual
+	only6.Subnet, only6.Gateway, only6.DNS, only6.Guest = netip.Prefix{}, netip.Addr{}, netip.Addr{}, netip.Addr{}
+	only4 := dual
+	only4.Subnet6, only4.Gateway6, only4.Guest6 = netip.Prefix{}, netip.Addr{}, netip.Addr{}
+	refuse := []netip.Prefix{netip.MustParsePrefix("fd00:2::/64")}
+	d := &Stack{cfg: Config{HostGateway: true, Addresses: dual, Refuse: refuse}}
+	d0 := &Stack{cfg: Config{Addresses: dual}}
+	o6 := &Stack{cfg: Config{HostGateway: true, Addresses: only6}}
+	o4 := &Stack{cfg: Config{HostGateway: true, Addresses: only4}}
+	in6 := &Stack{cfg: Config{HostGateway: true, Addresses: dual, Internal: true}}
+	for _, c := range []struct {
+		s    *Stack
+		dst  string
+		want string
+	}{
+		{d, "[2001:db8::1]:443", "[2001:db8::1]:443"},
+		{d, "93.184.216.34:443", "93.184.216.34:443"},
+		{d, "[fd00:1::1]:8080", "127.0.0.1:8080"},
+		{d, "[fd00:1::1]:8086", "[::1]:8086"},
+		{d, "172.18.0.1:8080", "127.0.0.1:8080"},
+		{d0, "[fd00:1::1]:8080", ""},
+		{d, "[fd00:1::5]:80", ""},
+		{d, "[fd00:2::5]:80", ""},
+		{d, "[fe80::1]:80", ""},
+		{d, "[ff02::fb]:5353", ""},
+		{d, "[::1]:80", ""},
+		{d, "[::]:80", ""},
+		{d, "[::ffff:93.184.216.34]:443", ""},
+		{d, "[2001:db8::1]:0", ""},
+		{o6, "[2001:db8::1]:443", "[2001:db8::1]:443"},
+		{o6, "[fd00:1::1]:8080", "127.0.0.1:8080"},
+		{o6, "93.184.216.34:443", ""},
+		{o6, "10.0.2.2:8080", ""},
+		{o4, "[2001:db8::1]:443", ""},
+		{o4, "93.184.216.34:443", "93.184.216.34:443"},
+		{in6, "[2001:db8::1]:443", ""},
+		{in6, "[fd00:1::1]:8080", ""},
+	} {
+		ap := netip.MustParseAddrPort(c.dst)
+		// As the packet has it: a mapped address in 16 bytes.
+		got, ok := c.s.target(tcpip.AddrFromSlice(ap.Addr().AsSlice()), ap.Port(), false)
+		if (c.want == "") == ok || (ok && got.String() != c.want) {
+			t.Errorf("target(%s, %+v) = %v %v, want %q", c.dst, c.s.cfg.Addresses, got, ok, c.want)
+		}
+	}
 	for _, c := range cases {
 		ap := netip.MustParseAddrPort(c.dst)
 		got, ok := c.s.target(addr(ap.Addr()), ap.Port(), false)
@@ -400,7 +462,7 @@ func parseReply(t *testing.T, b []byte) dnsmessage.Message {
 func TestAnswerDNS(t *testing.T) {
 	ctx := context.Background()
 	ask := func(name string, typ dnsmessage.Type, edns, udp bool) dnsmessage.Message {
-		return parseReply(t, answerDNS(ctx, fakeResolver{}, query(t, name, typ, edns), udp))
+		return parseReply(t, answerDNS(ctx, fakeResolver{}, query(t, name, typ, edns), udp, false))
 	}
 
 	m := ask("app.example.test.", dnsmessage.TypeA, false, true)
@@ -451,7 +513,7 @@ func TestAnswerDNS(t *testing.T) {
 		t.Errorf("big TXT over TCP: truncated %v, %d answers", m.Truncated, len(m.Answers))
 	}
 
-	if answerDNS(ctx, fakeResolver{}, []byte{1, 2, 3}, true) != nil {
+	if answerDNS(ctx, fakeResolver{}, []byte{1, 2, 3}, true, false) != nil {
 		t.Error("answered garbage")
 	}
 }
