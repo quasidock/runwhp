@@ -145,9 +145,12 @@ for hold in 0.1 0.15 0.2 0.25 0.3 0.2; do
 	i=$((i + 1))
 	# The last connection's socket stays in LAST_ACK until the stack's ACK
 	# of its FIN comes, which under load may be after nc is gone, and a
-	# connect from its port then fails with "Address not available".
+	# connect from its port then fails with "Address not available". One
+	# in TIME-WAIT, 06, which the guest's is should the server's FIN come
+	# after nc's input ends, as on a saturated host, stays 60 s, and nc's
+	# SO_REUSEADDR connects from its port at once.
 	w=0
-	while grep -q ':9C40 ' /proc/net/tcp && [ $w -lt 100 ]; do sleep 0.05; w=$((w + 1)); done
+	while awk '$2 ~ /:9C40$/ && $4 != "06" { f = 1 } END { exit !f }' /proc/net/tcp && [ $w -lt 100 ]; do sleep 0.05; w=$((w + 1)); done
 	tcp > /tmp/a
 	o=$(sleep $hold | nc -v -p 40000 -w 20 host.docker.internal `+port+` 2>&1)
 	rc=$?
