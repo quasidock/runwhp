@@ -68,6 +68,10 @@ type guestNetwork struct {
 
 	// stopTrace ends RUNWHP_TRACE=net's sampling.
 	stopTrace func()
+
+	// host, for a container on the host's network, publishes the ports
+	// it listens on.
+	host *hostPorts
 }
 
 // userNetworks is what a guest on user-defined networks needs to join
@@ -152,20 +156,39 @@ func openNetwork(root string, cfg *container.Config, devices, deferPorts bool, l
 		return n, nil
 	}
 	n.resolv = defaultResolv(cfg)
+	if cfg.HostNetwork() {
+		// Docker's hosts file, with the hostname, the host's, at
+		// 127.0.1.1, which is the container's own, or the host's.
+		n.hostnameAddrs = []string{hostNetworkHostnameAddr}
+	}
 	if !devices {
 		return n, nil
 	}
 	dev := &virtio.Net{MAC: netstack.GuestMAC, MTU: netstack.MTU, Timed: nettrace.On}
-	stack, err := netstack.New(netstack.Config{
+	sc := netstack.Config{
 		Output:         dev.Deliver,
 		GuestChecksums: dev.GuestChecksums,
 		HostGateway:    cfg.HostGateway,
 		Publish:        cfg.Publish,
 		Refuse:         network.Open(root).Subnets(),
 		Logf:           logf,
-	})
+	}
+	var hostAddrs []netip.Addr
+	if cfg.HostNetwork() {
+		// The guest's loopback reaches the host's through the gateway,
+		// and the ports it listens on are published as it does.
+		var err error
+		if hostAddrs, err = netstack.DefaultPublishAddresses(); err != nil {
+			return nil, err
+		}
+		sc.HostGateway, sc.Publish = true, nil
+	}
+	stack, err := netstack.New(sc)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.HostNetwork() {
+		n.host = newHostPorts(hostAddrs, stack, logf)
 	}
 	// The stack checks no checksums, so a frame's offload means nothing
 	// to it.
@@ -932,6 +955,9 @@ func (n *guestNetwork) close(logf func(string, ...any)) {
 	}
 	if n.user != nil {
 		n.user.pub.Close()
+	}
+	if n.host != nil {
+		n.host.close()
 	}
 	for _, nic := range n.nics {
 		nic.close(logf)

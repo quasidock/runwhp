@@ -347,6 +347,13 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	defer stopServices()
 	members := newMemberHost(proxy, logf)
 	status.onMember = members.deliver
+	if network.host != nil {
+		status.onListen = network.host.deliver
+		diag := cmp.Or[io.Writer](bio.Diag, Diag)
+		network.host.warnf = func(format string, a ...any) {
+			fmt.Fprintf(diag, "runwhp: "+format+"\n", a...)
+		}
+	}
 	ended := status.onEnded
 	status.onEnded = func() {
 		members.containerEnded()
@@ -525,6 +532,11 @@ func containerSpec(cfg *container.Config, storage *containerStorage, scratch, ke
 	}
 	if network != nil {
 		spec.Networks, spec.Resolv, spec.HostnameAddrs = network.specs, network.resolv, network.hostnameAddrs
+		if network.host != nil {
+			// A build step's loopback reaches the host's too, but it
+			// publishes nothing.
+			spec.HostNetwork = &guestspec.HostNetwork{Redirect: true, Publish: !spec.StepEnd}
+		}
 	}
 	if storage.emulator {
 		spec.Emulator = &guestspec.Emulator{Layer: storage.layerCount + storage.extraLayers - 1, Handlers: emulator.Binfmts(nil)}
