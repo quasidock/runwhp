@@ -1899,3 +1899,74 @@
   The page file, on D: and managed by Windows, grows past the limit: at
   21.2 GiB the limit rose by 1 GiB for a few seconds, and Windows logged
   no low-memory event.
+- **Docker 29's IPv6, as runwhp follows it** (Docker 29.10.2 in WSL, no
+  `daemon.json`). `network create --ipv6` with no subnet takes a `/64` of
+  a ULA `/48` derived from the engine's ID, the lowest free first; the
+  gateway is `::1` and containers lease from `::2` in order, with random
+  MACs. A v6 `--subnet` without `--ipv6` is dropped without a word, and a
+  v4 one with `--ipv4=false`; `--ipv4=false` alone is "IPv4 or IPv6 must
+  be enabled". In the container, the global address has no duplicate
+  address detection (`IFA_F_NODAD`), and the link-local one has it,
+  tentative for a moment after boot or a connect; the default route goes
+  through the gateway, with metric 1024. An interface on a network
+  without IPv6 has `disable_ipv6=1`. `/etc/hosts` names the container at
+  each of its addresses, IPv4 then IPv6. A name with no address of the
+  family asked gets NOERROR with no answer. Docker forwards AAAA
+  questions for outside names to every container, IPv4-only ones too.
+  A `[::1]` client of a port whose server listens on `0.0.0.0` alone is
+  connected, then closed by docker-proxy.
+- **gVisor's IPv6 works behind runwhp's router** with promiscuous mode and
+  spoofing, as IPv4 does: its forwarders take IPv6 TCP and UDP for any
+  address, and it answers neighbour solicitations for the gateway. With
+  `HandleRAs` off and no SLAAC it sends no router advertisements or
+  duplicate address checks of its own. A wildcard listen wants an empty
+  address, not `::`.
+- **Linux drops UDP over IPv6 with a zero checksum**, whatever the frame
+  is marked. With the guest's checksums offloaded, gVisor leaves UDP's
+  checksum zero and the device marks the frame as checked: TCP takes
+  that, and UDP over IPv4, where zero means none, but IPv6 makes UDP's
+  checksum mandatory, and udp6 refuses a zero one even when the skb is
+  `CHECKSUM_UNNECESSARY`. DNS at the IPv6 gateway, outside UDP and
+  published UDP to IPv6 addresses got nothing back, while unit tests,
+  whose guests are gVisor stacks, passed. The stack now fills such a
+  checksum in on its way out.
+- **A live connect could not write `disable_ipv6`.** At boot init sets it
+  before the container's `/proc/sys` is mounted read-only; on a
+  hot-plugged interface it is too late. Init now opens
+  `/proc/sys/net/ipv6/conf` as it starts, as it does the vm sysctls, and
+  writes through `openat`. Deleting a default route that is not there is
+  ESRCH for IPv4 and ENOENT for IPv6.
+- **`Icmp6SendEcho2` needs no administrator**, as `IcmpSendEcho2` does
+  not: `::1` answers in about 1.1 ms. With no IPv6 route it fails with
+  `ERROR_NETWORK_UNREACHABLE`, or status 11002 or 11003, at once. Its
+  reply is `ICMPV6_ECHO_REPLY`, 36 bytes: the address at 6 and the status
+  at 28.
+- **The docker CLI puts `--ip` and `--ip6` given no `--network` on an
+  endpoint named `default`**, which runwhp read as the mode's own and
+  skipped, so the addresses were dropped rather than refused.
+- **Go turns Windows Error Reporting off in its programs**, so a Go
+  program that Windows ends for a damaged heap, `STATUS_HEAP_CORRUPTION`
+  (`0xC0000374`), leaves no dump and no event in the Application log.
+  `GOTRACEBACK=wer` turns it back on, and Windows then writes a minidump
+  to `%LOCALAPPDATA%\CrashDumps`, as `LocalDumps` sets it on the test
+  machine. The access violation in iteration 44's hang dump, `ntdll.dll`
+  at `0x53f1b`, is in the function only `RtlFreeHeap` calls: the heap
+  was damaged before `ExitProcess` freed it.
+- **Windows tells of a directory's changes only from the first
+  `ReadDirectoryChangesW`.** What changes after the directory is opened
+  but before that first read is not told of; what changes between two
+  reads is kept for the next. compose watch had said "Watch enabled"
+  before its first read was issued.
+- **A store's 30,000 build cache entries slow the commands that read
+  them all**, `container prune`, `image prune`, `builder prune` and
+  `system df`, the last three under the store's lock, which `run` waits
+  on. A stress of 1,539 `--no-cache` builds left that many in the e2e
+  store, and the matrix after it was a third slower, with three tests
+  past their times.
+- **Testcontainers' Kafka module runs a script it copies in after the
+  start**: its command waits, `while [ ! -f /tmp/testcontainers_start.sh
+  ]; do sleep 0.1; done`, and execs the file as soon as it is there.
+  Linux refuses to exec a file some process still has open for writing,
+  `ETXTBSY`, and `sh` exits 126. A copy that makes the file at its name
+  before its data is in can lose that race; Docker's does it in
+  microseconds, runwhp's waited on the host's stream.

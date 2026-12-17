@@ -1,5 +1,27 @@
 # Status
 
+- **Iteration 51** (2026-12-17): IPv6. User-defined networks take
+  `--ipv6`, as Docker 29's do, and `--ipv4=false` for IPv6 alone, through
+  runwhp's CLI, the Engine API, runwhp's compose and Docker Compose. Each
+  gets a ULA `/64`, chosen or given. Containers lease addresses from `::2`
+  or `--ip6`, have their names answered for AAAA and `ip6.arpa`, ping each
+  other, reach each other's link-local addresses, and join and leave such
+  networks as they run. A container with IPv6 reaches outside IPv6
+  addresses through the host's sockets and pings beyond the gateway
+  through Windows's ICMPv6 helper, unelevated. It gets AAAA answers for
+  outside names only while the host has an IPv6 route. `--dns` takes IPv6
+  servers. A published port takes an IPv6 client to the container's IPv6
+  address, and to its IPv4 one should it refuse there. The default network
+  stays IPv4, as Docker's default bridge is. Five bugs the new tests found
+  are fixed, among them UDP over IPv6, which Linux dropped for a zero
+  checksum. The matrix found three older bugs, also fixed: `compose watch`
+  could miss a change made as it started, a container sharing another's
+  network named the wrong cause when that one was removed, and a file
+  copied into a container could be run half written. IPv6 costs what IPv4
+  does: 200 MB in 0.40 s either way, a ping in 0.82 ms against 0.79, and
+  an AAAA lookup as fast as an A. `run` and `compose up` cost what they
+  did. See [Iteration 51 results](#iteration-51-results).
+
 - **Iteration 50** (2026-12-16): more Engine API clients. Testcontainers
   for Java 2.0.5 and for Node 12.2.3 run through runwhp's API as they do
   against Docker, with Ryuk: the core of each, and the PostgreSQL, MySQL,
@@ -5162,3 +5184,146 @@ them, each for a cause fixed:
 
 The third and fourth runs passed whole, but came before the tests shared
 memory that way, and are not counted.
+
+## Iteration 51 results
+
+Iteration 51 took on IPv6, as the user chose, over Kubernetes, host
+networking and reliability loose ends. The user also chose IPv6 beyond
+the host and IPv6-only networks, left the default network IPv4, and had
+published ports fall back to IPv4.
+
+- **Docker as the reference.** Docker 29.10.2 in WSL, with no
+  `daemon.json`, set what runwhp follows: the subnets and addresses, the
+  texts, inspect's fields, `/etc/hosts`, the sysctls, the DNS answers and
+  the published ports. See [findings](findings.md).
+- **The store.** A network has `IPv6`, `NoIPv4`, `Subnet6`, `Gateway6`
+  and `IPRange6`, and an endpoint `IPv6`, all left out of the JSON when
+  unset, so networks and containers made before read as IPv4.
+  - Each store picks a ULA `/48` at random, once, and hands out its
+    `/64`s lowest first, past those of other networks and the host's
+    interfaces.
+  - IPv6 reserves the subnet-router anycast address, the gateway and the
+    auxiliary addresses.
+  - An IPv6-only network's MACs take the last 32 bits of the address, and
+    one that would match another container's or the gateway's is refused.
+- **The switch.** The router carries IPv6 between guests by MAC and
+  answers neighbour solicitations for peers, global and link-local, as it
+  answers ARP. It drops duplicate address checks, router messages,
+  redirects and multicast listener reports, and floods other multicast.
+- **The stack.** gVisor's stack has IPv6 on such a network: the gateway,
+  DNS on it, TCP and UDP beyond the host, the IPv6 gateway as the host's
+  loopback with `host-gateway`, and ICMPv6 echo beyond it through
+  `Icmp6SendEcho2`. It refuses the network's own subnets, other runwhp
+  networks, loopback, link-local, multicast and IPv4-mapped addresses.
+  AAAA answers for outside names wait on a check of the host's IPv6
+  route, kept 10 s.
+- **Published ports.** An IPv6 client is dialled to the container's IPv6
+  address and, on a reset, to its IPv4 one. UDP takes the client's
+  family.
+- **The guest.** Init adds the IPv6 address over rtnetlink with
+  `IFA_F_NODAD` and the default route through the gateway, sets
+  `disable_ipv6` on interfaces without IPv6, and names the container in
+  `/etc/hosts` at each address, at boot and on a live connect.
+- **The front ends.** `network create --ipv6`, `--ipv4=false` and an IPv6
+  IPAM configuration beside the IPv4 one; `--ip6` on `run`, `create` and
+  `network connect`; `ip6=` in `--network`; IPv6 `--dns`; and the inspect
+  fields, as the CLI, the Engine API and compose's `enable_ipv6`,
+  `enable_ipv4` and `ipv6_address` give them. `--link-local-ip` and
+  `link_local_ips` are still refused.
+- **Found by the new tests, and fixed:**
+  - UDP over IPv6 from the stack got no answer in a Linux guest: with
+    checksums offloaded, gVisor left the checksum zero, which IPv6 forbids
+    and Linux drops whatever the frame says. DNS at the IPv6 gateway,
+    outside UDP and published UDP were affected. The stack fills it in.
+  - A live connect to a network without IPv6 failed: the container's
+    `/proc/sys` is read-only by then. Init opens the IPv6 sysctls as it
+    starts.
+  - Moving the default route failed where there was no IPv6 one to
+    delete, which the kernel gives as ENOENT, not IPv4's ESRCH.
+  - The docker CLI's `--ip` and `--ip6` given no `--network` were dropped
+    rather than refused.
+  - `compose up` made an `ipv6_address` service's replacement before
+    stopping it, where the address is one VM's at a time.
+- **e2e.** `test/e2e/netipv6_windows_test.go` has nine tests: dual-stack
+  networks, IPv6-only ones, live connect, published TCP and UDP from
+  `[::1]` with the fallback, the host's `::1` at the IPv6 gateway with
+  ping6 and IPv6 `--dns`, isolation, 200 MB over IPv6, the docker CLI,
+  and runwhp's compose and Docker Compose.
+
+| | Iteration 50 | Iteration 51 | Docker in WSL |
+| --- | --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 151.5 ms | 151.3 ms | |
+| `compose up -d`, ten services | 638.2 ms | 654.1 ms | |
+| `run --rm`, IPv4 network / dual-stack | | 159.0 / 157.9 ms | |
+| 200 MB between containers, IPv4 / IPv6 | | 0.40 / 0.40 s | 1.39 / 1.37 s |
+| ping between containers, IPv4 / IPv6 | | 0.79 / 0.82 ms | 0.15 / 0.15 ms |
+| Published port from 127.0.0.1 / `[::1]` / `[::1]` through the fallback | | 6.5 / 6.5 / 7.0 ms | |
+| 200 lookups of a container's name, A / AAAA | | 0.22 / 0.22 s | 0.32 / 0.32 s |
+
+These are medians (`out/bench/i51.sh`, results in `out/bench/i51/`):
+- of 25 `run`s and 20 `up`s, interleaved with iteration 50's build;
+- of 20 `run`s on each network, interleaved;
+- of 20 transfers, and 10 rounds of the others; a published port's
+  figure is the median of 20 requests, each on a new connection, from Go.
+
+The targets were met:
+- `run` within 1.5 ms of iteration 50's, and `up` within 3 %, at 2.5 %;
+- `run` on a dual-stack network within 3 ms of an IPv4 one;
+- IPv6's transfer and ping within 10 % of IPv4's;
+- a published port from `[::1]`, directly and through the fallback,
+  within 2 ms of `127.0.0.1`;
+- an AAAA lookup no slower than an A.
+
+The matrix ran twenty-one times, and its last three passed whole: 350
+tests in each configuration besides nerdctl's six, with 2 skipped, and
+343 on WSL's kernel, with 9 skipped. The nine IPv6 tests ran in each,
+WSL's kernel among them. Nine runs failed, each for a cause found, and
+fixed but for one:
+
+- `TestIPv6Publish` at 16 vCPUs: the test picked its UDP port by binding
+  one and letting it go, and Windows then refused it to runwhp
+  (`WSAEACCES`). It now has runwhp pick the port, and reads it back.
+- `TestNetworkPortReuse` at 16 vCPUs: with the host saturated, the
+  server's FIN came after nc's input ended, the guest closed first, and
+  its socket waited in TIME-WAIT, which the test waited out past its
+  time. nc reuses such a port at once, so the test waits only for the
+  others.
+- `TestComposeEvents` at one vCPU: the test gave `--until` in whole
+  seconds, which cut off an event less than a second old.
+- `TestBuildMountFrom`: a build ended with `STATUS_HEAP_CORRUPTION` in a
+  step. Its cause is not known. The access violation in iteration 44's
+  hang dump is in `RtlFreeHeap`'s free, so the two may be one; 1,539
+  builds of 20 steps, three at once, did not show it again, and Go turns
+  off Windows Error Reporting, so it left no dump. The e2e now turns it
+  back on and keeps a runwhp's dump in `out/e2e-hangs`; no run since
+  left one.
+- `TestRestarting` everywhere, and `TestVolumeInUse` and
+  `TestVolumeAfterHardStop`: that stress had left 30,000 build cache
+  entries in the e2e store, which `container prune`, `system df` and the
+  other prunes read whole, and the run was a third slower. They are
+  pruned; the stress belongs in a store of its own.
+- `TestBuildRemote` at one vCPU: `git init` could not replace the config
+  it had just written, as iteration 48's clone could not, and is tried
+  again.
+- `TestComposeRecreateDowntime` at 16 vCPUs: beside an emulated build
+  and Testcontainers' Java, the hypervisor ran at 100 % through all three
+  rounds, a median of 404 ms against 400. Timed, it now runs alone.
+- `TestComposeUpWatch`: `up --watch` said "Watch enabled" before its
+  first read of the directories' changes, and missed a change made in
+  between, so no rebuild came. compose watch and `up --watch` now say it
+  once the watch is up, as Docker Compose does, and `up --watch`
+  attaches only then.
+- `TestNetworkContainerStopsWithHost` at 16 vCPUs: a container in
+  another's network, starting again, read its host's record as exited,
+  then found it gone, as `delete -f` stops a host and then removes it, and
+  ended saying the host was exited. It now says the host is gone.
+- `TestTestcontainersJava`: Kafka's container exited with 126 three
+  times. It waits in a loop for its start script to appear and runs it,
+  and init made the file at its name and then wrote into it what came
+  from the host: run while still open for writing, exec refuses it. A
+  file copied into a container is now written under another name and
+  renamed once it is whole.
+- `TestTraefikCompose` at 16 vCPUs: the test counted each answer by the
+  whoami's hostname, its container's short ID, and any other by its
+  status code, and one ID, 333631390334, read as a status. Statuses are
+  now counted apart.

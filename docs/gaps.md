@@ -201,8 +201,30 @@
   each one's registers: some 6 ms more than over virtio-mmio with the usual
   six devices. Each layer is an ext4 mount besides: 50 layers add 23 ms to
   a boot, mounted 16 at a time.
-- The network is IPv4 only: there are no IPv6 addresses, AAAA answers
-  or IPv6 `--dns` servers.
+- The default network is IPv4 only, as Docker's default bridge is
+  without `daemon.json`: only user-defined networks made with `--ipv6`
+  have IPv6. Build steps and nerdctl's containers are IPv4 only too.
+- IPv6 beyond the host is untested: the test machine, and its WSL, have
+  no IPv6 but loopback and link-local. The unit tests reach outside IPv6
+  addresses through a fake dialer, and e2e reaches the host's `::1`.
+- AAAA answers for outside names go to a container with IPv6 only while
+  the host has a route to IPv6's internet, checked by a UDP connect and
+  kept 10 s; Docker forwards AAAA questions always, IPv4-only containers'
+  too. A host that gains or loses IPv6 is noticed within 10 s.
+- `host-gateway` in `--add-host` is `10.0.2.2` on every network, as
+  Docker's is the IPv4 gateway, so a container on an IPv6-only network
+  reaches the host at its network's IPv6 gateway, not by that name.
+- A container's link-local address is the kernel's to check for
+  duplicates, as with Docker, which takes about 2 s after boot or a
+  connect; until then it neither sends from it nor takes packets for it.
+  Its global address is usable at once.
+- A port published on a dual-stack container takes an IPv6 client to the
+  container's IPv6 address and, refused there, to its IPv4 address, where
+  Docker's proxy closes it; a UDP port takes the client's family, with no
+  second try.
+- `ping -6` beyond the gateway fails at once on a host with no IPv6
+  route: Windows's helper answers that the network is unreachable, which
+  the container gets as ICMPv6's destination unreachable.
 - Of ICMP, only echo requests go beyond the gateway, sent again from the
   host, so `ping` and `traceroute -I` work, but traceroute's UDP probes,
   whose TTL the host's sockets do not keep, and other ICMP stop there. A
@@ -289,7 +311,15 @@
   the 10 minutes' guard, which it now keeps. runwhp and the containerd
   shim now end with `TerminateProcess`, which tells no DLL, so that path
   is not taken; that it does not come back is known only from the
-  matrix runs since.
+  matrix runs since. The access violation of iteration 44's is in
+  `RtlFreeHeap`'s free, so the process's heap was most likely corrupt by
+  then; in iteration 51's matrix a `build` ended in a step with
+  `STATUS_HEAP_CORRUPTION`, `0xC0000374`, which Windows raises as it finds
+  its heap damaged. The two may be one cause, which is not known: 1,539
+  builds of 20 steps, three at once, did not show it again, and Go turns
+  off Windows Error Reporting in its programs, so neither left a dump.
+  The e2e tests now set `GOTRACEBACK=wer`, so that Windows writes one,
+  and copy it to `out/e2e-hangs`.
 - A running container joins and leaves networks only if it started on a
   user-defined network: one that started off every network, after a
   `network disconnect` while it was stopped, is refused until it is
@@ -301,12 +331,13 @@
   guest's bus, unused, until the container stops. A random host port is
   bound anew, perhaps elsewhere, when a container that had no network
   beyond its containers joins one again.
-- `network create` takes no `--ipv6`, no driver but `bridge` and no IPAM
-  driver but `default`. Of the bridge's options it honours the MTU,
+- `network create` takes no driver but `bridge` and no IPAM driver but
+  `default`, and one subnet of each family. Of the bridge's options it honours the MTU,
   `host_binding_ipv4`, `enable_icc` and `container_iface_prefix`, and
   refuses those that would route containers' addresses beyond their
-  networks: `enable_ip_masquerade=false`, `inhibit_ipv4=true` and a
-  `gateway_mode_ipv4` other than `nat`. Others, `bridge.name` among them,
+  networks: `enable_ip_masquerade=false`, `inhibit_ipv4=true`, which
+  Docker takes with `--ipv6`, and a `gateway_mode_ipv4` other than `nat`;
+  IPv6's `gateway_mode_ipv6` is kept and changes nothing. Others, `bridge.name` among them,
   and `--ipam-opt`'s, are kept and change nothing, as Docker keeps keys it
   does not know. A subnet given may overlap the host's interfaces, as
   Docker's may, and hides the host's addresses there from the network's
@@ -314,8 +345,8 @@
   part by a host route that comes later. `--ip` needs no `--subnet`,
   where Docker's does. Containers on an internal network still reach
   their gateway's DNS, which answers their names alone.
-- There is no `--network host`, `--link`, `--mac-address` or
-  `gw-priority`, and a container on runwhp's default network cannot join
+- There is no `--network host`, `--link`, `--mac-address`,
+  `--link-local-ip` or `gw-priority`, and a container on runwhp's default network cannot join
   another as it runs, as one on Docker's `bridge` can. One that is not
   running moves from the default network to the one it joins, where
   Docker's would be on both, and connecting one that is not running to
@@ -374,7 +405,8 @@
   for up to 2 s after one starts, a name or alias others already find
   elsewhere, a scaled service's say, may be answered without it.
 - `compose up` makes a container's replacement first, as Docker Compose
-  does, but for a container with volumes, an `ipv4_address`, or in
+  does, but for a container with volumes, an `ipv4_address` or
+  `ipv6_address`, or in
   another's network: as a volume and an address are one VM's at a time,
   it stops that one first, and the service is down for the new VM's boot
   too, about 0.6 s rather than 50 ms. On the default network, a new
