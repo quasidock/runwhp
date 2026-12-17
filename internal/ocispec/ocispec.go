@@ -37,9 +37,9 @@ import (
 
 // Annotations runwhp reads.
 const (
-	// NetworkAnnotation turns the container's network off with "none";
-	// nerdctl's own --network can only be none, and every container gets
-	// runwhp's network otherwise.
+	// NetworkAnnotation turns the container's network off with "none",
+	// or puts it on the host's with "host"; nerdctl's own --network can
+	// only be none, and every container gets runwhp's network otherwise.
 	NetworkAnnotation = "io.runwhp.network"
 	// BindOwnerAnnotation names the owner of host files in bind mounts, as
 	// the label of its name does a container of runwhp's own.
@@ -299,14 +299,21 @@ type portMapping struct {
 }
 
 // network gives the container runwhp's network, unless NetworkAnnotation
-// says none, with the ports nerdctl published and the hosts it added.
+// says none or host, with the ports nerdctl published and the hosts it
+// added.
 func network(cfg *container.Config, ann map[string]string) error {
 	switch v := ann[NetworkAnnotation]; v {
 	case "", "user":
 		cfg.Network = true
+	case container.NetworkHost:
+		// As run --network host: the host's name, unless one was given.
+		cfg.Network, cfg.NetworkMode = true, container.NetworkHost
+		if cfg.Hostname == "" {
+			cfg.Hostname, _ = osHostname()
+		}
 	case "none":
 	default:
-		return fmt.Errorf("%s=%q: want user or none", NetworkAnnotation, v)
+		return fmt.Errorf("%s=%q: want user, host or none", NetworkAnnotation, v)
 	}
 	if v := ann[extraHostsAnnotation]; v != "" {
 		var hosts []string
@@ -371,8 +378,16 @@ func network(cfg *container.Config, ann map[string]string) error {
 	if !cfg.Network && (len(cfg.Publish) > 0 || cfg.HostGateway) {
 		return fmt.Errorf("%s=none cannot be combined with -p or --add-host NAME:host-gateway", NetworkAnnotation)
 	}
+	if cfg.HostNetwork() && len(cfg.Publish) > 0 {
+		// Docker discards them, with a warning the shim has no way to give.
+		return fmt.Errorf("%s=host cannot be combined with -p: the ports the container listens on are published as it does", NetworkAnnotation)
+	}
 	return nil
 }
+
+// osHostname is the host's name, for a host-network container; tests
+// replace it.
+var osHostname = os.Hostname
 
 // hasIPv6 reports whether the host has IPv6, for ports on ::; tests
 // replace it.

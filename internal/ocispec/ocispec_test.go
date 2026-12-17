@@ -191,6 +191,28 @@ func TestNetworkNone(t *testing.T) {
 	}
 }
 
+// TestNetworkHost puts the container on the host's network, with the
+// host's name unless nerdctl gave one; -p is refused.
+func TestNetworkHost(t *testing.T) {
+	osHostname = func() (string, error) { return "WINHOST", nil }
+	defer func() { osHostname = os.Hostname }()
+	s := loadSpec(t, "plain.json", "")
+	s.Annotations[NetworkAnnotation] = "host"
+	cfg, err := Config(Task{Spec: s, Rootfs: testRootfs})
+	if err != nil || !cfg.Network || !cfg.HostNetwork() || cfg.Hostname != "WINHOST" {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	s.Annotations[hostnameAnnotation] = "mine"
+	if cfg, err := Config(Task{Spec: s, Rootfs: testRootfs}); err != nil || cfg.Hostname != "mine" {
+		t.Errorf("--hostname: %+v, %v", cfg, err)
+	}
+	s = loadSpec(t, "plain.json", `{"portMappings":[{"HostPort":8080,"ContainerPort":80,"Protocol":"tcp"}]}`)
+	s.Annotations[NetworkAnnotation] = "host"
+	if _, err := Config(Task{Spec: s, Rootfs: testRootfs}); err == nil || !strings.Contains(err.Error(), "io.runwhp.network=host cannot be combined with -p") {
+		t.Errorf("host with a published port: %v", err)
+	}
+}
+
 func TestBindOwner(t *testing.T) {
 	s := loadSpec(t, "plain.json", "")
 	s.Annotations[BindOwnerAnnotation] = "www-data"
