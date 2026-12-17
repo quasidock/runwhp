@@ -50,10 +50,13 @@ type Container struct {
 	// container shares the network of that service's first container, or
 	// of that container, rather than joining networks.
 	SharedNetwork string
-	Networks      []Attachment
-	Ports         []Port
-	Expose        []string // as --expose takes them
-	ExtraHosts    []string // NAME:IP, as --add-host takes them
+	// HostNetwork is network_mode: host: the container is on the host's
+	// network, and publishes no ports of its own.
+	HostNetwork bool
+	Networks    []Attachment
+	Ports       []Port
+	Expose      []string // as --expose takes them
+	ExtraHosts  []string // NAME:IP, as --add-host takes them
 	// DNS, DNSSearch and DNSOptions are dns, dns_search and dns_opt, as
 	// --dns, --dns-search and --dns-option take them.
 	DNS, DNSSearch, DNSOptions []string
@@ -189,6 +192,8 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		c.DefaultNetwork = true
 	case strings.HasPrefix(m, types.ContainerPrefix) || strings.HasPrefix(m, types.ServicePrefix):
 		c.SharedNetwork = m
+	case m == "host":
+		c.HostNetwork = true
 	default:
 		refuse("network_mode "+m, "every container has a VM, and a network, of its own")
 	}
@@ -338,6 +343,14 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		}
 		c.Ports = append(c.Ports, pt)
 	}
+	if c.HostNetwork && len(c.Ports) > 0 {
+		// As Docker Compose says, and keeps them exposed.
+		pr.warn("service %q: Published ports are discarded when using host network mode", s.Name)
+		for _, pt := range c.Ports {
+			c.Expose = append(c.Expose, fmt.Sprintf("%d/%s", pt.Target, cmp.Or(pt.Protocol, "tcp")))
+		}
+		c.Ports = nil
+	}
 	c.Expose = append(c.Expose, s.Expose...)
 	c.DNS, c.DNSSearch, c.DNSOptions = s.DNS, s.DNSSearch, s.DNSOpts
 	for _, name := range sortedKeys(s.ExtraHosts) {
@@ -416,7 +429,7 @@ func pullPolicy(s types.ServiceConfig, pr *Problems) string {
 // networks fills a container's networks: each with the service's name as
 // an alias, as Docker Compose gives it, and the aliases links ask for.
 func networks(p *types.Project, s types.ServiceConfig, c *Container, pr *Problems) {
-	if c.NoNetwork || c.DefaultNetwork || c.SharedNetwork != "" {
+	if c.NoNetwork || c.DefaultNetwork || c.SharedNetwork != "" || c.HostNetwork {
 		return
 	}
 	var linkAliases []string

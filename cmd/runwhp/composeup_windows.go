@@ -455,7 +455,7 @@ func (c *composeCtx) usedNetworks(plan *upPlan) []string {
 	used := map[string]bool{}
 	for _, n := range plan.names {
 		s := plan.project.Services[n]
-		if pl := plan.plans[n]; pl.NoNetwork || pl.DefaultNetwork {
+		if pl := plan.plans[n]; pl.NoNetwork || pl.DefaultNetwork || pl.HostNetwork {
 			continue
 		}
 		for key := range s.Networks {

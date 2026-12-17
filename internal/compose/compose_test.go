@@ -3,6 +3,7 @@ package compose
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -320,6 +321,44 @@ services:
 	}
 }
 
+// network_mode: host puts the service on the host's network, joining none
+// of the project's, and discards its ports, saying so, as Docker Compose
+// does; networks beside it are refused, as by compose-go.
+func TestHostNetworkMode(t *testing.T) {
+	p, _ := project(t, map[string]string{"compose.yaml": `
+services:
+  web: {image: a, network_mode: host, ports: ["8080:80", "53:53/udp"], expose: ["9000"]}
+  side: {image: a, network_mode: "service:web"}
+`}, LoadOptions{})
+	var pr Problems
+	c := Translate(p, p.Services["web"], &pr)
+	if !c.HostNetwork || len(c.Networks) != 0 || c.Ports != nil || fmt.Sprint(c.Expose) != "[80/tcp 53/udp 9000]" {
+		t.Errorf("web: %+v", c)
+	}
+	if err := pr.Err(); err != nil {
+		t.Error(err)
+	}
+	if fmt.Sprint(pr.Warnings) != `[service "web": Published ports are discarded when using host network mode]` {
+		t.Errorf("warnings %q", pr.Warnings)
+	}
+	if side := Translate(p, p.Services["side"], &pr); side.SharedNetwork != "service:web" || side.HostNetwork {
+		t.Errorf("side: %+v", side)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(`
+services:
+  web: {image: a, network_mode: host, networks: [n]}
+networks:
+  n: {}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(context.Background(), LoadOptions{ProjectDir: dir}); err == nil || !strings.Contains(err.Error(), "service web declares mutually exclusive `network_mode` and `networks`") {
+		t.Errorf("network_mode host with networks: %v", err)
+	}
+}
+
 // A service's platform is its own, else DOCKER_DEFAULT_PLATFORM's, from
 // the environment or .env.
 func TestPlatform(t *testing.T) {
@@ -378,7 +417,7 @@ services:
 func TestRefused(t *testing.T) {
 	p, _ := project(t, map[string]string{"compose.yaml": `
 services:
-  host: {image: a, network_mode: host}
+  host: {image: a, network_mode: "bridge2"}
   shares: {image: a, network_mode: "service:host"}
   dev: {image: a, devices: ["/dev/sda:/dev/sda"]}
   gpu: {image: a, gpus: all}
@@ -413,7 +452,7 @@ secrets:
 		t.Errorf("network_mode service: refused: %s", got)
 	}
 	for _, want := range []string{
-		`service "host": network_mode host is not supported`,
+		`service "host": network_mode bridge2 is not supported`,
 
 		`service "dev": devices is not supported`,
 		`service "gpu": gpus is not supported`,

@@ -104,6 +104,8 @@ func networkOf(c compose.Container) (networkRequest, error) {
 		// service:NAME is the container's to resolve as it is made, by
 		// withSharedNetwork.
 		r.attach = []networkWant{{name: c.SharedNetwork}}
+	case c.HostNetwork:
+		r.attach = []networkWant{{name: network.Host}}
 	case c.DefaultNetwork:
 	default:
 		for _, a := range c.Networks {
