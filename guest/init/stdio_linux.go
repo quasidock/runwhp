@@ -26,8 +26,14 @@ import (
 type stdio struct {
 	child           []*os.File // the process's fds 0, 1 and 2
 	closeAfterStart []*os.File // init's copies of the process's ends
-	master          *os.File   // the pty master, with a terminal
-	outputs         []*output
+	// closeAfterEnd is init's copy of a terminal's slave, which it keeps
+	// open while the process runs: a pty master reads EIO whenever no
+	// slave is open, as when systemd, PID 1, keeps none between the lines
+	// it writes to /dev/console, and the output would end there.
+	// containerd's console waits through EIO until the process is gone.
+	closeAfterEnd []*os.File
+	master        *os.File // the pty master, with a terminal
+	outputs       []*output
 }
 
 // newStdio sets up the process's standard streams and starts relaying them.
@@ -51,7 +57,7 @@ func newStdio(spec *guestspec.Spec, ports map[string]*os.File, uid uint32) (*std
 		}
 		s.master = master
 		s.child = []*os.File{slave, slave, slave}
-		s.closeAfterStart = []*os.File{slave}
+		s.closeAfterEnd = []*os.File{slave}
 		s.output(ports[guestspec.PortStdout], master)
 		if stdin != nil {
 			go relay(master, stdin)
@@ -114,11 +120,23 @@ func (s *stdio) output(port, src *os.File) {
 }
 
 // started closes init's copies of the process's ends, so that the output
-// relays reach end of file once every process holding them is gone.
-func (s *stdio) started() {
+// relays reach end of file once every process holding them is gone: all of
+// them if err says the process did not start.
+func (s *stdio) started(err error) {
 	for _, f := range s.closeAfterStart {
 		f.Close()
 	}
+	if err != nil {
+		s.ended()
+	}
+}
+
+// ended closes the copies init kept while the process ran.
+func (s *stdio) ended() {
+	for _, f := range s.closeAfterEnd {
+		f.Close()
+	}
+	s.closeAfterEnd = nil
 }
 
 // wait waits, once the process has ended, until its output has been passed
@@ -126,6 +144,7 @@ func (s *stdio) started() {
 // well, as it does once no process has it open, but no longer than limit: a
 // process left behind may keep it open. It reports whether it ended.
 func (s *stdio) wait(limit time.Duration) bool {
+	s.ended()
 	deadline := time.After(limit)
 	ended := true
 	for _, o := range s.outputs {

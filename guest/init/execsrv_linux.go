@@ -263,7 +263,7 @@ func (s *execServer) run(ctl *os.File, ex *guestspec.Exec) {
 	pid, done, err := children.start(func() (int, error) {
 		return cgroup.forkExec(held, p.exe, ex.Args, attr)
 	})
-	streams.started()
+	streams.started(err)
 	if err != nil {
 		failed(execFailure(ex.Args[0], err))
 		return

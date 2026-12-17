@@ -146,7 +146,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	pid, done, err := children.start(func() (int, error) {
 		return held.forkExec(exe, args, attr)
 	})
-	streams.started()
+	streams.started(err)
 	if err != nil {
 		return guestspec.Status{}, execFailure(spec.Args[0], err)
 	}

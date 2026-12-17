@@ -180,6 +180,14 @@ func TestConsoleTTY(t *testing.T) {
 	if r := run(t, alpine, "ls", "/dev/console"); r.code == 0 {
 		t.Errorf("/dev/console without a terminal: %+v", r)
 	}
+
+	// A process that has closed every copy of its terminal and opens
+	// /dev/console again later, as systemd does for each status line, is
+	// still heard: kind waits for one of those lines in the log.
+	name := newName(t)
+	detached(t, "--name", name, "-t", alpine, "sh", "-c",
+		`echo one; exec </dev/null >/dev/null 2>&1; sleep 0.5; echo two > /dev/console`)
+	waitLog(t, name, "two")
 }
 
 // TestTTYInterrupt sends Ctrl+C as a key, which the guest's terminal turns
