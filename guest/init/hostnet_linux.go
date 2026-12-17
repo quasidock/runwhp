@@ -25,7 +25,9 @@ import (
 // socket of the guest's there, to the gateway, which takes it to the
 // host's loopback; another keeps the sockets they listen on, which init
 // reports to the host, to publish on the same ports. The programs load
-// while the root is prepared.
+// while the root is prepared. On a kernel without cgroup BPF, init reads
+// the listening sockets from /proc/net instead, every pollListenersEvery,
+// and the container's loopback stays its own.
 
 // hostNetLoading is the programs' load, started by prepareHostNet, or nil.
 var hostNetLoading *hostNetLoad
@@ -113,16 +115,23 @@ func startHostNet(spec *guestspec.Spec, ctl *controller) {
 	if err == nil {
 		err = h.l.Attach(podCgroupDir)
 	}
+	// Without the default link's addresses there is nothing to publish
+	// through.
+	publish := spec.HostNetwork.Publish && h.guest.IsValid()
 	if err != nil {
 		if h.l != nil {
 			h.l.Close()
 		}
-		logf("host network: %v; the container's loopback stays its own, and its ports are not published", err)
-		return
+		if !publish {
+			logf("host network: %v; the container's loopback stays its own", err)
+			return
+		}
+		logf("host network: %v; the container's loopback stays its own, and init looks for the ports it listens on every %v", err, pollListenersEvery)
+	} else {
+		stamp("host network attached")
+		debugf("host network programs loaded in %d µs", h.took.Microseconds())
 	}
-	stamp("host network attached")
-	debugf("host network programs loaded in %d µs", h.took.Microseconds())
-	if !spec.HostNetwork.Publish {
+	if !publish {
 		return
 	}
 	dev := cmp.Or(spec.Networks[0].Name, "eth0")
@@ -130,6 +139,10 @@ func startHostNet(spec *guestspec.Spec, ctl *controller) {
 		logf("host network: route_localnet on %s: %v; ports the container listens on at 127.0.0.1 alone are not reached", dev, err)
 	}
 	t := &listenTracker{guest: h.guest, send: func(c *guestspec.ListenChange) { ctl.send(guestspec.Event{Listen: c}) }}
+	if err != nil {
+		go pollListeners(t)
+		return
+	}
 	go func() {
 		for {
 			if err := h.l.Wait(); err != nil {
@@ -144,6 +157,25 @@ func startHostNet(spec *guestspec.Spec, ctl *controller) {
 			t.update(socks)
 		}
 	}()
+}
+
+// pollListenersEvery is how often init reads /proc/net for the ports the
+// container listens on, where it cannot keep them with cgroup BPF.
+const pollListenersEvery = 250 * time.Millisecond
+
+// pollListeners reads the listening sockets from /proc/net every
+// pollListenersEvery, and passes them to t.
+func pollListeners(t *listenTracker) {
+	low, high := ephemeralPorts()
+	for {
+		socks, err := hostnet.Listening(low, high)
+		if err != nil {
+			logf("host network: %v", err)
+			return
+		}
+		t.update(socks)
+		time.Sleep(pollListenersEvery)
+	}
 }
 
 // listenTracker turns the listening sockets into the ports to publish and

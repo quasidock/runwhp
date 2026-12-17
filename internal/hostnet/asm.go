@@ -1,7 +1,9 @@
 // Package hostnet is what a guest on the host network needs of the kernel:
 // small cgroup BPF programs, assembled here, that report the sockets the
 // container listens on and send what the container sends to its loopback,
-// where nothing in the guest listens, to the host instead.
+// where nothing in the guest listens, to the host instead; and, for kernels
+// without cgroup BPF, the reading of /proc/net that finds listeners by
+// polling.
 //
 // The programs are built as eBPF instructions by hand rather than compiled
 // from C, so that runwhp needs no compiler and no BPF library: each is a few
