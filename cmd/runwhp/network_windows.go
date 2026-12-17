@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,8 +29,13 @@ type networkOptions struct {
 	// publishAddrs are where ports published without an address listen.
 	publishAddrs []netip.Addr
 	// hostname, for a container that shares another's network, is that
-	// one's.
+	// one's, and for one on the host's network the host's.
 	hostname string
+	// warnings are Docker's, for its client to print; expose are ports
+	// the container says it listens on, which -p named but does not
+	// publish, as on the host's network.
+	warnings []string
+	expose   []string
 }
 
 // dnsOptions are --dns, --dns-search and --dns-option's, checked.
@@ -224,13 +230,15 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 			return planSharedNetwork(root, r, n)
 		}
 	}
+	for _, w := range ws {
+		if w.name == network.Host {
+			return planHostNetwork(r, n)
+		}
+	}
 	store := network.Open(root)
 	seen := map[string]bool{}
 	records := map[string]*network.Network{}
 	for _, w := range ws {
-		if w.name == "host" {
-			return n, errors.New("network host is not supported: every container has a VM, and a network, of its own; publish ports with -p, and reach the host with --add-host NAME:host-gateway")
-		}
 		nw, err := store.Resolve(w.name)
 		if err != nil {
 			return n, err
@@ -315,6 +323,37 @@ func parseIPv6(s string) (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("invalid IPv6 address: %s", s)
 	}
 	return ip, nil
+}
+
+// planHostNetwork plans the network of a container made with --network
+// host, on the host's network as Docker Desktop has it: the ports it
+// listens on are published on the host's as it listens, and its loopback
+// reaches the host's, through the default network's link, which takes it
+// beyond the host too. Its hostname is the host's. Docker refuses what
+// would give it an endpoint of its own, and discards -p's ports, saying
+// so; -P and --expose it takes, and ignores.
+func planHostNetwork(r networkRequest, n networkOptions) (networkOptions, error) {
+	w := r.attach[0]
+	switch {
+	case len(r.attach) > 1:
+		return n, errors.New("conflicting options: cannot attach both user-defined and non-user-defined network-modes")
+	case len(w.aliases) > 0:
+		return n, errors.New("network-scoped aliases are only supported for user-defined networks")
+	case w.address():
+		return n, fmt.Errorf("invalid config for network host: invalid endpoint settings:\n* user-specified IP address is supported on user-defined networks only\n* no configured subnet contains IP address %s", cmp.Or(w.ip, w.ip6))
+	}
+	if len(r.publish) > 0 {
+		n.warnings = append(n.warnings, "Published ports are discarded when using host network mode")
+		for _, p := range r.publish {
+			n.expose = append(n.expose, fmt.Sprintf("%d/%s", p.Guest, p.Protocol()))
+		}
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		return n, fmt.Errorf("the host's name: %w", err)
+	}
+	n.mode, n.enabled, n.hostname = network.Host, true, hostname
+	return n, nil
 }
 
 // planSharedNetwork plans the network of a container made with --network

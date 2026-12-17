@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -316,11 +317,31 @@ func TestParseNetworkFlags(t *testing.T) {
 		t.Errorf("container:x: %+v, %v", n, err)
 	}
 
+	// The host's network: its name, the host's, and -p's ports discarded,
+	// as Docker says; --dns and --add-host taken.
+	hostname, _ := os.Hostname()
+	n, err = parseNetworkFlags(root, networkFlags{modes: []string{"host"}, publish: []string{"8080:80", "53:53/udp"}, publishAll: true, expose: []string{"9000"},
+		dns: []string{"1.1.1.1"}, addHosts: []string{"x:1.2.3.4"}})
+	if err != nil || !n.enabled || n.mode != "host" || n.networks != nil || n.publish != nil || n.hostname != hostname ||
+		fmt.Sprint(n.warnings) != "[Published ports are discarded when using host network mode]" || fmt.Sprint(n.expose) != "[80/tcp 53/udp]" ||
+		fmt.Sprint(n.dns.servers) != "[1.1.1.1]" || len(n.hosts) != 1 {
+		t.Errorf("host: %+v, %v", n, err)
+	}
+	if n, err := parseNetworkFlags(root, networkFlags{modes: []string{"host"}}); err != nil || n.warnings != nil || n.expose != nil {
+		t.Errorf("host without -p: %+v, %v", n, err)
+	}
+
 	for _, c := range []struct {
 		f    networkFlags
 		want string
 	}{
-		{networkFlags{modes: []string{"host"}}, "network host is not supported"},
+		{networkFlags{modes: []string{"host", "front"}}, "conflicting options: cannot attach both user-defined and non-user-defined network-modes"},
+		{networkFlags{modes: []string{"front", "host"}}, "conflicting options: cannot attach both user-defined and non-user-defined network-modes"},
+		{networkFlags{modes: []string{"host"}, aliases: []string{"a"}}, "network-scoped aliases are only supported for user-defined networks"},
+		{networkFlags{modes: []string{"name=host,alias=a"}}, "network-scoped aliases are only supported for user-defined networks"},
+		{networkFlags{modes: []string{"host"}, ip: "172.17.0.99"}, "invalid config for network host: invalid endpoint settings:\n* user-specified IP address is supported on user-defined networks only\n* no configured subnet contains IP address 172.17.0.99"},
+		{networkFlags{modes: []string{"host"}, ip6: "fd00::9"}, "no configured subnet contains IP address fd00::9"},
+		{networkFlags{modes: []string{"HOST"}}, "network HOST not found"},
 		{networkFlags{modes: []string{"container:x", "front"}}, "conflicting options: cannot attach both user-defined and non-user-defined network-modes"},
 		{networkFlags{modes: []string{"container:x"}, aliases: []string{"a"}}, "network-scoped aliases are only supported for user-defined networks"},
 		{networkFlags{modes: []string{"container:x"}, ip: "10.0.2.9"}, "user-specified IP address is supported on user-defined networks only"},

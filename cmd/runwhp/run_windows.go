@@ -639,6 +639,18 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	if err != nil {
 		return nil, err
 	}
+	for _, w := range network.warnings {
+		fmt.Fprintf(out, "WARNING: %s\n", w)
+	}
+	if network.mode == container.NetworkHost {
+		// As runc refuses them in the host's namespace; here they would
+		// change only the guest's, but Docker's are refused.
+		for _, name := range slices.Sorted(maps.Keys(s.sysctls)) {
+			if strings.HasPrefix(name, "net.") {
+				return nil, fmt.Errorf("sysctl %q not allowed in host network namespace", name)
+			}
+		}
+	}
 	if _, shared := (&container.Config{NetworkMode: network.mode}).NetworkContainer(); shared {
 		switch {
 		case s.hostname != "":
@@ -723,8 +735,8 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		}
 	}
 	cfg.BindOwner, cfg.BindOwnerOptional = bindOwner(s.labels, cfg.Labels)
-	cfg.Expose = exposedPorts(imageExposed, s.network.expose, cfg.Publish)
-	if s.network.publishAll && cfg.Network {
+	cfg.Expose = exposedPorts(imageExposed, append(slices.Clone(s.network.expose), network.expose...), cfg.Publish)
+	if s.network.publishAll && cfg.Network && !cfg.HostNetwork() {
 		more, skipped := publishAll(cfg.Expose, cfg.Publish, network.publishAddrs)
 		cfg.Publish, cfg.PublishAll = append(cfg.Publish, more...), true
 		if len(skipped) > 0 && out != nil {
