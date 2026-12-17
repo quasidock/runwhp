@@ -82,15 +82,27 @@ func TestCreate(t *testing.T) {
 	for _, n := range list {
 		names = append(names, n.Name)
 	}
-	if err != nil || strings.Join(names, " ") != "back front none user" {
+	if err != nil || strings.Join(names, " ") != "back front host none user" {
 		t.Errorf("List: %q %v", names, err)
 	}
 	if got := s.Subnets(); len(got) != 2 {
 		t.Errorf("Subnets: %v", got)
 	}
 
-	if _, err := s.Remove("user"); !errors.Is(err, ErrPredefined) {
-		t.Errorf("removing user: %v", err)
+	for _, name := range []string{"user", "host"} {
+		if _, err := s.Remove(name); !errors.Is(err, ErrPredefined) {
+			t.Errorf("removing %s: %v", name, err)
+		}
+	}
+	host := Builtin("host")
+	if n, err := s.Get(host.ID); err != nil || n.Name != "host" {
+		t.Errorf("Get(host's ID) = %+v, %v", n, err)
+	}
+	if n, err := s.Resolve(host.ID[:12]); err != nil || n.Name != "host" {
+		t.Errorf("Resolve(host's short ID) = %+v, %v", n, err)
+	}
+	if _, err := s.Resolve("HOST"); !errors.Is(err, ErrNotFound) || err.Error() != "network HOST not found" {
+		t.Errorf("HOST: %v", err)
 	}
 	if n, err := s.Remove("front"); err != nil || n.ID != a.ID {
 		t.Fatalf("Remove: %v", err)

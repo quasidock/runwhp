@@ -210,8 +210,13 @@ func TestBuiltin(t *testing.T) {
 	if n := Builtin("none"); n == nil || n.Driver != "null" || n.ID == Builtin("user").ID || len(n.ID) != 64 {
 		t.Errorf("none: %+v", n)
 	}
-	if Builtin("host") != nil || Builtin("mine") != nil {
-		t.Error("host or mine is built in")
+	if n := Builtin("host"); n == nil || n.Name != "host" || n.Driver != "host" || !n.IsBuiltin() || n.ID == Builtin("none").ID || n.Subnet.IsValid() {
+		t.Errorf("host: %+v", n)
+	}
+	// Docker's names are case-sensitive: HOST is a network of the user's,
+	// which predefinedError refuses to make.
+	if Builtin("HOST") != nil || Builtin("mine") != nil {
+		t.Error("HOST or mine is built in")
 	}
 	for _, name := range []string{"bridge", "Host", "none", "DEFAULT", "user"} {
 		if err := predefinedError(name); !errors.Is(err, ErrPredefined) || !strings.Contains(err.Error(), "operation is not permitted on predefined "+strings.ToLower(name)+" network") {

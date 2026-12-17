@@ -94,8 +94,8 @@ func TestLabels(t *testing.T) {
 	if got := s.ok("network", "ls", "-q", "--no-trunc", "-f", "label=a=1").stdout; strings.Count(got, "\n") != 1 {
 		t.Errorf("network ls -f label=a=1: %q", got)
 	}
-	if got := s.ok("network", "ls", "-q", "-f", "type=builtin").stdout; strings.Count(got, "\n") != 2 {
-		t.Errorf("network ls -f type=builtin: %q, want user and none", got)
+	if got := s.ok("network", "ls", "-q", "-f", "type=builtin").stdout; strings.Count(got, "\n") != 3 {
+		t.Errorf("network ls -f type=builtin: %q, want user, none and host", got)
 	}
 	s.ok("volume", "create", "--label", "a=1", "lvol")
 	s.ok("volume", "create", "plain")

@@ -490,6 +490,11 @@ func networkConnect(root string, store *network.Store, netRef, ref string, alias
 		return errors.New("container cannot be connected to multiple networks with one of the networks in private (none) mode")
 	case network.User:
 		return connectDefault(c)
+	case network.Host:
+		if _, ok := c.Config.NetworkContainer(); ok || c.Config.HostNetwork() {
+			return container.ErrSharedNetwork
+		}
+		return container.ErrConnectHost
 	}
 	a := container.Attachment{Network: n.ID, Name: n.Name, Aliases: aliases}
 	if ip != "" {
@@ -531,7 +536,7 @@ func networkConnect(root string, store *network.Store, netRef, ref string, alias
 // Docker takes such a connect of a container that is on it already. A
 // running one is refused, in Docker's words if it is on it.
 func connectDefault(c *container.Container) error {
-	if _, ok := c.Config.NetworkContainer(); ok {
+	if _, ok := c.Config.NetworkContainer(); ok || c.Config.HostNetwork() {
 		return container.ErrSharedNetwork
 	}
 	mode := c.Config.Mode()

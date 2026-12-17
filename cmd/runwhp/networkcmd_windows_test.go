@@ -31,6 +31,7 @@ func TestConnectDefault(t *testing.T) {
 		{onUser, container.Running, "web", "runwhp cannot connect a running container to its default network"},
 		{&container.Config{ID: id}, container.Created, "web", "private (none) mode"},
 		{&container.Config{ID: id, NetworkMode: container.NetworkContainerPrefix + id}, container.Created, "web", container.ErrSharedNetwork.Error()},
+		{&container.Config{ID: id, NetworkMode: container.NetworkHost, Network: true}, container.Created, "web", container.ErrSharedNetwork.Error()},
 	} {
 		c := &container.Container{ID: id, Name: tt.name, Config: tt.cfg, State: container.State{Status: tt.status}}
 		err := connectDefault(c)

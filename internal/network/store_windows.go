@@ -256,7 +256,7 @@ func (s *Store) ulaGlobal() ([5]byte, error) {
 
 // Get is the network with the full ID id.
 func (s *Store) Get(id string) (*Network, error) {
-	for _, b := range []string{User, None} {
+	for _, b := range builtins {
 		if n := Builtin(b); n.ID == id {
 			return n, nil
 		}
@@ -355,7 +355,9 @@ func (s *Store) List() ([]*Network, error) {
 	if err != nil {
 		return nil, err
 	}
-	nets = append(nets, Builtin(User), Builtin(None))
+	for _, b := range builtins {
+		nets = append(nets, Builtin(b))
+	}
 	SortByName(nets)
 	return nets, nil
 }

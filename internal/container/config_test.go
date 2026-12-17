@@ -75,6 +75,20 @@ func TestConnectDisconnect(t *testing.T) {
 	if _, err := shared.Disconnect("b", "back"); err == nil || err.Error() != "container "+id+" is not connected to network back" {
 		t.Errorf("shared, disconnect: %v", err)
 	}
+	// One on the host's network stays on it, and joins no other.
+	host := &Config{ID: id, Network: true, NetworkMode: NetworkHost}
+	if !host.HostNetwork() || host.Mode() != "host" || def.HostNetwork() || shared.HostNetwork() {
+		t.Errorf("HostNetwork: %v %q", host.HostNetwork(), host.Mode())
+	}
+	if _, err := host.Connect(Attachment{Network: "b", Name: "back"}); err != ErrSharedNetwork {
+		t.Errorf("host: %v", err)
+	}
+	if _, err := host.Disconnect("h", "host"); err != ErrDisconnectHost {
+		t.Errorf("host, disconnect host: %v", err)
+	}
+	if _, err := host.Disconnect("b", "back"); err == nil || err.Error() != "container "+id+" is not connected to network back" {
+		t.Errorf("host, disconnect back: %v", err)
+	}
 }
 
 func TestNetworkContainer(t *testing.T) {

@@ -101,10 +101,11 @@ func TestUserNetworkCommands(t *testing.T) {
 	}
 	ls := s.ok("network", "ls").stdout
 	if want := "NETWORK ID     NAME    DRIVER   SCOPE\n" + id[:12] + "   front   bridge   local\n"; !strings.HasPrefix(ls, want) ||
-		!strings.Contains(ls, "   none    null     local\n") || !strings.Contains(ls, "   user    user     local\n") {
+		!strings.Contains(ls, "   none    null     local\n") || !strings.Contains(ls, "   user    user     local\n") ||
+		!strings.Contains(ls, "   host    host     local\n") {
 		t.Errorf("ls:\n%s", ls)
 	}
-	if q := s.ok("network", "ls", "-q", "--no-trunc").stdout; !strings.HasPrefix(q, id+"\n") || strings.Count(q, "\n") != 3 {
+	if q := s.ok("network", "ls", "-q", "--no-trunc").stdout; !strings.HasPrefix(q, id+"\n") || strings.Count(q, "\n") != 4 {
 		t.Errorf("ls -q --no-trunc:\n%s", q)
 	}
 
@@ -605,7 +606,7 @@ func TestUserNetworkSystemPrune(t *testing.T) {
 	if r := s.cli("", "system", "prune"); !strings.Contains(r.stderr, "  - all networks not used by at least one container\n") {
 		t.Errorf("warning: %q", r.stderr)
 	}
-	if ls := s.ok("network", "ls", "-q").stdout; strings.Count(ls, "\n") != 3 {
+	if ls := s.ok("network", "ls", "-q").stdout; strings.Count(ls, "\n") != 4 {
 		t.Errorf("left:\n%s", ls)
 	}
 }

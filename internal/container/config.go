@@ -95,8 +95,10 @@ type Config struct {
 	// Network says the container has a network device: on the default
 	// network, or on each of Networks.
 	Network bool `json:"network"`
-	// NetworkMode is the network --network named first: user, none or a
-	// network's name, as Docker's HostConfig keeps it. Empty, as in
+	// NetworkMode is the network --network named first: user, none, host,
+	// container:ID or a network's name, as Docker's HostConfig keeps it.
+	// A container on host has Network, the default network's link, which
+	// takes it beyond the host. Empty, as in
 	// containers made before iteration 18, means user or none, as Network
 	// says.
 	NetworkMode string `json:"networkMode,omitempty"`
@@ -274,19 +276,35 @@ func (c *Config) NetworkContainer() (string, bool) {
 	return "", false
 }
 
+// NetworkHost is the NetworkMode of a container on the host's network,
+// made with --network host.
+const NetworkHost = "host"
+
+// HostNetwork reports whether the container is on the host's network: the
+// ports it listens on are the host's, and its localhost reaches the host's.
+func (c *Config) HostNetwork() bool { return c.NetworkMode == NetworkHost }
+
 // ErrSharedNetwork refuses to connect a container that shares another's
-// network to a network, in Docker's words.
+// network, or the host's, to a network, in Docker's words.
 var ErrSharedNetwork = errors.New("container sharing network namespace with another container or host cannot be connected to any other network")
+
+// Refusals to connect a container to the host's network, or to take one
+// off it, in Docker's words: a container is on it from its making to its
+// end.
+var (
+	ErrConnectHost    = errors.New("cannot connect container to host network - container must be created in host network mode")
+	ErrDisconnectHost = errors.New("cannot disconnect container from host network - container was created in host network mode")
+)
 
 // Connect is the configuration with the container on network a too, which
 // it must not be on yet. A container on none cannot join another, nor can
-// one that shares another's network. One on runwhp's default network moves
-// to a, where Docker's would be on both: the default network keeps every
-// container alone, and gives it nothing a user-defined network does not,
-// the host, the outside and published ports. Only one that is not running
-// can move: see DefaultNetworkRunning.
+// one that shares another's network or the host's. One on runwhp's default
+// network moves to a, where Docker's would be on both: the default network
+// keeps every container alone, and gives it nothing a user-defined network
+// does not, the host, the outside and published ports. Only one that is not
+// running can move: see DefaultNetworkRunning.
 func (c *Config) Connect(a Attachment) (*Config, error) {
-	if _, ok := c.NetworkContainer(); ok {
+	if _, ok := c.NetworkContainer(); ok || c.HostNetwork() {
 		return nil, ErrSharedNetwork
 	}
 	switch c.Mode() {
@@ -322,6 +340,9 @@ func DefaultNetworkRunning(id, name string) error {
 // the ID id, called name. Off its last network, it has loopback alone, as
 // with Docker.
 func (c *Config) Disconnect(id, name string) (*Config, error) {
+	if c.HostNetwork() && name == NetworkHost {
+		return nil, ErrDisconnectHost
+	}
 	n := *c
 	n.Networks = nil
 	for _, x := range c.Networks {

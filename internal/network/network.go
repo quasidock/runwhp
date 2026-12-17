@@ -69,10 +69,12 @@ type Network struct {
 }
 
 // The built-in networks, which no store records: the default network every
-// container is alone on, and none.
+// container is alone on, none, and the host's, whose containers listen and
+// reach localhost on the host's loopback, as Docker Desktop's do.
 const (
 	User = "user"
 	None = "none"
+	Host = "host"
 )
 
 // Builtin is the built-in network called name, or nil. bridge and default
@@ -83,12 +85,19 @@ func Builtin(name string) *Network {
 		return &Network{ID: builtinID(User), Name: User, Driver: "user", Subnet: netstack.Subnet, Gateway: netstack.Gateway}
 	case None:
 		return &Network{ID: builtinID(None), Name: None, Driver: "null"}
+	case Host:
+		return &Network{ID: builtinID(Host), Name: Host, Driver: "host"}
 	}
 	return nil
 }
 
+// builtins are the built-in networks' names.
+var builtins = []string{User, None, Host}
+
 // IsBuiltin reports whether n is one of the built-in networks.
-func (n *Network) IsBuiltin() bool { return n.Driver == "user" || n.Driver == "null" }
+func (n *Network) IsBuiltin() bool {
+	return n.Driver == "user" || n.Driver == "null" || n.Driver == "host"
+}
 
 func builtinID(name string) string {
 	sum := sha256.Sum256([]byte("runwhp-network-" + name))
