@@ -345,7 +345,7 @@
   part by a host route that comes later. `--ip` needs no `--subnet`,
   where Docker's does. Containers on an internal network still reach
   their gateway's DNS, which answers their names alone.
-- There is no `--network host`, `--link`, `--mac-address`,
+- There is no `--link`, `--mac-address`,
   `--link-local-ip` or `gw-priority`, and a container on runwhp's default network cannot join
   another as it runs, as one on Docker's `bridge` can. One that is not
   running moves from the default network to the one it joins, where
@@ -354,6 +354,41 @@
   on other networks. MAC addresses come from the
   containers' addresses, where Docker 29's are random, and the interface
   that sorts first by its network's name is always `eth0`.
+- On the host network, a port the host already uses stays the
+  container's own, and the container's bind succeeds, where Docker on
+  Linux fails it with `EADDRINUSE`; runwhp's log says why. Two
+  containers on the host network may so listen on one port, and only the
+  first is the host's. A connect to `localhost` made just before the
+  container's own server listens on that port goes to the host's, where
+  Linux refuses it.
+- On the host network, a server listening on `::1` alone is not reached
+  from the host: the host's connections come over IPv4, and init
+  forwards them to `127.0.0.1` alone. A datagram sent to `::1` with
+  `sendto()` on an unconnected socket stays in the container, as Linux
+  refuses a BPF program's rewrite of it to an IPv4-mapped address;
+  connected UDP sockets and `::ffff:127.0.0.1` reach the host. An
+  `IPV6_V6ONLY` socket's connect to `::1`, with nothing in the container
+  on the port, fails with `ENETUNREACH`.
+- On the host network, a container with `CAP_SYS_ADMIN`, as `--privileged`
+  gives it, can reach the cgroup BPF programs' maps through `bpf()`, and
+  so change what is published and where its loopback goes; one with
+  `CAP_NET_ADMIN` can remove the nftables table through which the host
+  reaches its servers on `127.0.0.1` alone.
+- On a kernel without cgroup BPF, given with `--kernel`, the host network
+  publishes a port up to 250 ms after the container listens, as init
+  reads `/proc/net` for it, and the container's `localhost` stays its
+  own. `/proc/net` does not tell a UDP server's socket from a client's,
+  so a UDP port bound within `ip_local_port_range` is taken for a
+  client's, and not published.
+- Without `--add-host`, Docker on Linux gives a host-network container the
+  host's own `/etc/hosts`; runwhp gives the one Docker makes with
+  `--add-host`: its `localhost` lines, the hostname at `127.0.1.1`, and
+  the extra lines.
+- The guest's netfilter tracks a connection for two minutes after it
+  closes, once nftables' NAT is in use: on a user-defined network, for
+  its DNS, and on the host network, for a server on `127.0.0.1` alone.
+  The table holds 262,144; past that, new connections are dropped, as on
+  Linux.
 - nerdctl's containers, and build steps, cannot join a user-defined
   network.
 - `--network container:NAME` runs the container in NAME's guest, which

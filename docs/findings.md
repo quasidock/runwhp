@@ -1970,3 +1970,77 @@
   `ETXTBSY`, and `sh` exits 126. A copy that makes the file at its name
   before its data is in can lose that race; Docker's does it in
   microseconds, runwhp's waited on the host's stream.
+- **Docker 29's host network, as runwhp follows it** (Docker 29.10.2 in
+  WSL). `-p` is discarded with "WARNING: Published ports are discarded
+  when using host network mode", the API's create returning it as a
+  warning; `-P`, `--expose`, `--hostname`, `--dns*` and `--add-host` are
+  taken, the last turning `/etc/hosts` from the host's own into the one
+  Docker writes. `--ip` is "invalid config for network host: invalid
+  endpoint settings", an alias "network-scoped aliases are only
+  supported for user-defined networks", a second network "conflicting
+  options: cannot attach both user-defined and non-user-defined
+  network-modes", and `network connect` and `disconnect` have texts of
+  their own. Inspect gives `Networks.host` with every address empty and
+  `Ports` `{}`; `docker port` prints nothing. Docker Compose prints the
+  same warning for `ports:` beside `network_mode: host`, and refuses
+  `networks:` beside it as "mutually exclusive". BuildKit refuses `RUN
+  --network=host` with "network.host is not allowed" unless `--allow
+  network.host` grants it, and `build --network host` runs every `RUN`
+  on the host's network.
+- **cgroup BPF programs assembled by hand pass the verifier** on runwhp's
+  6.18 kernel and on WSL's 6.6, and attach to a cgroup with
+  `BPF_F_ALLOW_MULTI`: `sock_ops` with `TCP_LISTEN_CB`, bind and post-bind,
+  `sock_release`, connect, UDP sendmsg and recvmsg, and getpeername. They
+  load in 1.7 ms once hash maps are made with `BPF_F_NO_PREALLOC`; an LRU
+  map of 65,536 entries, which preallocates, cost several milliseconds
+  and megabytes.
+- **Linux will not have a BPF program send IPv6 UDP to an IPv4-mapped
+  address.** `udpv6_sendmsg` refuses the rewrite with `ENOTSUPP` (524),
+  "BPF program rewrote IPv6-only by IPv4-mapped IPv6. It's currently
+  unsupported.", so a datagram sent to `::1` cannot be redirected to the
+  gateway; a connect's rewrite can, for TCP and connected UDP. An
+  `IPV6_V6ONLY` socket so rewritten gets `ENETUNREACH`.
+- **A post-bind program sees the port the kernel chose**, so it cannot
+  tell a UDP client's socket, bound to port 0, from a server's bound to a
+  port in the ephemeral range: a test server on port 51910 went
+  unpublished. The bind program, before the bind, sees the port asked
+  for, and marks port-0 sockets by cookie for the post-bind one to skip.
+- **`route_localnet=1` on `eth0`, with a DNAT to `127.0.0.1`,** lets a
+  connection that arrives on `eth0` reach a listener on `127.0.0.1`
+  alone; without it the guest resets it.
+- **The guest's connection tracking table held 2,048 connections.** Once
+  nftables' NAT is in use, as a user-defined network's DNS and the host
+  network's DNAT use it, every connection is tracked, and stays so for
+  120 s after it closes. 5,000 connections to a container's own server
+  timed out after about 2,200, on a user-defined network as on the host
+  network. Init now sets `nf_conntrack_max` to 262,144 and the hash to
+  16,384 buckets, before `/proc/sys` turns read-only; resizing the hash
+  waits about 13 ms for RCU, so it is written from another goroutine.
+- **Each cgroup BPF attach type turns a static key on**, and in a WHP
+  guest that costs: the kernel patches its text with IPIs to every vCPU.
+  Attaching the host network's 13 programs took 0.15 to 1.1 ms each,
+  4 to 10 ms in all, where the device program's attach takes 0.15 ms,
+  and the device program's waits for the same lock meanwhile.
+- **Opening a listener pair on `127.0.0.1` and `::1`** takes 0.12 ms for
+  TCP and 0.09 ms for UDP. Hyper-V reserves ranges of ports, 62901-63500
+  on the test machine, where a bind fails with `WSAEACCES`.
+- **BuildKit's executor calls the network's `Namespace.Set` after it has
+  set the step's cgroup path**, and keeps the providers map the worker's
+  options hold, so a host provider of runwhp's own can move each
+  `network=host` step into a cgroup that has the programs.
+- **nerdctl 2.4.2 refuses `--network host` on Windows itself**: "failed
+  to verify networking settings: cannot use host networking on
+  Windows", before containerd or the shim sees it.
+- **Go's clock on Windows moves with the timer interrupt**, every
+  0.5 ms on the test machine, so a stdin round trip of 0.3 ms timed with
+  `time.Now` read 0 more often than not. The benches time short spans
+  with `QueryPerformanceCounter`.
+- **A reader that opens a file without `FILE_SHARE_DELETE` and an
+  editor's save get in each other's way.** Windows' rename holds the file
+  it moves with delete access, so `os.Open`, which shares reads and writes
+  but not deletes, fails with a sharing violation while the rename runs;
+  and while such a reader has the file open, the rename fails. With 3,000
+  renames of a file written aside over another, beside opens of it, 4,920
+  opens and 1,878 renames failed on ReFS; opened sharing deletes, none
+  did. A rename over a file some program has open fails whatever its
+  sharing.

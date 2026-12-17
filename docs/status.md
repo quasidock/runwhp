@@ -1,5 +1,30 @@
 # Status
 
+- **Iteration 52** (2026-12-17): host networking. `--network host`,
+  through runwhp's CLI, the Engine API and runwhp's compose, puts a
+  container on the host's network as Docker Desktop's host networking
+  does. Each TCP port it listens on, and each UDP port it binds, is
+  published on the same port of the host's loopback about 0.7 ms after it
+  listens, and withdrawn as it closes. Its `localhost` reaches the host's,
+  so containers on the host network reach each other there. Cgroup BPF
+  programs, which runwhp assembles and init attaches, see the sockets and
+  send loopback to the host; on a kernel without cgroup BPF, init polls
+  `/proc/net`. Build steps take `RUN --network=host` with `--allow
+  network.host`, and `build --network host`, in runwhp's builder, the
+  API's classic one and BuildKit. nerdctl's containers take
+  `io.runwhp.network=host`, as nerdctl refuses its own on Windows.
+  Docker's texts, warnings and inspect shapes are followed. The new
+  tests found a UDP server in the ephemeral port range going unpublished,
+  and a bench found an older bug: the guest's connection tracking table
+  held 2,048 connections, which 5,000 connects to a container's own
+  server on a user-defined network outran. The matrix found another:
+  `compose watch` failed to sync a file an editor saved by renaming it
+  over the original, and could fail that save. All three are fixed. A
+  host-network container starts within 2.5 ms of a default one. A
+  connection within it costs 2 µs more, and a request to the host at
+  `localhost` 0.1 ms more than through `host-gateway`. `run` costs what
+  it did. See [Iteration 52 results](#iteration-52-results).
+
 - **Iteration 51** (2026-12-17): IPv6. User-defined networks take
   `--ipv6`, as Docker 29's do, and `--ipv4=false` for IPv6 alone, through
   runwhp's CLI, the Engine API, runwhp's compose and Docker Compose. Each
@@ -5327,3 +5352,120 @@ fixed but for one:
   whoami's hostname, its container's short ID, and any other by its
   status code, and one ID, 333631390334, read as a status. Statuses are
   now counted apart.
+
+## Iteration 52 results
+
+Iteration 52 took on host networking, as the user chose, over FreeBSD,
+Kubernetes and reliability loose ends. The user chose Docker Desktop's
+semantics, at layer 4, ports published on the loopback as `-p` publishes
+them, cgroup BPF in init with no new dependency, and build steps and
+nerdctl besides; `--uts host` was left out.
+
+- **Docker as the reference.** Docker 29.10.2 in WSL set the texts, the
+  warnings, inspect's and `network inspect`'s shapes, the files, and
+  BuildKit's entitlement rules. See [findings](findings.md).
+- **The store.** `host` is a built-in network, driver `host`, listed by
+  `network ls` and refused as a name, as Docker's is. A container on it
+  has `NetworkMode: host` and the default link, and `network connect`
+  and `disconnect` refuse it with Docker's words.
+- **The guest.** Init loads 13 cgroup BPF programs, assembled in
+  `internal/hostnet` with no new dependency, while the root is mounted,
+  and attaches them to the pod's cgroup as the container starts, waiting
+  for them only before its process. They track listening TCP sockets
+  and UDP sockets bound to a port of their own choosing in a hash map,
+  and tell init through a ring buffer; init tells runwhp, in batches. A
+  connect or UDP send to a loopback address and a port nothing in the
+  guest serves goes to the gateway, and getpeername and recvmsg give
+  back the address asked for. A listener on `127.0.0.1` alone gets a
+  DNAT rule, with `route_localnet`. On a kernel without cgroup BPF, init
+  reads `/proc/net` every 250 ms instead.
+- **The host.** runwhp opens a listener pair on the publish addresses,
+  `127.0.0.1` and `::1` unless `RUNWHP_PUBLISH_ADDRESS` names others, for
+  each port as it comes, and closes it as it goes, up to 1,024 ports. A
+  port the host has stays the container's, and the log says so.
+- **The front ends.** `--network host` on `run` and `create`, the API's
+  `NetworkMode: "host"`, compose's `network_mode: host`, with `-p`
+  discarded and the rest refused as Docker does; the hostname is the
+  host's and `/etc/hosts` Docker's.
+- **Builds.** `RUN --network=host`, granted by `--allow network.host`,
+  and `build --network host`, for every step, in runwhp's builder and the
+  API's classic one, compose's `build.network` and `entitlements`
+  included; the cache tells such steps apart. In BuildKit, runwhp's
+  buildkitd moves each `network=host` step into a cgroup that has the
+  programs.
+- **nerdctl.** `--annotation io.runwhp.network=host` puts a shim
+  container on the host network.
+- **Found, and fixed:**
+  - A UDP server bound to a port in the guest's ephemeral range went
+    unpublished: the programs took any such socket for a client's. The
+    bind program now marks the sockets bound to port 0 instead.
+  - The guest's connection tracking table held 2,048 connections, and
+    once nftables' NAT is in use every connection stays in it 120 s after
+    it closes, so 5,000 connects to a container's own server, on a
+    user-defined network since iteration 26, timed out after about
+    2,200. Init raises it to 262,144.
+  - `--network host` first cost 5 ms of a boot: init attached the
+    programs before entering the root, and runwhp probed the host's IPv6
+    loopback for the publish addresses. Both are off the boot's path now.
+- **e2e.** `test/e2e/nethost_windows_test.go` has 13 tests: publishing,
+  TCP and UDP, on `0.0.0.0`, `::` and `127.0.0.1` alone, and withdrawal;
+  `localhost` to the host's `127.0.0.1` and `::1`, the container's own
+  listener first, UDP, and getpeername; two containers through
+  `localhost`; a port the host has; the files, refusals, inspect and
+  network commands; a member; the docker CLI, docker-py, runwhp's compose
+  and Docker Compose; runwhp's builder, the classic one and buildx; the
+  connection tracking room; and nerdctl.
+
+| | Iteration 51 | Iteration 52 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 154.9 ms | 153.1 ms |
+| The same, default network / `--network host` | | 153.5 / 156.0 ms |
+| A `listen()` to the host's first connect / a close to the host's first refusal | | 0.72 / 0.68 ms |
+| A request to a host server at `localhost` on the host network / through `host-gateway` | | 1.53 / 1.43 ms |
+| Connect, accept and close within the container: default network / host network / host network, server on `127.0.0.1` alone | | 24.9 / 27.2 / 31.7 µs |
+| A request on a new connection to a published port: host network / `-p` | | 1.72 / 1.69 ms |
+| 200 MB from a published port: host network / `-p` | | 136 / 133 MB/s |
+
+These are medians (`out/bench/i52.sh`, results in `out/bench/i52/`):
+- of 30 `run`s, interleaved with iteration 51's build, and 60 on each
+  network, interleaved;
+- of 50 listens, timed with `QueryPerformanceCounter`, less half a
+  round trip of the container's stdin and stdout;
+- of 15 samples of 200 requests, and of 2,000 connections, from Python
+  in the container;
+- of 20 samples of 20 requests, and 20 transfers, from Go on the host,
+  to busybox `nc`.
+
+The targets were met:
+- `run` within 1.5 ms of iteration 51's;
+- `--network host` within 3 ms of the default network, at 2.5 ms, and
+  0.9 ms by the mean;
+- a port published within 5 ms of the `listen()`;
+- a request to the host at `localhost` within 0.2 ms of `host-gateway`;
+- a connection within the container under 5 µs slower than on the
+  default network;
+- a published port within 5 % of `-p`, at 2.2 %.
+
+What is left of the boot's cost is the attach: each attach type turns a
+kernel static key on, which patches the guest kernel's text with IPIs to
+every vCPU, 4 to 10 ms in all, mostly while the root is prepared.
+
+The matrix ran four times, and its last three passed whole: 362 tests
+in each configuration besides nerdctl's seven, with 2 skipped, and 355 on
+WSL's kernel, with 9 skipped. The 12 host network tests ran in each, WSL's
+kernel among them, and nerdctl's in each of its four. The last run took
+537 s on WSL's kernel against about 395, as its two Dev Containers builds
+with the `common-utils` feature, which installs packages from the
+internet, took 204 and 214 s at once, against 22 to 48 s in the other
+eleven; both passed, and kept no log of where the time went. The first
+run failed, for causes found and fixed:
+
+- `TestDockerRun` and `TestComposeRefusals` everywhere: they still took
+  host networking for what runwhp refuses. They take `--pid host` and
+  `ipc: host` now.
+- `TestComposeWatch` on WSL's kernel: `compose watch` opened a file as
+  the test renamed it over another, as an editor saves, and failed with
+  a sharing violation. It opened the files it syncs without sharing
+  deletes, which fails such a rename too while the file is open. It
+  shares them now, leaves out a file gone since it was listed, and keeps
+  the sync whole for a file cut short as it is read.

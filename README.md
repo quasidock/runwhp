@@ -794,7 +794,7 @@ other, by name, alias or address, as on a Docker network:
 | Command | |
 | --- | --- |
 | `network create [OPTIONS] NAME` | Make a network, and print its ID. Options, as Docker's: `--subnet`, `--gateway`, `--ip-range`, `--aux-address NAME=IP`, `--ipv6`, `--ipv4=false`, `--internal`, `-o`/`--opt`, `--label`, `--ipam-opt` |
-| `network ls [-q] [--no-trunc] [-f FILTER]...` | List networks: the user's, and the built-in `user` and `none`; or those that match `name`, `id`, `label`, `driver` or `type` (`custom` or `builtin`) |
+| `network ls [-q] [--no-trunc] [-f FILTER]...` | List networks: the user's, and the built-in `user`, `host` and `none`; or those that match `name`, `id`, `label`, `driver` or `type` (`custom` or `builtin`) |
 | `network inspect NETWORK...` | Describe networks as JSON, in the shape of `docker network inspect`, with the containers running on them |
 | `network rm NETWORK...` | Remove networks no container is running on |
 | `network prune [-f]` | Remove every network no container is running on; `system prune` does too |
@@ -991,6 +991,83 @@ NAME does not run fails with Docker's words and status, leaving the
 container Created, with exit code 128 and the error, as Docker's.
 runwhp's own compose takes `network_mode: service:NAME` and
 `container:NAME`; see **Compose**.
+
+#### Host network
+
+`run` and `create` with `--network host` put a container on the host's
+network, as Docker Desktop's host networking does for TCP and UDP:
+
+- each TCP port the container listens on, and each UDP port it binds to a
+  port of its own choosing, is reached on the same port of the host,
+  without `-p`, as soon as it listens, and is withdrawn once the last of
+  the container's sockets on that port closes;
+- the container's `localhost`, `127.0.0.0/8` and `::1`, reaches the
+  host's loopback on every port the container does not listen on itself;
+- so containers on the host network reach each other at `localhost`,
+  through the host.
+
+```powershell
+.\out\runwhp.exe run -d --name web --network host python:3.12-slim python3 -m http.server 8000
+curl.exe http://localhost:8000/
+.\out\runwhp.exe run --rm --network host alpine:3.20 wget -qO- http://localhost:8000/
+```
+
+The ports are published where `-p` publishes them, on `127.0.0.1` and
+`::1`, or on `RUNWHP_PUBLISH_ADDRESS`'s addresses, whichever address the
+container listens on: `0.0.0.0`, `::`, or `127.0.0.1` alone, which init
+forwards the host's connections to. They reach the container from
+`10.0.2.2`, as a published port's do, about 0.7 ms after its `listen()`.
+
+The rest is the default network's: `eth0`, at `10.0.2.15`, carries what
+the container sends beyond the loopback, and `ip addr` shows it rather
+than the host's interfaces, as a container on Docker Desktop's host
+network sees the VM's. The hostname is the host's, or `--hostname`'s,
+and `/etc/hosts` gives it at `127.0.1.1`, after Docker's `localhost`
+lines and before `--add-host`'s; `/etc/resolv.conf` is the default
+network's, or `--dns`'s. `-p` is discarded with Docker's warning,
+"Published ports are discarded when using host network mode", and `-P`
+and `--expose` change nothing, as with Docker. A second network,
+`--network-alias`, `--ip`, `--ip6` and `--sysctl net.*` are refused with
+Docker's words, as are `network connect` and `disconnect`. `inspect`
+gives `HostConfig.NetworkMode` `host` and the `host` network with no
+addresses, `port` prints nothing, and `network ls` and `network inspect
+host` show the network and its containers, as Docker's do.
+
+**Ports the host has.** A port the host already uses, through one of its
+programs, another container on the host network, or a range Windows
+reserves (`netsh int ipv4 show excludedportrange protocol=tcp`), stays the
+container's own: its bind succeeds, and runwhp says why on stderr, or in
+a detached container's `runwhp.log`: `host network: port 8000/tcp stays
+the container's own: ...`. Docker on Linux fails the container's bind
+instead. A container has at most 1024 ports published; the log says when
+it reaches that, and later ones stay its own.
+
+**How it works.** The guest's init attaches cgroup BPF programs, which
+runwhp assembles itself, to the cgroup of the guest's containers, so the
+processes `exec` starts and the containers of `--network
+container:NAME` have them too. They tell init of each socket that
+listens, or binds UDP to a port it chose, and of each that closes, and
+init tells runwhp, which opens and closes the host's listeners. A
+`connect()` or `sendmsg()` to a loopback address and a port nothing in
+the container serves is sent to the gateway, `10.0.2.2`, and on to the
+host's loopback, as `host-gateway` reaches it: to `::1` for a port only
+`::1` serves on the host. `getpeername()` and a UDP reply's source give
+the address the program asked for. A connection within the container
+costs about 2 µs more than on the default network, and a request to the
+host at `localhost` 0.1 ms more than one through `host-gateway`. A
+container starts up to 2.5 ms later, while the programs attach. On a
+kernel without cgroup BPF, given with `--kernel`, init reads
+`/proc/net` for listening sockets every 250 ms instead, and the
+container's loopback stays its own; runwhp's kernel and WSL's have it.
+
+**Elsewhere.** Docker's Engine API takes `NetworkMode: "host"`, so
+`docker run --network host`, docker-py's `network_mode="host"` and
+Docker Compose's `network_mode: host` run through runwhp, as runwhp's own
+compose does. A build's `RUN --network=host` reaches the host's loopback
+too, and publishes nothing; see [Building images](#building-images).
+nerdctl itself refuses `--network host` on Windows, so its containers
+take `--network none --annotation io.runwhp.network=host`. See
+[Known gaps](docs/gaps.md) for what differs from Docker Desktop.
 
 ### Host files
 
@@ -1799,7 +1876,10 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
   plain or compressed with gzip, zstd or bzip2, and fetches a URL,
   checked with `--checksum`, from the host, as BuildKit's daemon fetches
   it.
-- **RUN** takes BuildKit's heredocs, `--network=none`, and these mounts:
+- **RUN** takes BuildKit's heredocs, `--network=none`, `--network=host`,
+  which reaches the host's loopback at `localhost`, as on the
+  [host network](#host-network), once `--allow network.host` or
+  `--network host` grants it, as BuildKit has it, and these mounts:
   - `type=cache`, a volume of its own per id, kept in the build cache and
     given to one step at a time; with `from=`, a new volume starts as a
     copy of that directory of a stage, an image or a context, for this
@@ -1857,7 +1937,8 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
 | `--target STAGE` | Build that stage, and what it needs |
 | `--no-cache`, `--pull` | Run every step; pull every `FROM` image again |
 | `-q`, `--iidfile FILE` | Print only the ID; write it to FILE |
-| `--network default\|host\|none` | `RUN` steps' network: runwhp's own, or none |
+| `--network default\|host\|none` | `RUN` steps' network: runwhp's own, the host's for every step, as `RUN --network=host` has it, or none |
+| `--allow network.host` | Let `RUN --network=host` steps have the host's network; `security.insecure` is taken too, though runwhp runs `RUN --security=insecure` without it |
 | `--add-host NAME:IP` | An `/etc/hosts` entry for `RUN` steps; `host-gateway` reaches the host |
 | `--label K=V` | A label on the image |
 | `--secret id=ID[,src=FILE\|,env=VAR]` | A secret for `RUN --mount=type=secret` |
@@ -2045,8 +2126,8 @@ which Docker Compose's do not.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
-| Refused, before anything is made | `network_mode` `host`, and other than `none`, `bridge`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
+| Refused, before anything is made | `network_mode` other than `none`, `bridge`, `host`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
 | Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
@@ -2115,8 +2196,8 @@ prints a create's warnings:
 
 | | |
 | --- | --- |
-| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network) with `--network-alias`, `--ip` and `--ip6`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--network host`, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, `--link-local-ip`, relative bind paths |
+| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network, and `host` the [host network](#host-network)) with `--network-alias`, `--ip` and `--ip6`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
+| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, `--link-local-ip`, relative bind paths |
 | Warned of | `--init` (runwhp's init is always there), `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI
@@ -2299,7 +2380,9 @@ PATH or given with `--containerd`. runwhp works with neither unless asked.
   runwhp's network anyway, with nerdctl's `-p` ports published on the host
   as `runwhp run -p` publishes them, TCP and UDP, on `0.0.0.0` and `::`
   unless an address is given, `RUNWHP_PUBLISH_ADDRESS` or not. `--annotation io.runwhp.network=none` leaves a container
-  with loopback alone. `--add-host NAME:host-gateway` reaches the host's
+  with loopback alone, and `io.runwhp.network=host` puts it on the
+  [host network](#host-network), with no `-p`: nerdctl refuses its own
+  `--network host` on Windows. `--add-host NAME:host-gateway` reaches the host's
   loopback with `host_gateway_ip = '10.0.2.2'` in nerdctl.toml.
 - **Mounts.** nerdctl on Windows takes `-v` destinations as Windows paths:
   `-v C:\src:C:\data` mounts `C:\src` at `/data`, the drive letter
