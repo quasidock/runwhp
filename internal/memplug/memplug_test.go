@@ -187,6 +187,66 @@ func TestPolicyKeepsGrowingGuest(t *testing.T) {
 	}
 }
 
+// A container that reads back the page cache it lost is short of memory,
+// though MemAvailable counts that cache: kind's node, in a guest that
+// booted on 256 MiB, re-read its binaries about 3,500 pages a second, and
+// the host plugged nothing, its crossings having plenty "available".
+func TestPolicyThrash(t *testing.T) {
+	const s = int64(1e9)
+	p := &Policy{Base: Base, Cap: 2048 * mib}
+	cache := func(high, thrash uint64, at int64) Report {
+		return Report{MemTotal: 1000 * mib, MemAvailable: 400 * mib, High: high, Thrash: thrash, At: at}
+	}
+	// The first count only starts the measure.
+	if _, ok := p.Next(cache(1, 0, 10*s), 512*mib, 512*mib); ok {
+		t.Fatal("grew on the first count")
+	}
+	// 4096 pages in a second, 16 MiB/s: the crossing grows the guest.
+	if got, ok := p.Next(cache(2, 4096, 11*s), 512*mib, 512*mib); !ok || got != 768*mib {
+		t.Fatalf("crossing while thrashing: %d MiB, %v", got/mib, ok)
+	}
+	// A count less than thrashWindow later keeps the measure as it was.
+	if got, ok := p.Next(cache(3, 4096, 11*s+s/10), 768*mib, 768*mib); !ok || got != 1024*mib {
+		t.Fatalf("crossing 100 ms later: %d MiB, %v", got/mib, ok)
+	}
+	// Not idle while it thrashes, however much is available.
+	idle := func(high, thrash uint64, at int64) Report {
+		return Report{MemTotal: 1000 * mib, MemAvailable: 600 * mib, High: high, Thrash: thrash, At: at}
+	}
+	thrash, at := uint64(4096), 11*s
+	for i := range idleReports + 1 {
+		thrash, at = thrash+8192, at+2*s
+		if got, ok := p.Next(idle(3, thrash, at), 1024*mib, 1024*mib); ok {
+			t.Fatalf("report %d while thrashing: shrank to %d MiB", i, got/mib)
+		}
+	}
+	// 100 pages a second is no thrash: a crossing with plenty available
+	// plugs nothing, and the guest is idle again.
+	thrash, at = thrash+1000, at+10*s
+	if _, ok := p.Next(cache(4, thrash, at), 1024*mib, 1024*mib); ok {
+		t.Fatal("grew at 100 pages a second")
+	}
+	for i := range idleReports {
+		thrash, at = thrash+1000, at+10*s
+		if got, ok := p.Next(idle(4, thrash, at), 1024*mib, 1024*mib); ok != (i == idleReports-1) || ok && got != 256*mib {
+			t.Fatalf("report %d after the thrash: shrank to %d MiB, %v", i, got/mib, ok)
+		}
+	}
+	// A guest that started again counts from 0: no rate from that.
+	q := &Policy{Base: Base, Cap: 2048 * mib}
+	q.Next(cache(1, 1<<20, 100*s), 512*mib, 512*mib)
+	if _, ok := q.Next(cache(2, 10, s), 512*mib, 512*mib); ok {
+		t.Error("grew on a count that went back")
+	}
+	// An init that counts nothing, At 0, is as before.
+	r := &Policy{Base: Base, Cap: 2048 * mib}
+	for i := range 3 {
+		if _, ok := r.Next(cache(uint64(i+1), 0, 0), 512*mib, 512*mib); ok {
+			t.Fatal("grew with no counts")
+		}
+	}
+}
+
 func TestPolicyCapLowered(t *testing.T) {
 	p := &Policy{Base: Base, Cap: 512 * mib}
 	if got, ok := p.Next(Report{MemTotal: 1500 * mib, MemAvailable: 100 * mib}, 1024*mib, 1024*mib); !ok || got != 512*mib {

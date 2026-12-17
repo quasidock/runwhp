@@ -32,6 +32,16 @@ const (
 	// growingBy, make the host unplug what is not used.
 	idleReports = 3
 	growingBy   = 32 << 20
+	// thrashRate is how fast, in bytes a second, the container may read
+	// back pages that were reclaimed before the host takes the page cache
+	// it holds for its working set rather than for room, and
+	// thrashWindow, in nanoseconds, the least time that is measured over.
+	// Linux's workingset_activate would count only refaults within what
+	// the guest has now, never those of a working set larger than that,
+	// which is what more memory is for.
+	thrashRate   = 4 << 20
+	thrashWindow = 500e6
+	pageSize     = 4096
 )
 
 // Layout is how a guest of a container's memory boots: on Base, with up to
@@ -92,10 +102,14 @@ func High(memTotal, reserve, limit uint64) uint64 {
 }
 
 // Report is what init reports of the guest's memory: MemTotal and
-// MemAvailable as /proc/meminfo gives them, and how many times the
-// container has crossed memory.high.
+// MemAvailable as /proc/meminfo gives them, how many times the container
+// has crossed memory.high, and how many of its pages it has read back
+// after they were reclaimed, Thrash, at At nanoseconds of the guest's
+// monotonic clock; At is 0 from an init that does not count them.
 type Report struct {
 	MemTotal, MemAvailable, High uint64
+	Thrash                       uint64
+	At                           int64
 }
 
 // Policy decides, from init's reports, how much the host asks the guest
@@ -116,6 +130,13 @@ type Policy struct {
 	// than wait for the container to cross it again, as a fast writer
 	// fills what the plug brings before it can.
 	pressed bool
+	// thrashing is set while the container reads back what was reclaimed
+	// faster than thrashRate: its page cache, which MemAvailable counts,
+	// is then what it works on, and reclaiming it is no room. thrash and
+	// thrashAt are Thrash and At where the measure started.
+	thrashing bool
+	thrash    uint64
+	thrashAt  int64
 }
 
 // Next is how much to request after report r, given what the device has
@@ -126,16 +147,18 @@ func (p *Policy) Next(r Report, plugged, requested uint64) (uint64, bool) {
 	}
 	crossed := r.High > p.lastHigh
 	p.lastHigh = r.High
+	p.measureThrash(r)
 	used := r.MemTotal - min(r.MemAvailable, r.MemTotal)
 	growing := p.reported && used > p.lastUsed+growingBy
 	p.lastUsed, p.reported = used, true
 	switch {
 	case crossed:
 		p.idle = 0
-		// Grow unless what the guest holds could mostly be reclaimed, or
-		// there is no more to plug; once a plug still on its way is in.
+		// Grow unless what the guest holds could mostly be reclaimed, and
+		// the container does not need it back, or there is no more to
+		// plug; once a plug still on its way is in.
 		p.pressed = false
-		if r.MemAvailable >= 2*Headroom(r.MemTotal) || requested >= p.Cap {
+		if r.MemAvailable >= 2*Headroom(r.MemTotal) && !p.thrashing || requested >= p.Cap {
 			return 0, false
 		}
 		if plugged < requested {
@@ -143,7 +166,7 @@ func (p *Policy) Next(r Report, plugged, requested uint64) (uint64, bool) {
 			return 0, false
 		}
 		return p.grow(plugged, requested), true
-	case r.MemAvailable*2 > r.MemTotal && !growing:
+	case r.MemAvailable*2 > r.MemTotal && !growing && !p.thrashing:
 		p.pressed = false
 		if p.idle++; p.idle < idleReports {
 			return 0, false
@@ -162,6 +185,23 @@ func (p *Policy) Next(r Report, plugged, requested uint64) (uint64, bool) {
 		p.idle = 0
 	}
 	return 0, false
+}
+
+// measureThrash updates thrashing from r, once thrashWindow has passed
+// since the measure started.
+func (p *Policy) measureThrash(r Report) {
+	switch {
+	case r.At == 0:
+		return
+	case p.thrashAt == 0 || r.At < p.thrashAt || r.Thrash < p.thrash:
+		// The first count, or one from a guest that started again.
+	case r.At-p.thrashAt < thrashWindow:
+		return
+	default:
+		rate := float64(r.Thrash-p.thrash) * pageSize / (float64(r.At-p.thrashAt) / 1e9)
+		p.thrashing = rate >= thrashRate
+	}
+	p.thrash, p.thrashAt = r.Thrash, r.At
 }
 
 // Plugged is how much to request once the guest has plugged what was

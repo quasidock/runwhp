@@ -100,6 +100,14 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 		return
 	}
 	defer unix.Close(events)
+	// stat is memory.stat, for how much the container thrashes, or -1.
+	stat, err := unix.Openat(int(g.dir.Fd()), "memory.stat", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		logf("opening memory.stat: %v", err)
+		stat = -1
+	} else {
+		defer unix.Close(stat)
+	}
 	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
 		logf("making an eventfd: %v", err)
@@ -132,6 +140,19 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 		n, _ := unix.Pread(events, buf, 0)
 		data := buf[:max(n, 0)]
 		return memplug.Counter(data, "high"), memplug.Counter(data, "oom_kill"), memplug.Counter(data, "oom")
+	}
+	statBuf := make([]byte, 8192)
+	// thrash reads how many of the container's pages it has read back
+	// after they were reclaimed, and when, or 0 and 0.
+	thrash := func() (uint64, int64) {
+		if stat < 0 {
+			return 0, 0
+		}
+		n, _ := unix.Pread(stat, statBuf, 0)
+		data := statBuf[:max(n, 0)]
+		var ts unix.Timespec
+		unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts)
+		return memplug.Counter(data, "workingset_refault_file") + memplug.Counter(data, "workingset_refault_anon"), ts.Nano()
 	}
 	const (
 		// pressedPoll is how often memory is looked at for a while after a
@@ -197,7 +218,8 @@ func watchGrowth(ctl *controller, mem *memFiles, stop <-chan struct{}) {
 				pressed = now // the host plugs more
 			}
 			last, reported = c, now
-			ctl.send(guestspec.Event{Memory: &guestspec.MemoryReport{MemTotal: total, MemAvailable: mi["MemAvailable"], High: c, OOM: oom}})
+			pages, at := thrash()
+			ctl.send(guestspec.Event{Memory: &guestspec.MemoryReport{MemTotal: total, MemAvailable: mi["MemAvailable"], High: c, OOM: oom, Thrash: pages, At: at}})
 		}
 		wait := guestspec.MemoryReportPeriod
 		if now.Sub(pressed) < pressedFor {

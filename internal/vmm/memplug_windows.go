@@ -179,7 +179,7 @@ func (m *memPlug) run(stop <-chan struct{}) {
 					go m.onOOM(line, slices.Clone(m.history))
 				}
 			}
-			if want, ok := m.policy.Next(memplug.Report{MemTotal: r.MemTotal, MemAvailable: r.MemAvailable, High: r.High}, plugged, requested); ok {
+			if want, ok := m.policy.Next(memplug.Report{MemTotal: r.MemTotal, MemAvailable: r.MemAvailable, High: r.High, Thrash: r.Thrash, At: r.At}, plugged, requested); ok {
 				got := m.request(want, plugged)
 				m.note("memory: %d MiB, %d available, memory.high crossed %d times: %d MiB requested past %d MiB",
 					r.MemTotal>>20, r.MemAvailable>>20, r.High, got>>20, m.base>>20)

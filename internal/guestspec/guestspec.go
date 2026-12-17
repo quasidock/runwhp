@@ -672,6 +672,12 @@ type MemoryReport struct {
 	MemTotal     uint64 `json:"memTotal"`
 	MemAvailable uint64 `json:"memAvailable"`
 	High         uint64 `json:"high"`
+	// Thrash is how many of the container's pages it has read back after
+	// they were reclaimed: its cgroup's workingset_refault_file and
+	// _anon. At is when init read that, in nanoseconds of the guest's
+	// monotonic clock.
+	Thrash uint64 `json:"thrash,omitempty"`
+	At     int64  `json:"at,omitempty"`
 	// OOM, in a report sent as the OOM killer killed one of the
 	// container's processes, describes the guest's memory then.
 	OOM string `json:"oom,omitempty"`

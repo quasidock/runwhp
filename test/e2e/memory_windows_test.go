@@ -267,6 +267,38 @@ func TestMemoryPrivileged(t *testing.T) {
 	}
 }
 
+// TestMemoryThrash checks that a guest grows for a container whose page
+// cache is its working set: one that reads a file larger than the guest
+// booted on again and again. MemAvailable counts that cache, and the host
+// once plugged nothing, the guest reading the whole file back from its
+// disk each time, as kind's node re-read its binaries.
+func TestMemoryThrash(t *testing.T) {
+	parallel(t)
+	if otherKernel() {
+		t.Skip("a guest on another kernel boots with all its memory")
+	}
+	bigMemory(t, 1)
+	name := newName(t)
+	detached(t, "--name", name, "-m", "2g", alpine, "sleep", "300")
+	if r := execIn(t, name, "sh", "-c", "head -c 629145600 /dev/zero >/f && sync"); r.code != 0 {
+		t.Fatalf("writing 600 MiB: %+v", r)
+	}
+	start := time.Now()
+	for {
+		r := execIn(t, name, "sh", "-c", `cat /f >/dev/null && grep MemTotal /proc/meminfo && grep workingset_refault_file /sys/fs/cgroup/memory.stat`)
+		if r.code != 0 {
+			t.Fatalf("reading the file: %+v", r)
+		}
+		if memTotal(t, r.stdout) >= 800<<20 {
+			t.Logf("grew in %.1f s", time.Since(start).Seconds())
+			return
+		}
+		if time.Since(start) > 60*time.Second {
+			t.Fatalf("reading a 600 MiB file again and again for 60 s, the guest did not grow: %s", r.stdout)
+		}
+	}
+}
+
 func TestMemoryGivenBack(t *testing.T) {
 	parallel(t)
 	bigMemory(t, 2)
