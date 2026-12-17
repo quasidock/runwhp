@@ -154,6 +154,40 @@ func TestExecJoinsContainer(t *testing.T) {
 	}
 }
 
+func TestForkExecConsole(t *testing.T) {
+	needNamespaces(t)
+	defer func(r string) { root = r }(root)
+	root = "/"
+	master, slave, err := openPTY("/dev/pts")
+	if err != nil {
+		t.Skipf("no terminal here: %v", err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	before, _ := os.Stat("/dev/console")
+	op, err := consoleMount(slave.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == nil {
+		defer os.Remove("/dev/console")
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(slave.Name(), &st); err != nil {
+		t.Fatal(err)
+	}
+	out, code := forkSh(t, confinement{mounts: append(procMounts(), op)}, &syscall.ProcAttr{Sys: containerSys()},
+		`stat -c '%t,%T' /dev/console`)
+	want := strconv.FormatUint(st.Rdev>>8&0xfff, 16) + "," + strconv.FormatUint(st.Rdev&0xff|st.Rdev>>12&0xfff00, 16) + "\n"
+	if code != 0 || out != want {
+		t.Fatalf("exit %d, /dev/console %q; want the terminal's, %q", code, out, want)
+	}
+	var after syscall.Stat_t
+	if err := syscall.Stat("/dev/console", &after); err == nil && after.Rdev == st.Rdev {
+		t.Error("init's /dev/console is the terminal too")
+	}
+}
+
 func TestConfinePathsProc(t *testing.T) {
 	defer func(r string, m []mountOp) { root, containerMounts = r, m }(root, containerMounts)
 	root = "/"

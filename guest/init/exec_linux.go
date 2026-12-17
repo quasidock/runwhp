@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -129,6 +130,13 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	attr.Sys.Unshareflags = cgroup.unshareFlags()
 	held := confinementOf(spec)
 	held.mounts = containerMounts
+	if spec.TTY {
+		console, err := consoleMount(streams.child[0].Name())
+		if err != nil {
+			return guestspec.Status{}, fail(guestspec.ExitRuntime, "making /dev/console: %v", err)
+		}
+		held.mounts = append(slices.Clip(held.mounts), console)
+	}
 	debugf("exec %q as %d:%d in %s (stdin %v, tty %v)", spec.Args, user.UID, user.GID, cwd, spec.Stdin, spec.TTY)
 	pid, done, err := children.start(func() (int, error) {
 		return held.forkExec(exe, spec.Args, attr)
@@ -168,6 +176,19 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	}
 	stamp("output flushed")
 	return status, nil
+}
+
+// consoleMount is the mount that makes /dev/console the container's
+// terminal, whose slave is at pts, as runc binds it: in the container's
+// mount namespace alone, over a file init makes for it in /dev.
+func consoleMount(pts string) (mountOp, error) {
+	f, err := os.OpenFile(filepath.Join(root, "dev/console"), os.O_CREATE|os.O_EXCL|os.O_RDONLY|syscall.O_CLOEXEC, 0o600)
+	if err == nil {
+		f.Close()
+	} else if !errors.Is(err, os.ErrExist) {
+		return mountOp{}, err
+	}
+	return mountOp{source: pts, target: "/dev/console", flags: syscall.MS_BIND}, nil
 }
 
 // processEnv is a process's environment: env, with PATH, HOSTNAME, HOME

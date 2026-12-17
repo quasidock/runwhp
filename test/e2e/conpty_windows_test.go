@@ -163,6 +163,25 @@ func TestTTY(t *testing.T) {
 	}
 }
 
+// TestConsoleTTY checks that a container with a terminal has it as
+// /dev/console too, as runc binds it, and one without has none.
+func TestConsoleTTY(t *testing.T) {
+	parallel(t)
+	p := startPTY(t, 24, 80, "-t", alpine, "sh", "-c",
+		`echo "@@$(stat -c %t,%T /dev/console) $(stat -c %t,%T $(tty)) $(echo hi > /dev/console && echo wrote)@@"`)
+	p.waitFor("@@")
+	if code := p.wait(); code != 0 {
+		t.Errorf("exit %d; the terminal shows %q", code, p.text())
+	}
+	m := regexp.MustCompile(`@@(\S+) (\S+) (\S*)@@`).FindStringSubmatch(p.text())
+	if m == nil || m[1] != m[2] || m[1] != "88,0" || m[3] != "wrote" || !strings.Contains(p.text(), "hi") {
+		t.Errorf("/dev/console is not the terminal; the terminal shows %q", p.text())
+	}
+	if r := run(t, alpine, "ls", "/dev/console"); r.code == 0 {
+		t.Errorf("/dev/console without a terminal: %+v", r)
+	}
+}
+
 // TestTTYInterrupt sends Ctrl+C as a key, which the guest's terminal turns
 // into SIGINT for the foreground process group.
 func TestTTYInterrupt(t *testing.T) {
