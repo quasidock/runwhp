@@ -248,6 +248,25 @@ func needBalloon(t *testing.T, name string) {
 // TestMemoryGivenBack fills 1.5 GiB of a running container's memory and
 // frees it, and checks that its runwhp process takes the memory from
 // Windows and gives it back.
+// TestMemoryPrivileged checks that a privileged container's guest boots
+// with all its memory, for a kubelet that sizes its node from what the
+// guest has as it starts, where another container's boots on less.
+func TestMemoryPrivileged(t *testing.T) {
+	parallel(t)
+	if otherKernel() {
+		t.Skip("a guest on another kernel boots with all its memory")
+	}
+	for _, c := range []struct {
+		flag string
+		full bool
+	}{{"--privileged=false", false}, {"--privileged", true}} {
+		r := run(t, c.flag, "-m", "1g", alpine, "grep", "MemTotal", "/proc/meminfo")
+		if got := memTotal(t, r.stdout); got > 768<<20 != c.full {
+			t.Errorf("%s -m 1g: MemTotal %d MiB", c.flag, got>>20)
+		}
+	}
+}
+
 func TestMemoryGivenBack(t *testing.T) {
 	parallel(t)
 	bigMemory(t, 2)

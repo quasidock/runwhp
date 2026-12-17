@@ -448,7 +448,7 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 func guestShape(s *runSpec) vmm.GuestShape {
 	var cfg container.Config
 	cfg.SetNanoCPUs(cmp.Or(s.nanoCPUs, int64(defaultCPUs(runtime.NumCPU()))*1e9))
-	shape := vmm.GuestShape{Memory: s.memory, CPUs: cfg.CPUs, Grow: true}
+	shape := vmm.GuestShape{Memory: s.memory, CPUs: cfg.CPUs, Grow: vmm.Grows(s.privileged)}
 	if k := vmm.ExplicitKernel(s.kernel); k != "" {
 		shape.Kernel, _ = filepath.Abs(k)
 	}
