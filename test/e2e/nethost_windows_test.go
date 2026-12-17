@@ -221,6 +221,47 @@ func TestHostNetworkLocalhost(t *testing.T) {
 	expect(t, r, want+"mine\n", 0)
 }
 
+// manyConnections connects to the container's own server on 127.0.0.1
+// 5000 times, each connection closed at once, as a busy client of it would
+// in a minute: each stays in conntrack for two minutes after it closes,
+// where init's nat chains have conntrack follow the guest's connections.
+const manyConnections = `
+import socket, time
+socket.setdefaulttimeout(5)
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(128)
+port = s.getsockname()[1]
+time.sleep(0.5)
+for i in range(5000):
+    try:
+        c = socket.create_connection(("127.0.0.1", port))
+    except Exception as e:
+        print("connect", i, e)
+        break
+    a, _ = s.accept()
+    a.close()
+    c.close()
+else:
+    print("5000 connects")
+`
+
+// TestConntrackRoom makes 5000 connections in a guest whose nat chains
+// have conntrack follow them: on a user-defined network, for the embedded
+// DNS, and on the host network, for a server on 127.0.0.1 alone, whose
+// listen adds one. The table the kernel sizes for a small guest's memory
+// held 2048, and dropped connections past them.
+func TestConntrackRoom(t *testing.T) {
+	parallel(t)
+	runwhp(t)
+	for _, net := range []string{newNetwork(t), "host"} {
+		r := run(t, "--network", net, "python:3.12-slim", "python3", "-c", manyConnections)
+		if r.code != 0 || r.stdout != "5000 connects\n" {
+			t.Errorf("on %s: %+v", net, r)
+		}
+	}
+}
+
 // TestHostNetworkBetween reaches one host-network container's server from
 // another's localhost, through the host.
 func TestHostNetworkBetween(t *testing.T) {

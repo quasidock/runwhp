@@ -6,6 +6,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -29,7 +33,63 @@ const (
 // one nftables batch of a table, a nat chain on the output hook, and a
 // DNAT rule each for UDP and TCP. Replies are un-NATed by conntrack.
 func installDNSRedirect(udpPort, tcpPort uint16) error {
+	growConntrack()
 	return nftSend(dnsRedirectBatch(udpPort, tcpPort))
+}
+
+// Conntrack's size once init's nat chains have it follow every connection
+// in the guest: a Docker host's of 8 GB or more, 262144 connections, over
+// 16384 buckets, 128 KB. The kernel sizes it from the memory the guest
+// boots with, 2048 for 256 MB, which a client of the guest's own servers
+// fills in seconds: each connection stays two minutes after it closes, and
+// while the table is full, new ones are dropped.
+const (
+	conntrackMax     = 262144
+	conntrackBuckets = 16384
+)
+
+var conntrackGrown sync.Once
+
+// growConntrack raises conntrack's limits to conntrackMax and
+// conntrackBuckets, once, where they are lower. The buckets' resize waits
+// for an RCU grace period, some 13 ms of a boot: it goes on while the
+// container starts, through a file opened now, while /sys is init's.
+func growConntrack() {
+	conntrackGrown.Do(func() {
+		for _, s := range []struct {
+			path  string
+			to    int
+			later bool
+		}{
+			{"/proc/sys/net/netfilter/nf_conntrack_max", conntrackMax, false},
+			{"/sys/module/nf_conntrack/parameters/hashsize", conntrackBuckets, true},
+		} {
+			data, err := os.ReadFile(s.path)
+			if err != nil {
+				debugf("conntrack: %v", err)
+				continue
+			}
+			if n, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && n >= s.to {
+				continue
+			}
+			f, err := os.OpenFile(s.path, os.O_WRONLY, 0)
+			if err != nil {
+				logf("conntrack: %v", err)
+				continue
+			}
+			write := func() {
+				defer f.Close()
+				if _, err := f.WriteString(strconv.Itoa(s.to)); err != nil {
+					logf("conntrack: %s: %v", s.path, err)
+				}
+			}
+			if s.later {
+				go write()
+			} else {
+				write()
+			}
+		}
+	})
 }
 
 // nftSend sends nftables a batch, and waits for the acknowledgements its

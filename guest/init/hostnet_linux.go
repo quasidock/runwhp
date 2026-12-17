@@ -139,6 +139,9 @@ func startHostNet(spec *guestspec.Spec, ctl *controller) {
 	if err := os.WriteFile("/proc/sys/net/ipv4/conf/"+dev+"/route_localnet", []byte("1"), 0); err != nil {
 		logf("host network: route_localnet on %s: %v; ports the container listens on at 127.0.0.1 alone are not reached", dev, err)
 	}
+	// Now, while /proc/sys is init's: the DNAT rules come later, as the
+	// container listens.
+	growConntrack()
 	t := &listenTracker{guest: h.guest, send: func(c *guestspec.ListenChange) { ctl.send(guestspec.Event{Listen: c}) }}
 	if err != nil {
 		go pollListeners(t)
