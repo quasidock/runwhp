@@ -156,7 +156,7 @@ func confine(cfg *container.Config, p *specs.Process) {
 	if p.Capabilities == nil {
 		return
 	}
-	cfg.CapDrop, cfg.CapAdd = []string{"ALL"}, bounding(p.Capabilities)
+	cfg.CapDrop, cfg.CapAdd = []string{"ALL"}, p.Capabilities.Bounding
 }
 
 // confineLinux holds the container to what a Linux spec, as ctr writes one,
@@ -539,24 +539,12 @@ func Exec(p *specs.Process, terminal bool) (*guestspec.Exec, error) {
 	// process says. A process that says nothing of its capabilities has
 	// the container's.
 	if p.Capabilities != nil {
-		caps := guestspec.ContainerCaps(bounding(p.Capabilities), []string{"ALL"})
+		caps := guestspec.ContainerCaps(p.Capabilities.Bounding, []string{"ALL"})
 		ex.Caps = &caps
 	}
 	nnp := p.NoNewPrivileges
 	ex.NoNewPrivileges = &nnp
 	return ex, nil
-}
-
-// bounding is a process's bounding set, but CAP_SYS_BOOT, which a guest's
-// processes never have.
-func bounding(c *specs.LinuxCapabilities) []string {
-	var out []string
-	for _, n := range c.Bounding {
-		if n != "CAP_SYS_BOOT" {
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 // hasDrive says p starts with a drive letter, as nerdctl's -v destinations

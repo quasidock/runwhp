@@ -11,10 +11,10 @@ import (
 )
 
 // Docker's default capabilities, as a process's status shows them, and
-// every one a container can have: all but CAP_SYS_BOOT.
+// every one, as --privileged gives them.
 const (
 	dockerCaps = "00000000a80425fb"
-	allCaps    = "000001ffffbfffff"
+	allCaps    = "000001ffffffffff"
 	noCaps     = "0000000000000000"
 )
 
@@ -49,7 +49,6 @@ func TestCaps(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ flag, value, want string }{
-		{"--cap-add", "SYS_BOOT", "SYS_BOOT is not supported"},
 		{"--cap-add", "NOPE", `unknown capability: "CAP_NOPE"`},
 		{"--cap-drop", "NOPE", `unknown capability: "CAP_NOPE"`},
 		{"--security-opt", "seccomp=no-such.json", "opening seccomp profile (no-such.json) failed"},

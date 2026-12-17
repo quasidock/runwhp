@@ -163,8 +163,7 @@ type Config struct {
 	Privileged bool `json:"privileged,omitempty"`
 	// Confined says the container has Docker's default capabilities, with
 	// CapAdd's and without CapDrop's, unless it is Privileged. One made
-	// before iteration 33 is not, and has every capability but
-	// CAP_SYS_BOOT.
+	// before iteration 33 is not, and has every capability.
 	Confined bool `json:"confined,omitempty"`
 	// CapAdd and CapDrop are --cap-add's and --cap-drop's capabilities, as
 	// Docker keeps them: CAP_NET_ADMIN, say, or ALL.
@@ -235,7 +234,7 @@ func (c *Config) Confine() {
 }
 
 // Caps bounds the capabilities of the container's processes; nil means
-// every one but CAP_SYS_BOOT.
+// every one.
 func (c *Config) Caps() *guestspec.Caps {
 	if !c.Confined || c.Privileged {
 		return nil

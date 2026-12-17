@@ -13,11 +13,14 @@ func TestParseCapAdd(t *testing.T) {
 	if got, err := parseCapAdd([]string{"sys_ptrace", "all"}); err != nil || strings.Join(got, " ") != "ALL CAP_SYS_PTRACE" {
 		t.Errorf("%q, %v", got, err)
 	}
+	// A reboot ends the container's PID 1, not its VM, as in Docker.
+	if got, err := parseCapAdd([]string{"sys_boot"}); err != nil || strings.Join(got, " ") != "CAP_SYS_BOOT" {
+		t.Errorf("SYS_BOOT: %q, %v", got, err)
+	}
 	for _, c := range []struct {
 		name, err string
 	}{
 		{"NOPE", `invalid --cap-add: unknown capability: "CAP_NOPE"`},
-		{"cap_sys_boot", "SYS_BOOT is not supported"},
 	} {
 		if _, err := parseCapAdd([]string{"NET_ADMIN", c.name}); err == nil || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.err)

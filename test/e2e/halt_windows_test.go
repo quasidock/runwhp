@@ -61,9 +61,50 @@ exit 3`
 	expect(t, execIn(t, name, "sh", "-c", capSysBoot), "bounding 0\n", 0)
 }
 
-// TestSignalInit checks that what the container sends to PID 1, init,
-// leaves it running: busybox's reboot, halt and poweroff without -f signal
-// it, and SIGTERM used to end it and panic the kernel.
+// TestSysBoot checks that a container given CAP_SYS_BOOT, or privileged,
+// ends with Docker's status when it reboots, halts or powers off: its PID
+// 1 is killed as if by SIGHUP for a reboot and by SIGINT otherwise, and
+// the VM, with the other containers in it, carries on.
+func TestSysBoot(t *testing.T) {
+	parallel(t)
+	for _, c := range []struct {
+		flags, cmd string
+		code       int
+	}{
+		{"--cap-add SYS_BOOT", "reboot -f", 129},
+		{"--cap-add SYS_BOOT", "poweroff -f", 130},
+		{"--cap-add SYS_BOOT", "halt -f", 130},
+		{"--privileged", "reboot -f", 129},
+		// From a child of PID 1, which is killed with the rest.
+		{"--cap-add SYS_BOOT", `sh -c "reboot -f"; echo survived`, 129},
+	} {
+		r := runWithin(t, 30*time.Second, append(strings.Fields(c.flags), alpine, "sh", "-c", c.cmd)...)
+		if r.code != c.code || r.stdout != "" {
+			t.Errorf("run %s %s: %+v, want exit %d", c.flags, c.cmd, r, c.code)
+		}
+	}
+
+	// A member's reboot ends the member alone; an exec's ends the
+	// container it runs in.
+	name := running(t)
+	r := runWithin(t, 30*time.Second, "--network", "container:"+name, "--cap-add", "SYS_BOOT", alpine, "reboot", "-f")
+	if r.code != 129 {
+		t.Errorf("a member's reboot: %+v, want exit 129", r)
+	}
+	expect(t, execIn(t, name, "echo", "alive"), "alive\n", 0)
+	// The seccomp profile, the container's, lets reboot through only for
+	// a container that has the capability, as Docker's does.
+	booted := running(t, "--cap-add", "SYS_BOOT")
+	if r := execIn(t, booted, "poweroff", "-f"); r.code != 0 && r.code != 137 {
+		t.Errorf("exec poweroff: %+v", r)
+	}
+	expect(t, cli(t, "wait", booted), "130\n", 0)
+}
+
+// TestSignalInit checks that what the container sends to its PID 1 leaves
+// it running, as in Docker: busybox's reboot, halt and poweroff without
+// -f signal PID 1, and PID 1 of a PID namespace takes no signal it has no
+// handler for.
 func TestSignalInit(t *testing.T) {
 	parallel(t)
 	script := `

@@ -25,8 +25,7 @@ import (
 // What the process execs as root has the capabilities of its bounding set
 // and no others; as another user, none.
 type confinement struct {
-	// caps bounds its capabilities; nil leaves it every one that init's
-	// children may have: see protectInit.
+	// caps bounds its capabilities; nil leaves it every one.
 	caps            *guestspec.Caps
 	noNewPrivileges bool
 	rlimits         []guestspec.Rlimit

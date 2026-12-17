@@ -6,9 +6,8 @@ import (
 )
 
 // TestContainerCaps checks the capabilities of a container against those
-// Docker 29.10 gave one asked for the same, less CAP_SYS_BOOT.
+// Docker 29.10 gave one asked for the same.
 func TestContainerCaps(t *testing.T) {
-	const sysBoot = 1 << 22
 	for _, c := range []struct {
 		add, drop string
 		docker    Caps
@@ -34,7 +33,7 @@ func TestContainerCaps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := ContainerCaps(add, drop), c.docker&^sysBoot; got != want {
+		if got, want := ContainerCaps(add, drop), c.docker; got != want {
 			t.Errorf("--cap-add %q --cap-drop %q: %#x, want %#x", c.add, c.drop, got, want)
 		}
 	}

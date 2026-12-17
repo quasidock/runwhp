@@ -35,7 +35,7 @@ Flags:
   -e, --env KEY[=VALUE]   set an environment variable (repeatable); KEY alone copies it from here
   -w, --workdir DIR       working directory, which must exist
   -u, --user USER[:GROUP] user to run as: name or uid, optionally with a group
-      --privileged        give the command every capability but SYS_BOOT
+      --privileged        give the command every capability
 
 The exit code is the command's, or 125 if runwhp failed, 126 if the
 command cannot be run and 127 if it does not exist. The command is killed

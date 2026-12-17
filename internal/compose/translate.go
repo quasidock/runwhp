@@ -269,13 +269,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		}
 		c.SecurityOpt = append(c.SecurityOpt, o)
 	}
-	for _, name := range s.CapAdd {
-		if strings.TrimPrefix(strings.ToUpper(name), "CAP_") == "SYS_BOOT" {
-			pr.warn("service %q: cap_add %s is ignored: the container could end its VM under runwhp", s.Name, name)
-			continue
-		}
-		c.CapAdd = append(c.CapAdd, name)
-	}
+	c.CapAdd = append(c.CapAdd, s.CapAdd...)
 
 	c.Memory = int64(s.MemLimit)
 	cpus := float64(s.CPUS)

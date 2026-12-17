@@ -6,8 +6,8 @@
 // signals and terminal sizes, reports how the process ended, and resets the
 // machine so the VMM exits.
 //
-// The container shares init's PID namespace, so init keeps it from stopping
-// the machine itself: see protectInit.
+// The container's process is PID 1 of a PID namespace of its own, below
+// init's: see runProcess and protectInit.
 //
 // The contract with the host is in internal/guestspec.
 package main

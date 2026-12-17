@@ -148,12 +148,11 @@ type Spec struct {
 	// Privileged gives the container what Docker's --privileged gives one
 	// that a guest of its own can: its cgroup, read-write, with the
 	// controllers enabled for it to delegate, a read-write /sys, and the
-	// devices of FUSE, TUN and the kernel log. CAP_SYS_BOOT stays dropped:
-	// a reboot would end the VM.
+	// devices of FUSE, TUN and the kernel log, and every capability.
 	Privileged bool `json:"privileged,omitempty"`
 	// Caps bounds the capabilities of the container's process and of every
-	// exec that is not privileged. nil leaves them all but CAP_SYS_BOOT, as
-	// a privileged container's, and one's made before iteration 33.
+	// exec that is not privileged. nil leaves them all, as a privileged
+	// container's, and one's made before iteration 33.
 	Caps *Caps `json:"caps,omitempty"`
 	// NoNewPrivileges sets no_new_privs on the container's process and on
 	// every exec, privileged or not.
@@ -800,8 +799,8 @@ type Exec struct {
 	Rows   uint16 `json:"rows,omitempty"`
 	Cols   uint16 `json:"cols,omitempty"`
 	Detach bool   `json:"detach,omitempty"`
-	// Privileged gives the command every capability but CAP_SYS_BOOT,
-	// whatever the container's are, or Caps.
+	// Privileged gives the command every capability, whatever the
+	// container's are, or Caps.
 	Privileged bool `json:"privileged,omitempty"`
 	// Caps and NoNewPrivileges, if set, are the command's instead of the
 	// container's: an OCI exec's process says them, as runc takes them.

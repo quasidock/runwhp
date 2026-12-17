@@ -286,7 +286,6 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 		{"seccomp NOTIFY", func(r *dcontainer.CreateRequest) {
 			r.HostConfig.SecurityOpt = []string{`seccomp={"defaultAction":"SCMP_ACT_NOTIFY"}`}
 		}, "SCMP_ACT_NOTIFY is not supported"},
-		{"cap-add", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NET_ADMIN", "SYS_BOOT"} }, "--cap-add SYS_BOOT"},
 		{"an unknown capability", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NOPE"} }, `unknown capability: "CAP_NOPE"`},
 		{"host network alias", func(r *dcontainer.CreateRequest) {
 			r.HostConfig.NetworkMode = "host"

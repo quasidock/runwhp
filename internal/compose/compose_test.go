@@ -533,7 +533,7 @@ services:
 	if err := pr.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Privileged || !reflect.DeepEqual(c.CapAdd, []string{"NET_ADMIN"}) || !reflect.DeepEqual(c.GroupAdd, []string{"0", "audio"}) {
+	if !c.Privileged || !reflect.DeepEqual(c.CapAdd, []string{"NET_ADMIN", "cap_sys_boot"}) || !reflect.DeepEqual(c.GroupAdd, []string{"0", "audio"}) {
 		t.Errorf("privileged %v, cap_add %q, group_add %q", c.Privileged, c.CapAdd, c.GroupAdd)
 	}
 	all := strings.Join(pr.Warnings, "\n")
@@ -543,7 +543,7 @@ services:
 	if !reflect.DeepEqual(c.DNS, []string{"1.1.1.1"}) || !reflect.DeepEqual(c.DNSSearch, []string{"corp.test"}) || !reflect.DeepEqual(c.DNSOptions, []string{"ndots:2"}) {
 		t.Errorf("dns %q, dns_search %q, dns_opt %q", c.DNS, c.DNSSearch, c.DNSOptions)
 	}
-	for _, want := range []string{"cap_add cap_sys_boot is ignored", "init is ignored",
+	for _, want := range []string{"init is ignored",
 		"logging driver syslog is runwhp's local log here", "deploy.resources.reservations is ignored"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no warning saying %q in:\n%s", want, all)

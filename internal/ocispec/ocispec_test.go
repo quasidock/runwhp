@@ -469,8 +469,8 @@ func TestExec(t *testing.T) {
 	if ex, err = Exec(p, false); err != nil {
 		t.Fatal(err)
 	}
-	if want := guestspec.NamedCaps([]string{"CAP_CHOWN", "CAP_NET_RAW"}); ex.Caps == nil || *ex.Caps != want {
-		t.Errorf("caps %v, want %v: the bounding set but CAP_SYS_BOOT", ex.Caps, want)
+	if want := guestspec.NamedCaps([]string{"CAP_CHOWN", "CAP_SYS_BOOT", "CAP_NET_RAW"}); ex.Caps == nil || *ex.Caps != want {
+		t.Errorf("caps %v, want %v: the bounding set", ex.Caps, want)
 	}
 	if ex.NoNewPrivileges == nil || !*ex.NoNewPrivileges {
 		t.Error("no_new_privs not taken")

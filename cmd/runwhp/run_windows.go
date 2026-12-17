@@ -215,7 +215,7 @@ Flags:
       --privileged       give the container its cgroup read-write, with controllers to
                          delegate, /sys read-write, and the FUSE, TUN and kmsg devices
       --cap-add CAP      give the container a capability Docker's default ones lack,
-                         SYS_PTRACE or NET_ADMIN say, or ALL (repeatable); not SYS_BOOT
+                         SYS_PTRACE or NET_ADMIN say, or ALL (repeatable)
       --cap-drop CAP     take a default capability away, or ALL (repeatable)
       --security-opt O   no-new-privileges keeps setuid programs from giving privileges;
                          seccomp=FILE gives a seccomp profile of Docker's format,

@@ -17,9 +17,10 @@ var capNames = strings.Fields(`
 	AUDIT_CONTROL SETFCAP MAC_OVERRIDE MAC_ADMIN SYSLOG WAKE_ALARM BLOCK_SUSPEND AUDIT_READ PERFMON BPF
 	CHECKPOINT_RESTORE`)
 
-// AllCaps are the capabilities a container can have: every one but
-// CAP_SYS_BOOT, with which it could end its VM behind init's back.
-var AllCaps = Caps(1<<len(capNames)-1) &^ capSet("SYS_BOOT")
+// AllCaps are the capabilities a container can have: every one. With
+// CAP_SYS_BOOT, a reboot ends the container's PID 1, as in Docker, and not
+// its VM: the container's PID namespace is not the guest's.
+var AllCaps = Caps(1<<len(capNames) - 1)
 
 // DefaultCaps are those Docker gives a container that asks for nothing.
 var DefaultCaps = capSet("CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID",
