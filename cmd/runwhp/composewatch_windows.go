@@ -27,6 +27,7 @@ import (
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/rootfs"
+	"github.com/quasidock/runwhp/internal/storefile"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -418,11 +419,14 @@ func writeSyncTar(out io.Writer, ms []mapping) error {
 		if name == "" || seen[name] {
 			return nil
 		}
-		seen[name] = true
 		h := &tar.Header{Name: name, Mode: 0o755, ModTime: d.ModTime().Truncate(time.Second), Format: tar.FormatPAX}
+		var f *os.File
 		switch {
 		case d.Mode()&fs.ModeSymlink != 0:
 			link, err := os.Readlink(p)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil // gone since
+			}
 			if err != nil {
 				return err
 			}
@@ -430,22 +434,39 @@ func writeSyncTar(out io.Writer, ms []mapping) error {
 		case d.IsDir():
 			h.Typeflag, h.Name = tar.TypeDir, name+"/"
 		case d.Mode().IsRegular():
-			h.Typeflag, h.Size = tar.TypeReg, d.Size()
+			// Opened before its header is written, and sharing deletes: an
+			// editor saves by renaming a file over another, which fails
+			// while the file is open without FILE_SHARE_DELETE, and such an
+			// open fails while the rename runs.
+			var err error
+			if f, err = storefile.Open(p); errors.Is(err, fs.ErrNotExist) {
+				return nil // gone since: renamed, or removed
+			} else if err != nil {
+				return err
+			}
+			defer f.Close()
+			fi, err := f.Stat()
+			if err != nil {
+				return err
+			}
+			h.Typeflag, h.Size, h.ModTime = tar.TypeReg, fi.Size(), fi.ModTime().Truncate(time.Second)
 		default:
 			return nil // what Windows has besides, which a container cannot
 		}
+		seen[name] = true
 		if err := tw.WriteHeader(h); err != nil {
 			return err
 		}
-		if h.Typeflag != tar.TypeReg {
+		if f == nil {
 			return nil
 		}
-		f, err := os.Open(p)
-		if err != nil {
-			return err
+		n, err := io.CopyN(tw, f, h.Size)
+		if errors.Is(err, io.EOF) {
+			// Cut short as it was read, as by a save that truncates the
+			// file and writes it again: the rest is zeros until that
+			// save's change syncs it again.
+			_, err = io.CopyN(tw, zeros{}, h.Size-n)
 		}
-		defer f.Close()
-		_, err = io.CopyN(tw, f, h.Size)
 		return err
 	}
 	slices.SortFunc(ms, func(a, b mapping) int { return strings.Compare(a.target, b.target) })
@@ -481,6 +502,14 @@ func writeSyncTar(out io.Writer, ms []mapping) error {
 		}
 	}
 	return tw.Close()
+}
+
+// zeros reads as an endless run of zero bytes.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 // rebuild builds the services' images again, then makes their containers

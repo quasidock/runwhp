@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/quasidock/runwhp/internal/compose"
@@ -171,6 +172,52 @@ services:
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("entries\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// TestWriteSyncTarRename syncs a file as an editor saves it, written
+// aside and renamed over the original, again and again: no sync fails,
+// for a file renamed or cut short as it is read. A rename over a file the
+// sync has open still fails, as Windows replaces no file in use.
+func TestWriteSyncTarRename(t *testing.T) {
+	dir, rules := watchRules(t, `
+services:
+  app:
+    image: alpine:3.20
+    develop:
+      watch:
+        - path: ./src
+          target: /app/src
+          action: sync
+`, map[string]string{"src/a.txt": "one"})
+	r := rules[0]
+	tmp, dst := filepath.Join(dir, "src", "a.txt.tmp"), filepath.Join(dir, "src", "a.txt")
+	ms := []mapping{{host: tmp, target: r.TargetOf(tmp), rule: r}, {host: dst, target: r.TargetOf(dst), rule: r}}
+	var stop atomic.Bool
+	var syncs, fails atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for !stop.Load() {
+			if err := writeSyncTar(io.Discard, ms); err != nil {
+				fails.Add(1)
+				t.Errorf("sync: %v", err)
+				return
+			}
+			syncs.Add(1)
+		}
+	}()
+	var renameFails int
+	for i := 0; i < 500 && fails.Load() == 0; i++ {
+		if err := os.WriteFile(tmp, []byte("two"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			renameFails++
+		}
+	}
+	stop.Store(true)
+	<-done
+	t.Logf("%d syncs; %d of 500 renames failed", syncs.Load(), renameFails)
 }
 
 func TestWatcherRefusals(t *testing.T) {
