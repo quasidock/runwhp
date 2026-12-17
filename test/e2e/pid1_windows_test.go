@@ -8,6 +8,56 @@ import (
 	"time"
 )
 
+// TestPID1 checks that a container's process is PID 1 of a PID namespace
+// of its own, as Docker's is: its ps and an exec's see only the
+// container's processes, a member's only its own, and a build step's
+// shell is PID 1 too. PID 1 keeps the kernel's rules: a signal it has no
+// handler for does nothing, so stop waits out the timeout and kills it.
+func TestPID1(t *testing.T) {
+	parallel(t)
+	expect(t, run(t, alpine, "sh", "-c", "echo $$; ps -o pid,comm"), "1\nPID   COMMAND\n    1 ps\n", 0)
+
+	host := running(t)
+	if r := cli(t, "exec", host, "ps", "-o", "pid,comm"); r.code != 0 || !strings.HasPrefix(r.stdout, "PID   COMMAND\n    1 sleep\n") || strings.Count(r.stdout, "\n") != 3 {
+		t.Errorf("exec's ps: %+v", r)
+	}
+	// From an exec, PID 1 ignores even SIGKILL, as the kernel has it.
+	expect(t, cli(t, "exec", host, "kill", "-9", "1"), "", 0)
+	time.Sleep(300 * time.Millisecond)
+	expect(t, cli(t, "exec", host, "cat", "/proc/1/comm"), "sleep\n", 0)
+
+	// A member is PID 1 of its own, and its host does not see it.
+	expect(t, run(t, "--network", "container:"+host, alpine, "sh", "-c", "echo $$; ps -o pid,comm"), "1\nPID   COMMAND\n    1 ps\n", 0)
+	detached(t, "--name", newName(t), "--network", "container:"+host, alpine, "sleep", "601")
+	if r := cli(t, "exec", host, "ps", "-o", "args"); r.code != 0 || strings.Contains(r.stdout, "601") {
+		t.Errorf("the host's ps, with a member: %+v", r)
+	}
+
+	// stop of a PID 1 with no handler takes the timeout, then SIGKILL.
+	start := time.Now()
+	expect(t, cli(t, "stop", "-t", "1", host), host+"\n", 0)
+	if d := time.Since(start); d < 900*time.Millisecond || d > 5*time.Second {
+		t.Errorf("stop -t 1 of sleep took %v", d)
+	}
+	expect(t, cli(t, "wait", host), "137\n", 0)
+	// One that handles SIGTERM ends at once.
+	trapped := newName(t)
+	detached(t, "--name", trapped, alpine, "sh", "-c", "trap 'exit 5' TERM; echo ready; while :; do sleep 0.1; done")
+	waitLog(t, trapped, "ready")
+	start = time.Now()
+	cli(t, "stop", trapped)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("stop of a trapping PID 1 took %v", d)
+	}
+	expect(t, cli(t, "wait", trapped), "5\n", 0)
+
+	// A build step's shell.
+	s := newOwnStore(t)
+	dir := buildDir(t, map[string]string{"Dockerfile": "FROM " + mirrored(t, alpine) + "\nRUN echo $$ > /pid\n"})
+	s.ok("build", "-t", "pid1:1", dir)
+	expect(t, s.ok("run", "--rm", "pid1:1", "cat", "/pid"), "1\n", 0)
+}
+
 // TestInit checks --init as Docker's: a docker-init at /sbin/docker-init
 // is PID 1, runs the command, passes it signals, reaps what is left to it
 // and exits as the command does, 128 and the signal's number for a signal.
@@ -84,5 +134,78 @@ func TestInitClients(t *testing.T) {
 	p.ok("stop", "a")
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("stop took %v", d)
+	}
+}
+
+// kindNode is kind v0.33.0's default node image: kind's entrypoint, then
+// systemd as PID 1.
+const kindNode = "kindest/node:v1.37.0"
+
+// TestSystemdBoot runs kind's node image as kind starts one: privileged,
+// with a terminal, tmpfs on /tmp and /run, an anonymous /var and
+// /lib/modules bound. The entrypoint remounts /sys read-only and makes /
+// shared; systemd, PID 1, boots to multi-user.target and says so on
+// /dev/console, which kind waits for in the log. stop sends the image's
+// stop signal, SIGRTMIN+3, on which systemd shuts down promptly.
+func TestSystemdBoot(t *testing.T) {
+	parallel(t)
+	image := mirrored(t, kindNode)
+	name := newName(t)
+	detached(t, "--name", name, "--privileged", "-t", "--tmpfs", "/tmp", "--tmpfs", "/run",
+		"-v", "/var", "-v", "/lib/modules:/lib/modules:ro", image)
+	waitLogLong(t, name, "Multi-User System", time.Minute)
+	expect(t, cli(t, "exec", name, "cat", "/proc/1/comm"), "systemd\n", 0)
+	if r := cli(t, "exec", name, "systemctl", "is-system-running", "--wait"); r.stdout != "running\n" {
+		failed := cli(t, "exec", name, "systemctl", "--failed", "--no-legend")
+		t.Errorf("systemctl is-system-running: %+v; failed units: %s", r, failed.stdout)
+	}
+	start := time.Now()
+	if r := cli(t, "stop", name); r.code != 0 {
+		t.Fatalf("stop: %+v", r)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("stop took %v", d)
+	}
+}
+
+// linuxserverBase is a linuxserver.io base image: s6-overlay's /init is
+// its entrypoint.
+const linuxserverBase = "ghcr.io/linuxserver/baseimage-alpine:3.24"
+
+// TestS6Overlay runs a linuxserver.io base image: s6-overlay's /init, PID
+// 1, runs the image's init scripts and supervises its services, a command
+// runs under it with its status as the container's, and stop's SIGTERM
+// brings it down in order, promptly.
+func TestS6Overlay(t *testing.T) {
+	parallel(t)
+	image := mirrored(t, linuxserverBase)
+	if r := run(t, image, "sh", "-c", "echo pid1 is $(cat /proc/1/comm); exit 3"); r.code != 3 || !strings.Contains(r.stdout, "pid1 is s6-svscan\n") {
+		t.Errorf("a command under s6-overlay: %+v", r)
+	}
+	name := newName(t)
+	detached(t, "--name", name, image)
+	waitLogLong(t, name, "[ls.io-init] done.", time.Minute)
+	start := time.Now()
+	if r := cli(t, "stop", name); r.code != 0 {
+		t.Fatalf("stop: %+v", r)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("stop took %v", d)
+	}
+	expect(t, cli(t, "wait", name), "0\n", 0)
+}
+
+// waitLogLong is waitLog for a log that may take longer than its 15 s, as
+// a system's boot in a busy test run may.
+func waitLogLong(t *testing.T, ref, want string, d time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(d); ; time.Sleep(200 * time.Millisecond) {
+		r := cli(t, "logs", ref)
+		if strings.Contains(r.stdout, want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("logs of %s never held %q in %v: %+v", ref, want, d, r)
+		}
 	}
 }
