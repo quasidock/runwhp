@@ -61,6 +61,8 @@ type stateJSON struct {
 
 	RestartPolicy string `json:"restartPolicy"`
 	RestartCount  int    `json:"restartCount"`
+	// NetworkMode is host or container:ID, or empty for a network's.
+	NetworkMode string `json:"networkMode"`
 }
 
 func stateOf(t *testing.T, ref string) stateJSON {
