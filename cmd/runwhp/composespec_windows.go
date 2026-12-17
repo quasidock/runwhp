@@ -81,6 +81,7 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 		return s, err
 	}
 	s.readOnly, s.shmSize, s.sysctls = c.ReadOnly, c.ShmSize, c.Sysctls
+	s.init = c.Init
 	if s.ulimits, err = container.ParseUlimits(c.Ulimits); err != nil {
 		return s, err
 	}

@@ -73,6 +73,7 @@ type Container struct {
 	// DeviceCgroupRules are as --device-cgroup-rule takes them.
 	DeviceCgroupRules []string
 	ReadOnly          bool
+	Init              bool  // init: true, as --init
 	ShmSize           int64 // bytes; 0 is the default
 	Sysctls           map[string]string
 	Ulimits           []string // as --ulimit takes them
@@ -231,7 +232,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		key string
 		set bool
 	}{
-		{"init", s.Init != nil && *s.Init}, {"userns_mode", s.UserNSMode != ""},
+		{"userns_mode", s.UserNSMode != ""},
 		{"oom_kill_disable", s.OomKillDisable}, {"oom_score_adj", s.OomScoreAdj != 0},
 		{"cpu_shares", s.CPUShares != 0}, {"cpuset", s.CPUSet != ""},
 		{"cpu_count", s.CPUCount != 0}, {"cpu_percent", s.CPUPercent != 0}, {"cpu_rt_period", s.CPURTPeriod != 0}, {"cpu_rt_runtime", s.CPURTRuntime != 0},
@@ -256,6 +257,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	}
 	c.CapDrop = s.CapDrop
 	c.ReadOnly, c.ShmSize, c.Sysctls = s.ReadOnly, int64(s.ShmSize), s.Sysctls
+	c.Init = s.Init != nil && *s.Init
 	for _, o := range s.SecurityOpt {
 		read, err := container.ReadSeccompProfiles([]string{o}, p.WorkingDir)
 		if err != nil {

@@ -160,8 +160,8 @@ func spawnVolumeServer(ctx context.Context, root, name string, cfg *container.Co
 	for _, m := range cfg.Modules {
 		args = append(args, "--module", m)
 	}
-	if cfg.Init != "" {
-		args = append(args, "--init", cfg.Init)
+	if cfg.GuestInit != "" {
+		args = append(args, "--init", cfg.GuestInit)
 	}
 	if cfg.Debug {
 		args = append(args, "--debug")
@@ -282,7 +282,7 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 		Volumes: []container.Volume{{Name: v.Name, Exclusive: true}},
 		Memory:  memory,
 		CPUs:    min(int(cmp.Or(envSeconds("RUNWHP_VOLUME_CPUS", 0)/time.Second, volumeCPUs)), runtime.NumCPU()),
-		Kernel:  s.Kernel, Modules: s.Modules, Init: s.Init, Debug: s.Debug,
+		Kernel:  s.Kernel, Modules: s.Modules, GuestInit: s.Init, Debug: s.Debug,
 	}
 	opts := &guestOpts{serve: guestspec.ServeVolume, noNIC: true}
 	ctx, cancel := context.WithTimeout(context.Background(), volumeStart)

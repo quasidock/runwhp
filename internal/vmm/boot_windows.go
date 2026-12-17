@@ -525,7 +525,7 @@ func containerSpec(cfg *container.Config, storage *containerStorage, scratch, ke
 		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
 		WaitStart: hooks.waitStart, StepEnd: hooks.stepEnded != nil && opts.serve == "", Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
-		Privileged: cfg.Privileged, Caps: cfg.Caps(), NoNewPrivileges: cfg.NoNewPrivileges,
+		Privileged: cfg.Privileged, Caps: cfg.Caps(), NoNewPrivileges: cfg.NoNewPrivileges, Init: cfg.Init,
 		Seccomp: cfg.Seccomp(), Devices: cfg.Devices(),
 		MaskedPaths: cfg.MaskedPaths, ReadonlyPaths: cfg.ReadonlyPaths,
 		ReadOnly: cfg.ReadOnly, ShmSize: cfg.ShmSize, Sysctls: cfg.Sysctls, Rlimits: container.Rlimits(cfg.Ulimits),

@@ -108,6 +108,22 @@ func TestInteractiveFlags(t *testing.T) {
 	}
 }
 
+// TestInitFlags checks Docker's --init, a switch, beside runwhp's own
+// guest init, --guest-init PATH.
+func TestInitFlags(t *testing.T) {
+	var o runOptions
+	fs := runFlags(&o)
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse([]string{"--init", "--guest-init", `out\runwhp-init`, "alpine", "sh"}); err != nil ||
+		!o.init || o.guestInit != `out\runwhp-init` || fs.Arg(0) != "alpine" {
+		t.Errorf("err %v, init %v, guest init %q, args %q", err, o.init, o.guestInit, fs.Args())
+	}
+	s, err := parseRunOptions(&o, false, fs.Args())
+	if err != nil || !s.init || s.guestInit != `out\runwhp-init` {
+		t.Errorf("err %v, init %v, guest init %q", err, s.init, s.guestInit)
+	}
+}
+
 func TestParsePublish(t *testing.T) {
 	for in, want := range map[string]string{
 		"8080:80":             "127.0.0.1:8080->80/tcp",

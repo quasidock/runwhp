@@ -146,14 +146,11 @@ func TestSpecFromCreate(t *testing.T) {
 	if len(s.mounts) != 4 {
 		t.Errorf("mounts %+v", s.mounts)
 	}
-	joined := strings.Join(warnings, "\n")
 	if s.logs.driver != "json-file" || s.logs.maxSize != 1<<20 {
 		t.Errorf("logs %+v", s.logs)
 	}
-	for _, w := range []string{"--init"} {
-		if !strings.Contains(joined, w) {
-			t.Errorf("no warning of %s in %q", w, warnings)
-		}
+	if !s.init || len(warnings) != 0 {
+		t.Errorf("--init: %v, warnings %q", s.init, warnings)
 	}
 }
 

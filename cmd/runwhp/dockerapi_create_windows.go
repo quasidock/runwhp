@@ -161,9 +161,7 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 		return s, nil, badRequest("conflicting options: cannot specify both --restart and --rm")
 	}
 
-	if hc.Init != nil && *hc.Init {
-		warn("--init: runwhp's own init is always the container's PID 1's parent, reaping what it leaves")
-	}
+	s.init = hc.Init != nil && *hc.Init
 
 	if hc.OomScoreAdj != 0 {
 		warn("--oom-score-adj: the container is the only tenant of its VM")

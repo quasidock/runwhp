@@ -552,6 +552,10 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 	for _, u := range cfg.Ulimits {
 		hc.Ulimits = append(hc.Ulimits, &dcontainer.Ulimit{Name: u.Name, Soft: u.Soft, Hard: u.Hard})
 	}
+	if cfg.Init {
+		// As Docker's: true with --init, null without.
+		hc.Init = &cfg.Init
+	}
 	if hc.RestartPolicy.Name == "" {
 		hc.RestartPolicy.Name = "no"
 	}

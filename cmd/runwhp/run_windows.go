@@ -90,15 +90,16 @@ type runOptions struct {
 	sysctls     listFlag
 	ulimits     listFlag
 	groupAdd    listFlag
+	init        bool
 
 	healthCmd, healthInterval, healthTimeout              string
 	healthStartPeriod, healthStartInterval, healthRetries string
 	noHealthcheck                                         bool
 
 	// Development flags, left out of the usage text.
-	init    string
-	layers  listFlag
-	modules listFlag
+	guestInit string
+	layers    listFlag
+	modules   listFlag
 }
 
 func runFlags(o *runOptions) *flag.FlagSet {
@@ -179,7 +180,8 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.StringVar(&o.healthStartInterval, "health-start-interval", "", "")
 	fs.StringVar(&o.healthRetries, "health-retries", "", "")
 	fs.BoolVar(&o.noHealthcheck, "no-healthcheck", false, "")
-	fs.StringVar(&o.init, "init", "", "")
+	fs.BoolVar(&o.init, "init", false, "")
+	fs.StringVar(&o.guestInit, "guest-init", "", "")
 	fs.Var(&o.layers, "layer", "")
 	fs.Var(&o.modules, "module", "")
 	fs.Usage = func() {
@@ -225,6 +227,8 @@ Flags:
                          as "c 10:229 rwm" or "b 7:* rw" (repeatable)
       --read-only        make the container's root file system read-only, but for what
                          is mounted in it, --tmpfs and volumes say
+      --init             run an init as PID 1, which passes on signals and reaps
+                         processes, as Docker's docker-init
       --shm-size SIZE    /dev/shm's size (default 64m)
       --sysctl NAME=VALUE  set a kernel parameter, any one, as the kernel is the
                          container's own (repeatable)
@@ -448,8 +452,8 @@ func guestShape(s *runSpec) vmm.GuestShape {
 	if k := vmm.ExplicitKernel(s.kernel); k != "" {
 		shape.Kernel, _ = filepath.Abs(k)
 	}
-	if s.init != "" {
-		shape.Init, _ = filepath.Abs(s.init)
+	if s.guestInit != "" {
+		shape.Init, _ = filepath.Abs(s.guestInit)
 	}
 	for _, p := range s.modules {
 		shape.Modules, _ = appendAbs(shape.Modules, p)
@@ -528,13 +532,16 @@ type runSpec struct {
 	// this one replaces, which it mounts where it would make new ones.
 	carriedVolumes map[string]string
 
+	// init is --init.
+	init bool
+
 	// Development flags: the kernel, init and kernel modules to use, and
 	// ext4 layers instead of an image.
-	kernel  string
-	init    string
-	layers  []string
-	modules []string
-	debug   bool
+	kernel    string
+	guestInit string
+	layers    []string
+	modules   []string
+	debug     bool
 }
 
 // parseRunOptions checks run's or create's flags and arguments, args being
@@ -543,7 +550,8 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 	s := runSpec{
 		env: o.env, workdir: o.workdir, user: o.user, hostname: o.hostname,
 		interactive: o.interactive, tty: o.tty, rm: o.rm, privileged: o.privileged, groupAdd: o.groupAdd,
-		kernel: o.kernel, init: o.init, layers: o.layers, modules: o.modules, debug: o.debug,
+		kernel: o.kernel, guestInit: o.guestInit, layers: o.layers, modules: o.modules, debug: o.debug,
+		init: o.init,
 		entrypointSet: entrypointSet,
 		lookupEnv:     os.LookupEnv,
 	}
@@ -756,6 +764,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		cfg.MaskedPaths, cfg.ReadonlyPaths = s.maskedPaths, s.readonlyPaths
 	}
 	cfg.ReadOnly, cfg.ShmSize, cfg.Sysctls, cfg.Ulimits = s.readOnly, s.shmSize, s.sysctls, s.ulimits
+	cfg.Init = s.init
 	cfg.SetNanoCPUs(cmp.Or(s.nanoCPUs, int64(defaultCPUs(runtime.NumCPU()))*1e9))
 	cfg.PidsLimit = s.pidsLimit
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
@@ -811,8 +820,8 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	} else if _, err := vmm.ResolveKernel(ctx, root, "", policy); err != nil {
 		return nil, err
 	}
-	if s.init != "" {
-		if cfg.Init, err = filepath.Abs(s.init); err != nil {
+	if s.guestInit != "" {
+		if cfg.GuestInit, err = filepath.Abs(s.guestInit); err != nil {
 			return nil, err
 		}
 	}

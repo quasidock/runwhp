@@ -83,6 +83,11 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	if err != nil {
 		return guestspec.Status{}, err
 	}
+	args := spec.Args
+	if spec.Init {
+		// --init's PID 1 runs the command, as Docker's tini does.
+		exe, args = dockerInitPath, append([]string{dockerInitPath, "--"}, spec.Args...)
+	}
 
 	if spec.Limits != nil {
 		if err := cgroup.setLimits(*spec.Limits); err != nil {
@@ -137,9 +142,9 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		}
 		held.mounts = append(slices.Clip(held.mounts), console)
 	}
-	debugf("exec %q as %d:%d in %s (stdin %v, tty %v)", spec.Args, user.UID, user.GID, cwd, spec.Stdin, spec.TTY)
+	debugf("exec %q as %d:%d in %s (stdin %v, tty %v)", args, user.UID, user.GID, cwd, spec.Stdin, spec.TTY)
 	pid, done, err := children.start(func() (int, error) {
-		return held.forkExec(exe, spec.Args, attr)
+		return held.forkExec(exe, args, attr)
 	})
 	streams.started()
 	if err != nil {

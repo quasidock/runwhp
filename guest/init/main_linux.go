@@ -60,6 +60,10 @@ func fail(code int, format string, a ...any) *failure {
 }
 
 func main() {
+	// --init's PID 1 is this binary too, bound in the container.
+	if filepath.Base(os.Args[0]) == dockerInitName {
+		dockerInitMain(os.Args[1:])
+	}
 	if len(os.Args) > 1 && os.Args[1] == memberArg {
 		memberMain()
 	}
@@ -175,6 +179,9 @@ func runContainer(spec *guestspec.Spec, ports map[string]*os.File, ctl *controll
 		return none, err
 	}
 	if err := mountAll(spec, user); err != nil {
+		return none, err
+	}
+	if err := bindDockerInit(spec); err != nil {
 		return none, err
 	}
 	stamp("mounts made")

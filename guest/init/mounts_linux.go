@@ -129,6 +129,28 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 	return nil
 }
 
+// bindDockerInit binds init's own binary, the initramfs's /init, read-only
+// at /sbin/docker-init for --init, as Docker binds its docker-init.
+func bindDockerInit(spec *guestspec.Spec) error {
+	if !spec.Init {
+		return nil
+	}
+	target, err := resolveIn(dockerInitPath)
+	if err == nil {
+		err = makeMountPoint(target, true)
+	}
+	if err == nil {
+		err = syscall.Mount("/init", target, "", syscall.MS_BIND, "")
+	}
+	if err == nil {
+		err = syscall.Mount("", target, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY, "")
+	}
+	if err != nil {
+		return fmt.Errorf("binding %s for --init: %w", dockerInitPath, err)
+	}
+	return nil
+}
+
 // bindOwner is the user host files without an owner of their own belong to:
 // the spec's BindOwner, or user, the container's.
 func bindOwner(spec *guestspec.Spec, user passwd.User) (passwd.User, error) {

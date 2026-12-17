@@ -157,6 +157,10 @@ type Spec struct {
 	// NoNewPrivileges sets no_new_privs on the container's process and on
 	// every exec, privileged or not.
 	NoNewPrivileges bool `json:"noNewPrivileges,omitempty"`
+	// Init is --init: the container's PID 1 is init's own binary, bound
+	// read-only at /sbin/docker-init, which runs Args, passes them the
+	// signals it gets and reaps what is left to it, as Docker's tini.
+	Init bool `json:"init,omitempty"`
 	// Seccomp is the seccomp profile of the container's process and of
 	// every exec; nil is none.
 	Seccomp *Seccomp `json:"seccomp,omitempty"`

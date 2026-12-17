@@ -151,9 +151,9 @@ type Config struct {
 	// one it does.
 	Emulator string `json:"emulator,omitempty"`
 	// Development flags: the guest init and kernel modules to use.
-	Init    string   `json:"init,omitempty"`
-	Modules []string `json:"modules,omitempty"`
-	Debug   bool     `json:"debug,omitempty"`
+	GuestInit string   `json:"init,omitempty"`
+	Modules   []string `json:"modules,omitempty"`
+	Debug     bool     `json:"debug,omitempty"`
 
 	// HideMountPoints keeps the mount points of Mounts out of the writable
 	// layer, as a build step's are.
@@ -177,6 +177,10 @@ type Config struct {
 	// resolved, and device rules, in place of Docker's.
 	SpecSeccomp *specs.LinuxSeccomp       `json:"specSeccomp,omitempty"`
 	SpecDevices []specs.LinuxDeviceCgroup `json:"specDevices,omitempty"`
+	// Init is --init: a small init is the container's PID 1, which runs
+	// its command, passes it signals and reaps what is left to it, as
+	// Docker's docker-init.
+	Init bool `json:"dockerInit,omitempty"`
 	// SecurityOpt are --security-opt's options, and NoNewPrivileges what
 	// they say of it.
 	SecurityOpt     []string `json:"securityOpt,omitempty"`
