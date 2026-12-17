@@ -159,6 +159,8 @@ func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, e
 // member's.
 func runContainer(spec *guestspec.Spec, ports map[string]*os.File, ctl *controller) (guestspec.Status, error) {
 	var none guestspec.Status
+	// While the root is mounted and prepared.
+	prepareHostNet(spec)
 	if err := mountRoot(spec); err != nil {
 		return none, err
 	}
@@ -193,6 +195,8 @@ func runContainer(spec *guestspec.Spec, ports map[string]*os.File, ctl *controll
 		// members.
 		openHotplug(spec)
 	}
+	// Before the process starts, and the root hides the hierarchy.
+	startHostNet(spec, ctl)
 	if err := confinePaths(spec); err != nil {
 		return none, err
 	}

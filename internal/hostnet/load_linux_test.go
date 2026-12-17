@@ -1,0 +1,198 @@
+//go:build linux
+
+package hostnet
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// The programs load, pass the verifier and attach to a cgroup of the
+// test's own, into which the test moves itself: it needs root with CAP_BPF
+// and a writable cgroup2 hierarchy, as in a privileged container, and
+// skips without. The gateway is the test's own non-loopback address, where
+// its "host" servers listen.
+func TestLoadAttach(t *testing.T) {
+	gw := ownAddress(t)
+	dir := "/sys/fs/cgroup/hostnet-test-" + strconv.Itoa(os.Getpid())
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Skipf("making a cgroup: %v", err)
+	}
+	defer os.Remove(dir)
+	start := time.Now()
+	l, err := Load(dir, Params{Gateway: gw, EphemeralLow: 32768, EphemeralHigh: 60999}, true, true)
+	if errors.Is(err, unix.EPERM) {
+		t.Skipf("loading: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	t.Logf("loaded and attached in %v", time.Since(start))
+	if err := os.WriteFile(dir+"/cgroup.procs", []byte(strconv.Itoa(os.Getpid())), 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.WriteFile("/sys/fs/cgroup/cgroup.procs", []byte(strconv.Itoa(os.Getpid())), 0)
+
+	sockets := func(want func([]Socket) bool) []Socket {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			got, err := l.Sockets()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want(got) || time.Now().After(deadline) {
+				return got
+			}
+			woke := make(chan error, 1)
+			go func() { woke <- l.Wait() }()
+			select {
+			case err := <-woke:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Until(deadline)):
+			}
+		}
+	}
+	has := func(s Socket) func([]Socket) bool {
+		return func(ss []Socket) bool { return slices.Contains(ss, s) }
+	}
+
+	// A listener is recorded as it listens, and forgotten as it closes.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	want := Socket{"tcp", port, netip.MustParseAddr("127.0.0.1")}
+	if got := sockets(has(want)); !slices.Contains(got, want) {
+		t.Errorf("listening on 127.0.0.1:%d: %v", port, got)
+	}
+	ln.Close()
+	if got := sockets(func(ss []Socket) bool { return !has(want)(ss) }); slices.Contains(got, want) {
+		t.Errorf("closed, still %v", got)
+	}
+	// A UDP socket bound to a fixed port outside the ephemeral range is
+	// recorded; one bound to port 0 is not.
+	pc, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 5399})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	eph, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eph.Close()
+	if got := sockets(has(Socket{"udp", 5399, netip.IPv4Unspecified()})); len(got) != 1 {
+		t.Errorf("UDP: %v", got)
+	}
+
+	// TCP to loopback with no listener there reaches the gateway's port,
+	// and shows loopback as its peer; with one, it reaches that.
+	host, err := net.Listen("tcp4", netip.AddrPortFrom(gw, 0).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	hostPort := host.Addr().(*net.TCPAddr).Port
+	go serve(host, "host")
+	if got, peer := dialRead(t, "127.0.0.1:"+strconv.Itoa(hostPort)); got != "host" || peer != "127.0.0.1:"+strconv.Itoa(hostPort) {
+		t.Errorf("to 127.0.0.1 with no listener: %q from %s", got, peer)
+	}
+	if got, peer := dialRead(t, "[::1]:"+strconv.Itoa(hostPort)); got != "host" || peer != "[::1]:"+strconv.Itoa(hostPort) {
+		t.Errorf("to ::1 with no listener: %q from %s", got, peer)
+	}
+	local, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(hostPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	go serve(local, "local")
+	if got, _ := dialRead(t, "127.0.0.1:"+strconv.Itoa(hostPort)); got != "local" {
+		t.Errorf("to 127.0.0.1 with a listener: %q", got)
+	}
+
+	// UDP to loopback reaches the gateway's port, and the answer comes
+	// from loopback.
+	echo, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(gw, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 100)
+		for {
+			n, from, err := echo.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			echo.WriteTo(buf[:n], from)
+		}
+	}()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	to := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(echo.LocalAddr().(*net.UDPAddr).Port))
+	if _, err := c.WriteToUDPAddrPort([]byte("ping"), to); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 100)
+	n, from, err := c.ReadFromUDPAddrPort(buf)
+	if err != nil || string(buf[:n]) != "ping" || from != to {
+		t.Errorf("UDP echo: %q from %s, %v", buf[:n], from, err)
+	}
+}
+
+func serve(ln net.Listener, says string) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		c.Write([]byte(says))
+		c.Close()
+	}
+}
+
+func dialRead(t *testing.T, addr string) (string, string) {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Errorf("dialling %s: %v", addr, err)
+		return "", ""
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 100)
+	n, _ := c.Read(buf)
+	return string(buf[:n]), c.RemoteAddr().String()
+}
+
+// ownAddress is an IPv4 address of the test's own, not loopback.
+func ownAddress(t *testing.T) netip.Addr {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && !p.Addr().IsLoopback() {
+			return p.Addr()
+		}
+	}
+	t.Skip("no IPv4 address but loopback")
+	return netip.Addr{}
+}

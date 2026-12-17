@@ -211,6 +211,10 @@ type Spec struct {
 	// /etc/hosts gives its hostname after Hosts, as Docker's does on a
 	// user-defined network. Without them the hostname is 127.0.0.1's.
 	HostnameAddrs []string `json:"hostnameAddrs,omitempty"`
+	// HostNetwork, for a container on the host's network or a build step
+	// run on it, has the guest's loopback reach the host's, and with
+	// Publish its listening sockets reported, as Event.Listen.
+	HostNetwork *HostNetwork `json:"hostNetwork,omitempty"`
 	// Mounts are the bind mounts, volumes and tmpfs mounts, in the order to
 	// mount them: parents before what is mounted inside them.
 	Mounts []Mount `json:"mounts,omitempty"`
@@ -619,6 +623,37 @@ type Event struct {
 	Network *NetworkChange `json:"network,omitempty"`
 	// Member answers Control.Member, or says a member has ended.
 	Member *Member `json:"member,omitempty"`
+	// Listen, with Spec.HostNetwork.Publish, says which ports the
+	// container has started and stopped listening on.
+	Listen *ListenChange `json:"listen,omitempty"`
+}
+
+// HostNetwork is how a guest takes part in the host's network, on its
+// first network, the default one, whose gateway reaches the host's
+// loopback.
+type HostNetwork struct {
+	// Redirect sends what the container sends to loopback, 127.0.0.0/8
+	// and ::1, to the gateway instead, on the same port, when no socket
+	// of the guest's is there to take it.
+	Redirect bool `json:"redirect,omitempty"`
+	// Publish has init report the ports the container listens on, for
+	// the host to publish on the same ports, and take what the host sends
+	// a port the container listens on at loopback alone to that address.
+	Publish bool `json:"publish,omitempty"`
+}
+
+// ListenChange is a change to the ports the container listens on: TCP
+// ports with a listening socket, and UDP ports a socket is bound to
+// outside the ephemeral range.
+type ListenChange struct {
+	Add    []Listener `json:"add,omitempty"`
+	Remove []Listener `json:"remove,omitempty"`
+}
+
+// Listener is a port the container listens on.
+type Listener struct {
+	Proto string `json:"proto"` // "tcp" or "udp"
+	Port  uint16 `json:"port"`
 }
 
 // MemoryReport is the guest's memory as /proc/meminfo gives it, and how

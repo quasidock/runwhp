@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -28,6 +29,12 @@ const (
 // one nftables batch of a table, a nat chain on the output hook, and a
 // DNAT rule each for UDP and TCP. Replies are un-NATed by conntrack.
 func installDNSRedirect(udpPort, tcpPort uint16) error {
+	return nftSend(dnsRedirectBatch(udpPort, tcpPort))
+}
+
+// nftSend sends nftables a batch, and waits for the acknowledgements its
+// messages ask for, failing with the first error.
+func nftSend(batch []byte, acks int) error {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_NETFILTER)
 	if err != nil {
 		return err
@@ -36,7 +43,6 @@ func installDNSRedirect(udpPort, tcpPort uint16) error {
 	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
-	batch, acks := dnsRedirectBatch(udpPort, tcpPort)
 	if err := unix.Sendto(fd, batch, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
@@ -109,6 +115,76 @@ func dnsRedirectBatch(udpPort, tcpPort uint16) ([]byte, int) {
 					b.u32(unix.NFTA_NAT_FAMILY, unix.NFPROTO_IPV4)
 					b.u32(unix.NFTA_NAT_REG_ADDR_MIN, unix.NFT_REG_1)
 					b.u32(unix.NFTA_NAT_REG_PROTO_MIN, unix.NFT_REG_2)
+				})
+			})
+		})
+	}
+	b.batch(unix.NFNL_MSG_BATCH_END)
+	return b.buf, b.acks
+}
+
+// hostNetTable is the table of a container on the host's network: what the
+// host sends a port the container listens on at loopback alone goes there.
+const hostNetTable = "runwhp-hostnet"
+
+// dnatRule takes what comes to the guest's address on port, over proto,
+// to the address to, on the same port.
+type dnatRule struct {
+	proto uint8
+	port  uint16
+	to    netip.Addr
+}
+
+func (r dnatRule) String() string { return fmt.Sprintf("{%d %d %s}", r.proto, r.port, r.to) }
+
+// hostNetDNATBatch encodes a batch that makes hostNetTable afresh, with a
+// nat chain on the prerouting hook and the rules, or, with none, removes
+// it: the table is made if missing so that its removal cannot fail, as
+// nft's own scripts do it, all in one transaction.
+func hostNetDNATBatch(guest netip.Addr, rules []dnatRule) ([]byte, int) {
+	var b nlBuilder
+	table := func() { b.str(unix.NFTA_TABLE_NAME, hostNetTable) }
+	b.batch(unix.NFNL_MSG_BATCH_BEGIN)
+	b.message(unix.NFT_MSG_NEWTABLE, unix.NLM_F_CREATE, table)
+	b.message(unix.NFT_MSG_DELTABLE, 0, table)
+	if len(rules) > 0 {
+		b.message(unix.NFT_MSG_NEWTABLE, unix.NLM_F_CREATE, table)
+		b.message(unix.NFT_MSG_NEWCHAIN, unix.NLM_F_CREATE, func() {
+			b.str(unix.NFTA_CHAIN_TABLE, hostNetTable)
+			b.str(unix.NFTA_CHAIN_NAME, "prerouting")
+			b.nest(unix.NFTA_CHAIN_HOOK, func() {
+				b.u32(unix.NFTA_HOOK_HOOKNUM, unix.NF_INET_PRE_ROUTING)
+				b.u32(unix.NFTA_HOOK_PRIORITY, natDstPriority)
+			})
+			b.u32(unix.NFTA_CHAIN_POLICY, nfAccept)
+			b.str(unix.NFTA_CHAIN_TYPE, "nat")
+		})
+	}
+	g := guest.As4()
+	for _, r := range rules {
+		to := r.to.As4()
+		b.message(unix.NFT_MSG_NEWRULE, unix.NLM_F_CREATE|unix.NLM_F_APPEND, func() {
+			b.str(unix.NFTA_RULE_TABLE, hostNetTable)
+			b.str(unix.NFTA_RULE_CHAIN, "prerouting")
+			b.nest(unix.NFTA_RULE_EXPRESSIONS, func() {
+				// ip daddr GUEST
+				b.payload(unix.NFT_PAYLOAD_NETWORK_HEADER, 16, 4)
+				b.cmpEq(g[:])
+				// meta l4proto tcp (or udp)
+				b.expr("meta", func() {
+					b.u32(unix.NFTA_META_DREG, unix.NFT_REG_1)
+					b.u32(unix.NFTA_META_KEY, unix.NFT_META_L4PROTO)
+				})
+				b.cmpEq([]byte{r.proto})
+				// th dport PORT
+				b.payload(unix.NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2)
+				b.cmpEq(binary.BigEndian.AppendUint16(nil, r.port))
+				// dnat to TO, the port kept
+				b.immediate(unix.NFT_REG_1, to[:])
+				b.expr("nat", func() {
+					b.u32(unix.NFTA_NAT_TYPE, unix.NFT_NAT_DNAT)
+					b.u32(unix.NFTA_NAT_FAMILY, unix.NFPROTO_IPV4)
+					b.u32(unix.NFTA_NAT_REG_ADDR_MIN, unix.NFT_REG_1)
 				})
 			})
 		})
