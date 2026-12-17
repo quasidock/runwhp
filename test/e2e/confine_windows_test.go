@@ -75,8 +75,8 @@ func TestCapsElsewhere(t *testing.T) {
 	// An exec after a privileged one is held again.
 	expect(t, execIn(t, name, "sh", "-c", showCaps), held, 0)
 	waitFor(t, 20*time.Second, func() bool { return execIn(t, name, "cat", "/health").stdout == held })
-	// Init, whose threads the confined ones were, keeps its own.
-	expect(t, execIn(t, name, "awk", "/^CapBnd/ {print $2}", "/proc/1/status"), allCaps+"\n", 0)
+	// PID 1 is the container's process, held as well.
+	expect(t, execIn(t, name, "awk", "/^CapBnd/ {print $2}", "/proc/1/status"), "0000000000000020\n", 0)
 
 	tag := strings.ToLower(newName(t))
 	dir := buildDir(t, map[string]string{"Dockerfile": "FROM " + alpine + "\nRUN (" + showCaps + ") > /caps\n"})
@@ -88,13 +88,12 @@ func TestCapsElsewhere(t *testing.T) {
 }
 
 // TestConfined checks that a container's root, without the capabilities
-// for it, can neither change the kernel nor reach init, and that
-// systempaths=unconfined and --cap-add give it back what they say.
+// for it, cannot change the kernel, and that systempaths=unconfined and
+// --cap-add give it back what they say. Init is out of its PID namespace.
 func TestConfined(t *testing.T) {
 	parallel(t)
 	const script = `
 echo '|/x' > /proc/sys/kernel/core_pattern && echo core_pattern
-ls /proc/1/root && echo init
 head -c1 /proc/1/mem && echo mem
 mount -t tmpfs none /mnt && echo mount
 mount -o remount,rw /proc/sys && echo remount
@@ -228,7 +227,7 @@ func TestUlimit(t *testing.T) {
 	expect(t, execIn(t, name, "sh", "-c", show), want, 0)
 	expect(t, execIn(t, name, "sh", "-c", showCaps), "00000000a80405fb 00000000a80405fb 1 \n", 0)
 	expect(t, execIn(t, "-u", "1000", name, "sh", "-c", show+"; id -u; ls /proc/self/fd | wc -l"), want+"1000\n4\n", 0)
-	expect(t, execIn(t, name, "cat", "/proc/1/comm", "/proc/self/comm"), "init\ncat\n", 0)
+	expect(t, execIn(t, name, "cat", "/proc/1/comm", "/proc/self/comm"), "sleep\ncat\n", 0)
 	if r := execIn(t, name, "/nope"); r.code != 127 {
 		t.Errorf("a command that is not there: %+v", r)
 	}

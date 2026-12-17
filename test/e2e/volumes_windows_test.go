@@ -182,7 +182,7 @@ func TestVolumeInUse(t *testing.T) {
 	v := newVolume(t)
 	var stdout syncBuffer
 	var stderr bytes.Buffer
-	cmd, interrupt := interruptible(t, &stdout, &stderr, "-v", v+":/d", alpine, "sh", "-c", "echo ready; sleep 30")
+	cmd, interrupt := interruptible(t, &stdout, &stderr, "--init", "-v", v+":/d", alpine, "sh", "-c", "echo ready; sleep 30")
 	defer cmd.Process.Kill()
 
 	r := run(t, "-v", v+":/x", alpine, "true")

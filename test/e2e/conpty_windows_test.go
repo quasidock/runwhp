@@ -183,9 +183,10 @@ func TestConsoleTTY(t *testing.T) {
 }
 
 // TestTTYInterrupt sends Ctrl+C as a key, which the guest's terminal turns
-// into SIGINT for the foreground process group.
+// into SIGINT for the foreground process group: --init's command's, as in
+// Docker, since PID 1 takes no signal it has no handler for.
 func TestTTYInterrupt(t *testing.T) {
-	p := startPTY(t, 24, 80, "-it", alpine, "sh", "-c", "echo ready; sleep 30")
+	p := startPTY(t, 24, 80, "-it", "--init", alpine, "sh", "-c", "echo ready; sleep 30")
 	p.waitFor("ready")
 	start := time.Now()
 	p.typeKeys("\x03")

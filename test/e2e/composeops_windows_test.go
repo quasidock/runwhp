@@ -27,8 +27,8 @@ func TestComposeTopStats(t *testing.T) {
 	s := newOwnStore(t)
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2ets
 services:
-  w: {image: "%ALPINE%", command: [sleep, 1d], scale: 2}
-  d: {image: "%ALPINE%", command: [sleep, 2d]}
+  w: {image: "%ALPINE%", init: true, command: [sleep, 1d], scale: 2}
+  d: {image: "%ALPINE%", init: true, command: [sleep, 2d]}
 `)})
 	p.ok("up", "-d")
 	top := p.ok("top").stdout
@@ -76,7 +76,7 @@ func TestComposeCp(t *testing.T) {
 	p := newComposeProject(t, s, map[string]string{
 		"compose.yaml": composeFile(t, `name: e2ecp
 services:
-  ws: {image: "%ALPINE%", command: [sleep, 1d], scale: 2}
+  ws: {image: "%ALPINE%", init: true, command: [sleep, 1d], scale: 2}
 `),
 		"a.txt": "all\n", "b.txt": "second\n", "e.txt": "oneoff\n", "f.txt": "stopped\n",
 	})
@@ -173,6 +173,7 @@ services:
   s:
     image: "%ALPINE%"
     stdin_open: true
+    init: true
     command: ["sh", "-c", "echo made > /made.txt; echo ready; while read l; do echo got $$l; done"]
 `)})
 	p.ok("up", "-d")
@@ -236,7 +237,7 @@ func TestComposeWait(t *testing.T) {
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2ewt
 services:
   quick: {image: "%ALPINE%", command: [sh, -c, "sleep 1; exit 3"]}
-  long: {image: "%ALPINE%", command: [sleep, 1d]}
+  long: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
 `)})
 	p.ok("up", "-d")
 	// ps gives the short ID; wait prints the whole one.
@@ -268,9 +269,9 @@ func TestComposeScaleCommand(t *testing.T) {
 	s := newOwnStore(t)
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2escl
 services:
-  w: {image: "%ALPINE%", command: [sleep, 1d], depends_on: [dep]}
-  dep: {image: "%ALPINE%", command: [sleep, 1d]}
-  other: {image: "%ALPINE%", command: [sleep, 1d]}
+  w: {image: "%ALPINE%", init: true, command: [sleep, 1d], depends_on: [dep]}
+  dep: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
+  other: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
 `)})
 	p.ok("up", "-d")
 	before := p.ids()
@@ -306,8 +307,8 @@ func TestComposeVolumes(t *testing.T) {
 	s := newOwnStore(t)
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2evol
 services:
-  a: {image: "%ALPINE%", command: [sleep, 1d], volumes: [one:/one]}
-  b: {image: "%ALPINE%", command: [sleep, 1d], volumes: [two:/two]}
+  a: {image: "%ALPINE%", init: true, command: [sleep, 1d], volumes: [one:/one]}
+  b: {image: "%ALPINE%", init: true, command: [sleep, 1d], volumes: [two:/two]}
 volumes:
   one: {}
   two: {labels: {tier: data}}
@@ -339,8 +340,8 @@ func TestComposeEvents(t *testing.T) {
 	s := newOwnStore(t)
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2eev
 services:
-  d: {image: "%ALPINE%", command: [sleep, 1d]}
-  o: {image: "%ALPINE%", command: [sleep, 1d]}
+  d: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
+  o: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
 `)})
 	p.ok("up", "-d")
 	since := time.Now()

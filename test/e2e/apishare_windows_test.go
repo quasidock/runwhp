@@ -126,10 +126,12 @@ func sidecarProject(image, v string) string {
 	return `services:
   web:
     image: ` + image + `
+    init: true
     command: ["sh", "-c", "echo web $$V > /s; exec nc -lk -p 80 -e cat /s"]
     environment: {V: "` + v + `"}
   side:
     image: ` + image + `
+    init: true
     command: ["sleep", "1000"]
     network_mode: service:web
 `
@@ -270,6 +272,7 @@ func TestComposeSidecar(t *testing.T) {
 services:
   side:
     image: ` + image + `
+    init: true
     command: ["sleep", "1000"]
     network_mode: container:e2eside-ext
 `})

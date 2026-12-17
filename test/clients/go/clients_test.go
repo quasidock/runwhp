@@ -29,6 +29,13 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
+// withInit gives a container --init, as HostConfig.Init: a sleep that is
+// PID 1 takes no SIGTERM, and Testcontainers stops it with a timeout.
+var withInit = testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+	init := true
+	hc.Init = &init
+})
+
 const (
 	alpine = "alpine:3.20"
 	nginx  = "nginx:alpine"
@@ -134,7 +141,7 @@ func TestTestcontainersFilesExecNetwork(t *testing.T) {
 		t.Errorf("the file copied in: %q", b)
 	}
 	client, err := testcontainers.Run(ctx, alpine,
-		testcontainers.WithCmd("sleep", "600"),
+		testcontainers.WithCmd("sleep", "600"), withInit,
 		network.WithNetwork(nil, nw))
 	testcontainers.CleanupContainer(t, client)
 	if err != nil {
@@ -360,7 +367,7 @@ func ryukLeave(t *testing.T, tag string) {
 		t.Fatal(err)
 	}
 	ctr, err := testcontainers.Run(ctx, alpine,
-		testcontainers.WithCmd("sleep", "600"),
+		testcontainers.WithCmd("sleep", "600"), withInit,
 		testcontainers.WithLabels(map[string]string{"runwhp.ryuk": tag}),
 		testcontainers.WithMounts(testcontainers.VolumeMount(tag, "/data")),
 		network.WithNetwork(nil, nw))

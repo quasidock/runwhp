@@ -168,7 +168,10 @@ func TestCommandErrors(t *testing.T) {
 		t.Errorf("stderr = %q", r.stderr)
 	}
 	expect(t, run(t, alpine, "/etc/passwd"), "", 126)
-	expect(t, run(t, alpine, "sh", "-c", "kill -9 $$"), "", 137)
+	// As in Docker: PID 1 of its PID namespace takes no SIGKILL from
+	// within; a process below it does, and --init's command is one.
+	expect(t, run(t, alpine, "sh", "-c", "kill -9 $$; echo after"), "after\n", 0)
+	expect(t, run(t, "--init", alpine, "sh", "-c", "kill -9 $$"), "", 137)
 }
 
 func TestUserEnvWorkdir(t *testing.T) {
@@ -373,12 +376,14 @@ func exitCode(err error) int {
 	return 0
 }
 
-// TestInterrupt checks that Ctrl+Break reaches a container that does not
-// handle it, which then dies of SIGINT.
+// TestInterrupt checks that Ctrl+Break reaches a container's command that
+// does not handle it, which then dies of SIGINT: under --init, as in
+// Docker, since PID 1 of a PID namespace takes no signal it has no handler
+// for (TestSecondInterrupt stops one).
 func TestInterrupt(t *testing.T) {
 	var stdout syncBuffer
 	var stderr bytes.Buffer
-	cmd, interrupt := interruptible(t, &stdout, &stderr, alpine, "sh", "-c", "echo ready; sleep 30")
+	cmd, interrupt := interruptible(t, &stdout, &stderr, "--init", alpine, "sh", "-c", "echo ready; sleep 30")
 	interrupt()
 	start := time.Now()
 	if code := exitCode(waitGuarded(t, cmd)); code != 130 {

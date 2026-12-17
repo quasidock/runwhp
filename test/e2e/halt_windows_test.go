@@ -104,14 +104,16 @@ func TestSysBoot(t *testing.T) {
 // TestSignalInit checks that what the container sends to its PID 1 leaves
 // it running, as in Docker: busybox's reboot, halt and poweroff without
 // -f signal PID 1, and PID 1 of a PID namespace takes no signal it has no
-// handler for.
+// handler for. busybox's sh has one for SIGINT, and ends of it, as in
+// Docker.
 func TestSignalInit(t *testing.T) {
 	parallel(t)
 	script := `
-for s in TERM INT HUP USR1 USR2 PWR; do kill -$s 1 || echo "kill -$s failed"; done
+for s in TERM HUP USR1 USR2 PWR KILL; do kill -$s 1 || echo "kill -$s failed"; done
 reboot; halt; poweroff
 sleep 1
 echo alive`
 	r := runWithin(t, 30*time.Second, alpine, "sh", "-c", script)
 	expect(t, r, "alive\n", 0)
+	expect(t, runWithin(t, 30*time.Second, alpine, "sh", "-c", "kill -INT 1; sleep 1; echo alive"), "", 130)
 }

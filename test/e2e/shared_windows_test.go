@@ -285,15 +285,18 @@ func TestComposeSharedVolumes(t *testing.T) {
 services:
   writer:
     image: "%ALPINE%"
+    init: true
     command: ["sh", "-c", "echo $$HOSTNAME >> /data/log; sleep 1d"]
     volumes: ["shared:/data"]
   reader:
     image: "%ALPINE%"
+    init: true
     command: ["sh", "-c", "echo $$HOSTNAME >> /data/log; sleep 1d"]
     volumes: ["shared:/data"]
     deploy: {replicas: 2}
   alone:
     image: "%ALPINE%"
+    init: true
     command: ["sh", "-c", "echo $$HOSTNAME >> /data/log; sleep 1d"]
     volumes: ["solo:/data"]
 volumes: {shared: {}, solo: {}}

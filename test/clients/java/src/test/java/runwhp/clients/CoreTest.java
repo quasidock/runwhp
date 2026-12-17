@@ -3,6 +3,7 @@ package runwhp.clients;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HealthCheck;
@@ -26,6 +27,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
@@ -58,8 +60,12 @@ class CoreTest {
         return r.body();
     }
 
+    // --init, as HostConfig.Init: a sleep that is PID 1 takes no SIGTERM, and
+    // Testcontainers stops a container with a timeout.
+    private static final Consumer<CreateContainerCmd> INIT = cmd -> cmd.getHostConfig().withInit(true);
+
     private static GenericContainer<?> sleeper() {
-        return new GenericContainer<>(Images.ALPINE).withCommand("sleep", "300");
+        return new GenericContainer<>(Images.ALPINE).withCommand("sleep", "300").withCreateContainerCmdModifier(INIT);
     }
 
     private static String exec(GenericContainer<?> c, String... cmd) throws Exception {
@@ -106,6 +112,7 @@ class CoreTest {
         final int hostPort = port;
         try (GenericContainer<?> nc = new GenericContainer<>(Images.ALPINE)
                 .withCommand("sh", "-c", "echo hello-fixed > /tmp/hi; exec nc -lk -p 8080 -e cat /tmp/hi")
+                .withCreateContainerCmdModifier(INIT)
                 .withExposedPorts(8080)
                 .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig().withPortBindings(
                         new PortBinding(Ports.Binding.bindPort(hostPort), new ExposedPort(8080))))
@@ -126,6 +133,7 @@ class CoreTest {
                 .withCreateContainerCmdModifier(cmd -> cmd.withEntrypoint("/bin/sh", "-c"))
                 // One argument for sh -c: withCommand(String) would split it at spaces.
                 .withCommand(new String[] {"echo starting; sleep 1; echo ready-now; echo err-line >&2; sleep 300"})
+                .withCreateContainerCmdModifier(INIT)
                 .withLogConsumer(f -> lines.add(f.getUtf8String().trim()))
                 .waitingFor(Wait.forLogMessage(".*ready-now.*", 1))) {
             c.start();
@@ -143,6 +151,7 @@ class CoreTest {
     void healthcheckWait() throws Exception {
         try (GenericContainer<?> c = new GenericContainer<>(Images.ALPINE)
                 .withCommand("sh", "-c", "sleep 1; touch /tmp/ok; sleep 300")
+                .withCreateContainerCmdModifier(INIT)
                 .withCreateContainerCmdModifier(cmd -> cmd.withHealthcheck(new HealthCheck()
                         .withTest(List.of("CMD-SHELL", "test -f /tmp/ok"))
                         .withInterval(Duration.ofMillis(200).toNanos())
@@ -215,7 +224,7 @@ class CoreTest {
                         "RUN echo built > /built.txt",
                         "CMD [\"sleep\", \"300\"]", ""))
                 .withFileFromString("hello.txt", "hello from the context\n");
-        try (GenericContainer<?> c = new GenericContainer<>(image)) {
+        try (GenericContainer<?> c = new GenericContainer<>(image).withCreateContainerCmdModifier(INIT)) {
             c.start();
             assertEquals("hello from the context", exec(c, "cat", "/hello.txt"));
             assertEquals("built", exec(c, "cat", "/built.txt"));

@@ -299,7 +299,7 @@ func TestNerdctlDetached(t *testing.T) {
 	e := newNerdctl(t)
 	img := e.pull(alpine)
 	e.ok(append(append([]string{"run", "-d", "--name", "d1"}, nerdctlRun...), img,
-		"sh", "-c", "echo started >> /runs; i=0; while true; do echo tick $i; i=$((i+1)); echo $i > /count; sleep 0.1; done")...)
+		"sh", "-c", "trap 'exit 0' TERM; echo started >> /runs; i=0; while true; do echo tick $i; i=$((i+1)); echo $i > /count; sleep 0.1; done")...)
 	waitFor(t, 20*time.Second, func() bool { return strings.Contains(e.cli("", "logs", "d1").stdout, "tick 3") })
 	if !strings.Contains(e.ok("ps").stdout, "d1") {
 		t.Error("ps does not show d1")

@@ -62,7 +62,7 @@ func TestEndSession(t *testing.T) {
 	bg("one", "unless-stopped", "echo one >> /both/log; exit 3")
 	bg("two", "always", "sleep 1; echo two >> /both/log; exit 4")
 	bg("deaf", "no", "", "--stop-timeout", "1")
-	s.ok("run", "-d", "--name", "gone", "--rm", img, "sleep", "1000")
+	s.ok("run", "-d", "--name", "gone", "--rm", "--init", img, "sleep", "1000")
 	s.ok("create", "--name", "made", "--restart", "always", img, "true")
 	for _, name := range []string{"one", "two", "deaf"} {
 		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(s.ok("logs", name).stdout, "up"); time.Sleep(50 * time.Millisecond) {

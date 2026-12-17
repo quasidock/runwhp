@@ -178,7 +178,7 @@ func TestDetachedStdin(t *testing.T) {
 func TestCreateStart(t *testing.T) {
 	parallel(t)
 	name := newName(t)
-	id := created(t, "--name", name, alpine, "sh", "-c", "touch /started; echo started; sleep 60")
+	id := created(t, "--name", name, alpine, "sh", "-c", "trap 'exit 143' TERM; touch /started; echo started; sleep 60 & wait")
 	s := stateOf(t, name)
 	if s.ID != id || s.Status != "created" || s.Pid == 0 || s.GuestPid != 0 {
 		t.Errorf("created: %+v", s)

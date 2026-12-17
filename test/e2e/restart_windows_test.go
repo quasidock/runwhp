@@ -345,7 +345,7 @@ func TestRestartForeground(t *testing.T) {
 	stopped := newName(t)
 	var stdout syncBuffer
 	var stderr bytes.Buffer
-	cmd, interrupt := interruptibleArgv(t, &stdout, &stderr, keepArgs("--name", stopped, "--restart", "always", alpine, "sh", "-c",
+	cmd, interrupt := interruptibleArgv(t, &stdout, &stderr, keepArgs("--name", stopped, "--restart", "always", "--init", alpine, "sh", "-c",
 		bootCounter(`echo ready; sleep 600`)))
 	interrupt()
 	waitGuarded(t, cmd)

@@ -139,6 +139,7 @@ func TestDockerCompose(t *testing.T) {
 		"compose.yaml": `services:
   db:
     image: alpine:3.20
+    init: true
     command: ["sh", "-c", "echo db up; touch /data/ready; exec sleep 1000"]
     volumes: [dbdata:/data]
     networks: [back]
@@ -150,11 +151,13 @@ func TestDockerCompose(t *testing.T) {
     ports: ["80"]
   web:
     image: alpine:3.20
+    init: true
     command: ["sh", "-c", "echo fixed > /i && exec nc -lk -p 80 -e cat /i"]
     ports: ["127.0.0.1:` + fixed + `:80"]
     networks: [front]
   backup:
     image: alpine:3.20
+    init: true
     command: ["sh", "-c", "while [ ! -e /data/ready ]; do sleep 0.2; done; echo saw ready; exec sleep 1000"]
     volumes: [dbdata:/data:ro]
     deploy: {replicas: 2}
@@ -289,6 +292,7 @@ networks:
     command: ["sh", "-c", "echo attached; sleep 1; exit 3"]
   two:
     image: alpine:3.20
+    init: true
     command: ["sleep", "1000"]
 `})
 	r := d.run(one, nil, d.docker, "compose", "-p", "rwc2", "up", "--abort-on-container-exit", "--exit-code-from", "one")
@@ -375,22 +379,26 @@ func TestDockerComposeRecreate(t *testing.T) {
 		return `services:
   port:
     image: alpine:3.20
+    init: true
     command: ["sh", "-c", "echo port $$V > /i && exec nc -lk -p 80 -e cat /i"]
     environment: {V: "` + v + `"}
     ports: ["127.0.0.1:` + port + `:80"]
   vol:
     image: alpine:3.20
+    init: true
     command: ["sh", "-c", "echo vol $$V >> /data/log; cat /data/log; exec sleep 1000"]
     environment: {V: "` + v + `"}
     volumes: [voldata:/data]
   both:
     image: alpine:3.20
+    init: true
     command: ["sh", "-c", "echo both $$V >> /data/log; exec nc -lk -p 80 -e cat /data/log"]
     environment: {V: "` + v + `"}
     ports: ["127.0.0.1:` + both + `:80"]
     volumes: [bothdata:/data]
   anon:
     build: .
+    init: true
     command: ["sh", "-c", "echo image $$V >> /img/log; echo file $$V >> /file/log; cat /img/log /file/log; exec sleep 1000"]
     environment: {V: "` + v + `"}
     volumes: [/file]
@@ -485,6 +493,7 @@ func TestDevcontainerCLI(t *testing.T) {
 			".devcontainer/compose.yaml": `services:
   dev:
     image: alpine:3.20
+    init: true
     command: ["sleep", "infinity"]
     volumes: ["..:/workspace"]
 `,
@@ -499,11 +508,13 @@ func TestDevcontainerCLI(t *testing.T) {
 services:
   dev:
     image: alpine:3.20
+    init: true
     command: ["sleep", "infinity"]
     volumes: ["..:/workspace"]
     network_mode: service:db
   db:
     image: alpine:3.20
+    init: true
     command: ["sh", "-c", "echo db-here > /s; exec nc -lk -p 5432 -e cat /s"]
 `,
 		}

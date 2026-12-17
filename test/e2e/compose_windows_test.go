@@ -84,6 +84,7 @@ func (p *composeProject) ids() map[string]string {
 const composeDB = `
   db:
     image: %ALPINE%
+    init: true
     command: ["sh", "-c", "echo db starting; sleep 2; touch /tmp/ready; echo db ready; exec nc -lk -p 5000 -e echo hi"]
     healthcheck:
       test: ["CMD-SHELL", "test -f /tmp/ready"]
@@ -110,11 +111,13 @@ func TestComposeUpDown(t *testing.T) {
 services:`+composeDB+`
   app:
     build: ./app
+    init: true
     environment: {GREETING: "${GREETING:-hello}"}
     depends_on: {db: {condition: service_healthy}}
     networks: [back, front]
   web:
     image: %BUSYBOX%
+    init: true
     command: ["sh", "-c", "mkdir -p /www && echo web-ok > /www/index.html && exec httpd -f -p 80 -h /www"]
     ports: ["`+port+`:80"]
     networks:
@@ -215,8 +218,8 @@ func TestComposeRecreate(t *testing.T) {
 	s := newOwnStore(t)
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2erec
 services:
-  a: {image: "%ALPINE%", command: [sleep, 1d], environment: {V: "${V:-1}"}}
-  b: {image: "%ALPINE%", command: [sleep, 1d]}
+  a: {image: "%ALPINE%", init: true, command: [sleep, 1d], environment: {V: "${V:-1}"}}
+  b: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
 `)})
 	p.ok("up", "-d")
 	before := p.ids()
@@ -264,6 +267,7 @@ services:
   db:
     build: .
     environment: {V: "` + v + `"}
+    init: true
     command: ["sh", "-c", "echo image $$V >> /img/log; echo file $$V >> /file/log; cat /img/log /file/log; exec sleep 1000"]
     volumes: [/file]
 `
@@ -310,8 +314,8 @@ func TestComposeScale(t *testing.T) {
 	s := newOwnStore(t)
 	p := newComposeProject(t, s, map[string]string{"compose.yaml": composeFile(t, `name: e2esc
 services:
-  w: {image: "%ALPINE%", command: [sleep, 1d]}
-  q: {image: "%ALPINE%", command: [sleep, 1d]}
+  w: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
+  q: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
 `)})
 	p.ok("up", "-d", "--scale", "w=3")
 	// DNS reads the replicas again when its snapshot is 250 ms old.
@@ -420,17 +424,17 @@ func TestComposeDepends(t *testing.T) {
 		"ok.yaml": composeFile(t, `name: e2edep
 services:
   mig: {image: "%ALPINE%", command: ["sh", "-c", "echo migrating; sleep 1"]}
-  app: {image: "%ALPINE%", command: [sleep, 1d], depends_on: {mig: {condition: service_completed_successfully}}}
+  app: {image: "%ALPINE%", init: true, command: [sleep, 1d], depends_on: {mig: {condition: service_completed_successfully}}}
 `),
 		"failed.yaml": composeFile(t, `name: e2edep
 services:
   mig: {image: "%ALPINE%", command: ["sh", "-c", "exit 4"]}
-  app: {image: "%ALPINE%", command: [sleep, 1d], depends_on: {mig: {condition: service_completed_successfully}}}
+  app: {image: "%ALPINE%", init: true, command: [sleep, 1d], depends_on: {mig: {condition: service_completed_successfully}}}
 `),
 		"unhealthy.yaml": composeFile(t, `name: e2edep
 services:
-  db: {image: "%ALPINE%", command: [sleep, 1d], healthcheck: {test: ["CMD", "false"], interval: 1s, retries: 2}}
-  app: {image: "%ALPINE%", command: [sleep, 1d], depends_on: {db: {condition: service_healthy}}}
+  db: {image: "%ALPINE%", init: true, command: [sleep, 1d], healthcheck: {test: ["CMD", "false"], interval: 1s, retries: 2}}
+  app: {image: "%ALPINE%", init: true, command: [sleep, 1d], depends_on: {db: {condition: service_healthy}}}
 `),
 	})
 	if r := p.ok("-f", "ok.yaml", "up", "-d"); !strings.Contains(r.stderr, " Container e2edep-mig-1 Exited \n") || !strings.Contains(r.stderr, " Container e2edep-app-1 Started \n") {
@@ -462,12 +466,14 @@ func TestComposeCommands(t *testing.T) {
 services:`+composeDB+`
   w:
     image: "%ALPINE%"
+    init: true
     command: ["sh", "-c", "echo w one; echo w two; exec sleep 1d"]
     networks: [back]
     depends_on: [db]
   built:
     build: {context: ./b, args: {V: from-arg}}
     image: `+mirror.host+`/e2ecmd/built:1
+    init: true
     command: [sleep, 1d]
 volumes: {data: {}}
 networks: {back: {}}
@@ -588,7 +594,7 @@ networks:
 `),
 		"labelled.yaml": composeFile(t, `name: e2eref
 services:
-  a: {image: "%ALPINE%", command: [sleep, 1d]}
+  a: {image: "%ALPINE%", init: true, command: [sleep, 1d]}
 `),
 	})
 	r := p.run("-f", "refused.yaml", "up", "-d")
@@ -644,6 +650,7 @@ func TestComposeNginxResolver(t *testing.T) {
 services:
   web:
     image: %BUSYBOX%
+    init: true
     command: ["sh", "-c", "mkdir -p /www && echo web-ok > /www/index.html && exec httpd -f -p 80 -h /www"]
   proxy:
     image: %NGINX%
