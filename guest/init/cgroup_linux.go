@@ -227,42 +227,78 @@ func (g *containerCgroup) unshareFlags() uintptr {
 	return syscall.CLONE_NEWCGROUP
 }
 
-// forkExec starts an exec's process in the container: in its cgroup, or,
-// once the container has cgroups of its own below it, as docker:dind makes
-// them, in its main process's, as runc does, since a cgroup that delegates
-// controllers takes no processes; and in its cgroup namespace. fork starts
-// it.
-func (g *containerCgroup) forkExec(fork forkExec, exe string, args []string, attr *syscall.ProcAttr) (int, error) {
+// initPidNS is init's own PID namespace, which a thread that has entered
+// the container's to start an exec goes back to.
+var initPidNS = sync.OnceValues(func() (*os.File, error) { return os.Open("/proc/self/ns/pid") })
+
+// forkExec starts an exec's process in the container, held to c: in its
+// PID and mount namespaces, which it cannot start without; in its cgroup,
+// or, once the container has cgroups of its own below it, as docker:dind
+// makes them, in its main process's, as runc does, since a cgroup that
+// delegates controllers takes no processes; and in its cgroup namespace.
+func (g *containerCgroup) forkExec(c confinement, exe string, args []string, attr *syscall.ProcAttr) (int, error) {
 	g.procAttr(attr.Sys)
 	main := mainPid.Load()
-	if g == nil || initCgroupNS == nil || main == 0 {
-		return fork(exe, args, attr)
+	if main == 0 {
+		return 0, errors.New("the container's process has not started")
 	}
-	ns, err := os.Open(fmt.Sprintf("/proc/%d/ns/cgroup", main))
+	initPid, err := initPidNS()
 	if err != nil {
-		return fork(exe, args, attr)
+		return 0, fmt.Errorf("opening init's PID namespace: %w", err)
 	}
-	defer ns.Close()
-	// The namespace is the thread's: it goes back to init's before the
-	// thread is let go, or dies with the goroutine.
+	ns := func(kind string) (*os.File, error) { return os.Open(fmt.Sprintf("/proc/%d/ns/%s", main, kind)) }
+	pidNS, err := ns("pid")
+	if err != nil {
+		return 0, fmt.Errorf("opening the container's PID namespace: %w", err)
+	}
+	defer pidNS.Close()
+	mntNS, err := ns("mnt")
+	if err != nil {
+		return 0, fmt.Errorf("opening the container's mount namespace: %w", err)
+	}
+	defer mntNS.Close()
+	c.mntns = int(mntNS.Fd())
+	var cgroupNS *os.File
+	if g != nil && initCgroupNS != nil {
+		if cgroupNS, err = ns("cgroup"); err != nil {
+			logf("opening the container's cgroup namespace: %v", err)
+		} else {
+			defer cgroupNS.Close()
+		}
+	}
+	// The PID and cgroup namespaces are the thread's, for those of the
+	// processes it starts: they go back to init's before the thread is let
+	// go, or die with the goroutine.
 	runtime.LockOSThread()
-	if err := unix.Setns(int(ns.Fd()), unix.CLONE_NEWCGROUP); err != nil {
+	if err := unix.Setns(int(pidNS.Fd()), unix.CLONE_NEWPID); err != nil {
 		runtime.UnlockOSThread()
-		logf("entering the container's cgroup namespace: %v", err)
-		return fork(exe, args, attr)
+		return 0, fmt.Errorf("entering the container's PID namespace: %w", err)
 	}
-	pid, err := fork(exe, args, attr)
-	if errors.Is(err, syscall.EBUSY) {
+	restore := func() {
+		if unix.Setns(int(initPid.Fd()), unix.CLONE_NEWPID) != nil {
+			return
+		}
+		if cgroupNS != nil && unix.Setns(int(initCgroupNS.Fd()), unix.CLONE_NEWCGROUP) != nil {
+			return
+		}
+		runtime.UnlockOSThread()
+	}
+	defer restore()
+	if cgroupNS != nil {
+		if err := unix.Setns(int(cgroupNS.Fd()), unix.CLONE_NEWCGROUP); err != nil {
+			logf("entering the container's cgroup namespace: %v", err)
+			cgroupNS = nil
+		}
+	}
+	pid, err := c.forkExec(exe, args, attr)
+	if errors.Is(err, syscall.EBUSY) && g != nil && cgroupNS != nil {
 		if dir, derr := g.processDir(main); derr == nil {
 			attr.Sys.CgroupFD = int(dir.Fd())
-			pid, err = fork(exe, args, attr)
+			pid, err = c.forkExec(exe, args, attr)
 			dir.Close()
 		} else {
 			logf("finding the container process's cgroup: %v", derr)
 		}
-	}
-	if serr := unix.Setns(int(initCgroupNS.Fd()), unix.CLONE_NEWCGROUP); serr == nil {
-		runtime.UnlockOSThread()
 	}
 	return pid, err
 }

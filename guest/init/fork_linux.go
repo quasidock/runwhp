@@ -51,8 +51,10 @@ type cloneArgs struct {
 // The steps of the child, which it reports a failure of.
 const (
 	stepSetsid = iota + 1
+	stepJoin
 	stepRoot
 	stepUnshare
+	stepMounts
 	stepLimits
 	stepBounding
 	stepNoNewPrivs
@@ -68,8 +70,10 @@ const (
 
 var stepNames = [...]string{
 	stepSetsid:     "starting a session",
+	stepJoin:       "entering the container's mount namespace",
 	stepRoot:       "entering its root",
 	stepUnshare:    "unsharing its namespaces",
+	stepMounts:     "mounting its /proc",
 	stepLimits:     "setting its resource limits",
 	stepBounding:   "dropping capabilities from its bounding set",
 	stepNoNewPrivs: "setting no_new_privs",
@@ -80,6 +84,14 @@ var stepNames = [...]string{
 	stepChdir:      "entering its working directory",
 	stepFiles:      "giving it its files",
 	stepCtty:       "giving it its terminal",
+}
+
+// childMount is a mount the child makes, or with detach, a mount it takes
+// away: mount(2)'s arguments, made before the fork, nil for an empty one.
+type childMount struct {
+	source, target, fstype, data *byte
+	flags                        uintptr
+	detach                       bool
 }
 
 // childLimit is a resource limit the child sets.
@@ -100,9 +112,11 @@ type child struct {
 	setsid      bool
 	setctty     bool
 	ctty        uintptr
+	mntns       uintptr // a mount namespace the child joins first, or 0
 	root        uintptr // a directory the child chroots to, or 0
 	dot         *byte
 	unshare     uintptr
+	mounts      []childMount
 	limits      []childLimit
 	drop        []uintptr // capabilities to drop from the bounding set
 	noNewPrivs  bool
@@ -227,6 +241,25 @@ func (c confinement) child(exe string, args []string, attr *syscall.ProcAttr) (*
 			return nil, err
 		}
 	}
+	if c.mntns > 0 {
+		ch.mntns = uintptr(c.mntns)
+	}
+	for _, m := range c.mounts {
+		var cm childMount
+		for _, f := range []struct {
+			p **byte
+			s string
+		}{{&cm.source, m.source}, {&cm.target, m.target}, {&cm.fstype, m.fstype}, {&cm.data, m.data}} {
+			if f.s == "" {
+				continue
+			}
+			if *f.p, err = syscall.BytePtrFromString(f.s); err != nil {
+				return nil, err
+			}
+		}
+		cm.flags, cm.detach = m.flags, m.detach
+		ch.mounts = append(ch.mounts, cm)
+	}
 	// What init's children have, unless the container says otherwise.
 	ch.limits = append(ch.limits, childLimit{unix.RLIMIT_NOFILE, openFiles})
 	for _, l := range c.rlimits {
@@ -294,6 +327,15 @@ func forkAndExecInChild(ch *child, pipe int) (pid uintptr, err1 syscall.Errno) {
 		}
 	}
 	runtimeAfterForkInChild()
+	if ch.mntns != 0 {
+		// An exec's: the container's mount namespace, whose root, the
+		// container's, becomes its root and working directory. Its own fs
+		// is not its parent's, so it may.
+		step = stepJoin
+		if _, _, err1 = syscall.RawSyscall(unix.SYS_SETNS, ch.mntns, unix.CLONE_NEWNS, 0); err1 != 0 {
+			goto childerror
+		}
+	}
 	if ch.root != 0 {
 		// Before it unshares the mount namespace: the new one's root is
 		// then the one it chose.
@@ -308,6 +350,22 @@ func forkAndExecInChild(ch *child, pipe int) (pid uintptr, err1 syscall.Errno) {
 	if ch.unshare != 0 {
 		step = stepUnshare
 		if _, _, err1 = syscall.RawSyscall(syscall.SYS_UNSHARE, ch.unshare, 0, 0); err1 != 0 {
+			goto childerror
+		}
+	}
+	step = stepMounts
+	for i = 0; i < len(ch.mounts); i++ {
+		if ch.mounts[i].detach {
+			_, _, err1 = syscall.RawSyscall(syscall.SYS_UMOUNT2, uintptr(unsafe.Pointer(ch.mounts[i].target)), unix.MNT_DETACH, 0)
+			if err1 == syscall.EINVAL {
+				err1 = 0 // nothing mounted there
+			}
+		} else {
+			_, _, err1 = syscall.RawSyscall6(syscall.SYS_MOUNT, uintptr(unsafe.Pointer(ch.mounts[i].source)),
+				uintptr(unsafe.Pointer(ch.mounts[i].target)), uintptr(unsafe.Pointer(ch.mounts[i].fstype)),
+				ch.mounts[i].flags, uintptr(unsafe.Pointer(ch.mounts[i].data)), 0)
+		}
+		if err1 != 0 {
 			goto childerror
 		}
 	}

@@ -123,10 +123,15 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		},
 	}
 	cgroup.procAttr(attr.Sys)
+	// PID 1 of a PID namespace of its own, as Docker's is, with a mount
+	// namespace for that namespace's /proc.
+	attr.Sys.Cloneflags = syscall.CLONE_NEWPID | syscall.CLONE_NEWNS
 	attr.Sys.Unshareflags = cgroup.unshareFlags()
+	held := confinementOf(spec)
+	held.mounts = containerMounts
 	debugf("exec %q as %d:%d in %s (stdin %v, tty %v)", spec.Args, user.UID, user.GID, cwd, spec.Stdin, spec.TTY)
 	pid, done, err := children.start(func() (int, error) {
-		return confinementOf(spec).forkExec(exe, spec.Args, attr)
+		return held.forkExec(exe, spec.Args, attr)
 	})
 	streams.started()
 	if err != nil {

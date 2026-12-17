@@ -261,7 +261,7 @@ func (s *execServer) run(ctl *os.File, ex *guestspec.Exec) {
 		held.caps = nil
 	}
 	pid, done, err := children.start(func() (int, error) {
-		return cgroup.forkExec(held.forkExec, p.exe, ex.Args, attr)
+		return cgroup.forkExec(held, p.exe, ex.Args, attr)
 	})
 	streams.started()
 	if err != nil {
