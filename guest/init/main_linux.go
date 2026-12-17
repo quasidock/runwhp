@@ -121,6 +121,9 @@ func start(begin time.Time, beginNS int64, ctl *controller) (guestspec.Status, e
 	}
 	ctl.waitMode = spec.WaitStart
 	debugf("started %d ms after the kernel handed over", time.Since(begin).Milliseconds())
+	if spec.Serve == "" {
+		usePrivateSys(&spec) // before anything is written to sysfs
+	}
 	loadModules()
 
 	// Control first: once it is open, the host can send signals.

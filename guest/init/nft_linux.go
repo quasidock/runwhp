@@ -72,7 +72,7 @@ func growConntrack() {
 			if n, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && n >= s.to {
 				continue
 			}
-			f, err := os.OpenFile(s.path, os.O_WRONLY, 0)
+			f, err := openToWrite(s.path)
 			if err != nil {
 				logf("conntrack: %v", err)
 				continue

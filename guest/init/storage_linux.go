@@ -41,7 +41,7 @@ func openRCUExpedited() {
 	if storage.rcuExpedited >= 0 {
 		return
 	}
-	if fd, err := syscall.Open("/sys/kernel/rcu_expedited", syscall.O_WRONLY|syscall.O_CLOEXEC, 0); err == nil {
+	if fd, err := sysOpen("kernel/rcu_expedited", syscall.O_WRONLY); err == nil {
 		storage.rcuExpedited = fd
 	}
 }

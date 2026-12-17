@@ -30,7 +30,9 @@ import (
 // rescanning the bus, which sysfs offers without PCI hotplug in the kernel.
 //
 // The files are opened while the initramfs is reachable: the container's
-// /sys is read-only, and its /etc/hosts may be too.
+// /sys is read-only, and its /etc/hosts may be too. sys is for finding
+// devices; init writes through its own sysfs if it has one (see initSys),
+// since the container may have made this one read-only.
 type hotplug struct {
 	mu       sync.Mutex // one change at a time
 	sys      int        // the initramfs's /sys, O_PATH, or -1
@@ -384,10 +386,16 @@ func (h *hotplug) isDevice(name, bdf string) error {
 
 // write writes 1 to a sysfs file.
 func (h *hotplug) write(name string) error {
-	if h.sys < 0 {
+	root := h.sys
+	if initSys.private {
+		if own := privateSys(); own >= 0 {
+			root = own
+		}
+	}
+	if root < 0 {
 		return unix.EBADF
 	}
-	fd, err := unix.Openat(h.sys, name, unix.O_WRONLY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(root, name, unix.O_WRONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}

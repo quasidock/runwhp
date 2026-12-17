@@ -66,3 +66,24 @@ i=0; while :; do i=$((i+1)); echo $i > /tmp/count; sleep 0.05; done`)
 	}
 	expect(t, cli(t, "unpause", name), name+"\n", 0)
 }
+
+// TestPrivilegedSysReadOnly checks that a privileged container may remount
+// its /sys read-only, as kind's nodes do for systemd, and that init, which
+// then writes through a sysfs of its own, still connects it to a network
+// and disconnects it as it runs.
+func TestPrivilegedSysReadOnly(t *testing.T) {
+	parallel(t)
+	a, b := newNetwork(t), newNetwork(t)
+	name := newName(t)
+	detached(t, "--privileged", "--name", name, "--network", a, alpine, "sh", "-c",
+		"mount -o remount,ro /sys && echo remounted; touch /sys/kernel/x 2>/dev/null || echo read-only; trap 'exit 0' TERM; sleep 1d & wait")
+	waitLog(t, name, "remounted\nread-only\n")
+	if r := cli(t, "network", "connect", b, name); r.code != 0 {
+		t.Fatalf("connect: %+v%s", r, diagLog(t, name))
+	}
+	expect(t, execIn(t, name, "sh", "-c", "ls /sys/class/net | tr '\\n' ' '"), "eth0 eth1 lo ", 0)
+	if r := cli(t, "network", "disconnect", b, name); r.code != 0 {
+		t.Fatalf("disconnect: %+v%s", r, diagLog(t, name))
+	}
+	expect(t, execIn(t, name, "sh", "-c", "ls /sys/class/net | tr '\\n' ' '"), "eth0 lo ", 0)
+}
