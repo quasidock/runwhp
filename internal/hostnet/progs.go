@@ -12,17 +12,19 @@ const (
 	progSockOps        = 13
 	progCgroupSockAddr = 18
 
-	attachSockOps      = 3
-	attachInet4Connect = 10
-	attachInet6Connect = 11
-	attachInet4Bind    = 12 // BPF_CGROUP_INET4_POST_BIND
-	attachInet6Bind    = 13 // BPF_CGROUP_INET6_POST_BIND
-	attachUDP4Sendmsg  = 14
-	attachUDP4Recvmsg  = 19
-	attachUDP6Recvmsg  = 20
-	attachInet4Peer    = 29 // BPF_CGROUP_INET4_GETPEERNAME
-	attachInet6Peer    = 30 // BPF_CGROUP_INET6_GETPEERNAME
-	attachSockRelease  = 34
+	attachSockOps       = 3
+	attachInet4Bind     = 8
+	attachInet6Bind     = 9
+	attachInet4Connect  = 10
+	attachInet6Connect  = 11
+	attachInet4PostBind = 12
+	attachInet6PostBind = 13
+	attachUDP4Sendmsg   = 14
+	attachUDP4Recvmsg   = 19
+	attachUDP6Recvmsg   = 20
+	attachInet4Peer     = 29 // BPF_CGROUP_INET4_GETPEERNAME
+	attachInet6Peer     = 30 // BPF_CGROUP_INET6_GETPEERNAME
+	attachSockRelease   = 34
 )
 
 // Context offsets: struct bpf_sock_ops, struct bpf_sock and struct
@@ -70,18 +72,25 @@ const (
 	// program asked for, 16 bytes, an IPv4 one mapped into IPv6.
 	redirKeySize   = 8
 	redirValueSize = 16
+	// The map of UDP sockets bound to port 0: a socket's cookie, and a
+	// word that says nothing.
+	autoKeySize   = 8
+	autoValueSize = 4
 )
 
 // Maps are the maps the programs share, by file descriptor.
 type Maps struct {
 	// Sockets has an entry for each listening TCP socket and each UDP
-	// socket bound to a port outside the ephemeral range.
+	// socket bound to a port of its choosing.
 	Sockets int
 	// Redirected has an entry for each socket sent to the host, with the
 	// address it asked for.
 	Redirected int
 	// Ring wakes the reader as Sockets changes.
 	Ring int
+	// Auto has an entry for each UDP socket whose bind asked for port 0,
+	// any port: the port its bind ends with is a client's.
+	Auto int
 }
 
 // Params are what the programs are built with.
@@ -90,9 +99,6 @@ type Params struct {
 	// guest is sent to instead: the default link's gateway, which the
 	// host's network stack takes to the host's loopback.
 	Gateway netip.Addr
-	// EphemeralLow and EphemeralHigh are the guest's ip_local_port_range:
-	// a UDP socket bound to a port in it is taken for a client's.
-	EphemeralLow, EphemeralHigh uint16
 }
 
 // Program is a program, ready to load and attach to a cgroup.
@@ -105,21 +111,24 @@ type Program struct {
 }
 
 // Programs are the programs a guest needs: with track, those that keep
-// Maps.Sockets, a TCP socket's listen and a UDP socket's bind; with
+// Maps.Sockets, a TCP socket's listen and a UDP socket's bind, before
+// it, to tell port 0 from the others, and after it; with
 // redirect, those that send loopback traffic with no listener in the guest
 // to the gateway, and show the program the address it asked for again,
 // connect and sendmsg rewriting it, getpeername and recvmsg restoring it
 // (but not an IPv6 socket's sendmsg: the kernel refuses an IPv4-mapped
 // address there, with ENOTSUPP, so UDP to ::1 stays in the guest);
-// and either way, a socket's release, which forgets it from both maps.
+// and either way, a socket's release, which forgets it from the maps.
 func Programs(m Maps, p Params, track, redirect bool) ([]Program, error) {
 	gw := gatewayWord(p.Gateway)
 	specs := []spec{{"rw_release", progCgroupSock, attachSockRelease, attachSockRelease, func(a *asm) { releaseProg(a, m) }}}
 	if track {
 		specs = append(specs,
 			spec{"rw_listen", progSockOps, 0, attachSockOps, func(a *asm) { listenProg(a, m) }},
-			spec{"rw_bind4", progCgroupSock, attachInet4Bind, attachInet4Bind, func(a *asm) { bindProg(a, m, p, false) }},
-			spec{"rw_bind6", progCgroupSock, attachInet6Bind, attachInet6Bind, func(a *asm) { bindProg(a, m, p, true) }})
+			spec{"rw_prebind4", progCgroupSockAddr, attachInet4Bind, attachInet4Bind, func(a *asm) { preBindProg(a, m) }},
+			spec{"rw_prebind6", progCgroupSockAddr, attachInet6Bind, attachInet6Bind, func(a *asm) { preBindProg(a, m) }},
+			spec{"rw_bind4", progCgroupSock, attachInet4PostBind, attachInet4PostBind, func(a *asm) { bindProg(a, m, false) }},
+			spec{"rw_bind6", progCgroupSock, attachInet6PostBind, attachInet6PostBind, func(a *asm) { bindProg(a, m, true) }})
 	}
 	if redirect {
 		specs = append(specs,
@@ -218,17 +227,54 @@ func listenProg(a *asm, m Maps) {
 	a.returnOne()
 }
 
-// bindProg is a post-bind program: a UDP socket bound to a port outside
-// the ephemeral range is recorded, with its port and address.
-func bindProg(a *asm, m Maps, p Params, v6 bool) {
+// preBindProg is a bind program, run before the bind: a UDP socket whose
+// bind asks for port 0 is marked in Maps.Auto, and one that asks for
+// another port unmarked, in case an earlier bind failed.
+func preBindProg(a *asm, m Maps) {
+	const key, value = -8, -16
+	a.movReg(r6, r1)
+	a.ldx(sizeW, r2, r6, addrType)
+	a.jmp32(jmpJNE, r2, sockDgram, "out")
+	a.movReg(r1, r6)
+	a.call(fnGetSocketCookie)
+	a.stx(sizeDW, r10, key, r0)
+	a.ldx(sizeW, r3, r6, addrUserPort)
+	a.jmp32(jmpJNE, r3, 0, "fixed")
+	a.zero(value, 8)
+	a.ldMap(r1, m.Auto)
+	a.stackPtr(r2, key)
+	a.stackPtr(r3, value)
+	a.mov64(r4, 0)
+	a.call(fnMapUpdateElem)
+	a.ja("out")
+	a.label("fixed")
+	a.ldMap(r1, m.Auto)
+	a.stackPtr(r2, key)
+	a.call(fnMapDeleteElem)
+	a.label("out")
+	a.returnOne()
+}
+
+// bindProg is a post-bind program: a UDP socket bound to a port of its
+// choosing, not marked in Maps.Auto, is recorded, with its port and
+// address; a marked one is unmarked.
+func bindProg(a *asm, m Maps, v6 bool) {
 	a.movReg(r6, r1)
 	a.ldx(sizeW, r2, r6, sockProtocol)
 	a.jmp32(jmpJNE, r2, ipprotoUDP, "out")
-	a.ldx(sizeW, r3, r6, sockSrcPort)
-	a.jmp32(jmpJLT, r3, uint32(p.EphemeralLow), "keep")
-	a.jmp32(jmpJGT, r3, uint32(p.EphemeralHigh), "keep")
+	a.movReg(r1, r6)
+	a.call(fnGetSocketCookie)
+	a.stx(sizeDW, r10, keyAt, r0)
+	a.ldMap(r1, m.Auto)
+	a.stackPtr(r2, keyAt)
+	a.call(fnMapLookupElem)
+	a.jmp64(jmpJEQ, r0, 0, "keep")
+	a.ldMap(r1, m.Auto)
+	a.stackPtr(r2, keyAt)
+	a.call(fnMapDeleteElem)
 	a.ja("out")
 	a.label("keep")
+	a.ldx(sizeW, r3, r6, sockSrcPort)
 	a.zero(valueAt, 24)
 	a.st(sizeB, r10, valueAt, ipprotoUDP)
 	if v6 {
@@ -268,6 +314,9 @@ func releaseProg(a *asm, m Maps) {
 	notify(a, m, key)
 	a.label("redir")
 	a.ldMap(r1, m.Redirected)
+	a.stackPtr(r2, key)
+	a.call(fnMapDeleteElem)
+	a.ldMap(r1, m.Auto)
 	a.stackPtr(r2, key)
 	a.call(fnMapDeleteElem)
 	a.returnOne()

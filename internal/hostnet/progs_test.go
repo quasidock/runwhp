@@ -20,9 +20,9 @@ const (
 	stackSize = 512
 )
 
-var testMaps = Maps{Sockets: 3, Redirected: 4, Ring: 5}
+var testMaps = Maps{Sockets: 3, Redirected: 4, Ring: 5, Auto: 6}
 
-var testParams = Params{Gateway: netip.MustParseAddr("10.0.2.2"), EphemeralLow: 32768, EphemeralHigh: 60999}
+var testParams = Params{Gateway: netip.MustParseAddr("10.0.2.2")}
 
 type vm struct {
 	t      *testing.T
@@ -40,7 +40,7 @@ type vm struct {
 
 func newVM(t *testing.T, ctx []byte) *vm {
 	return &vm{t: t, ctx: ctx, cookie: 42, maps: map[int]map[string][]byte{
-		testMaps.Sockets: {}, testMaps.Redirected: {},
+		testMaps.Sockets: {}, testMaps.Redirected: {}, testMaps.Auto: {},
 	}, local: func(bool, []byte) bool { return false }}
 }
 
@@ -175,8 +175,11 @@ func (m *vm) call(fn int32, a []uint64) uint64 {
 		return redirKeySize
 	}
 	valueSize := func(fd uint64) int {
-		if int(fd) == testMaps.Sockets {
+		switch int(fd) {
+		case testMaps.Sockets:
 			return socketValueSize
+		case testMaps.Auto:
+			return autoValueSize
 		}
 		return redirValueSize
 	}
@@ -287,7 +290,7 @@ func TestPrograms(t *testing.T) {
 		want            string
 	}{
 		{false, false, "[rw_release:9/34]"},
-		{true, false, "[rw_release:9/34 rw_listen:13/3 rw_bind4:9/12 rw_bind6:9/13]"},
+		{true, false, "[rw_release:9/34 rw_listen:13/3 rw_prebind4:18/8 rw_prebind6:18/9 rw_bind4:9/12 rw_bind6:9/13]"},
 		{false, true, "[rw_release:9/34 rw_connect4:18/10 rw_sendmsg4:18/14 rw_connect6:18/11 rw_recvmsg4:18/19 rw_peer4:18/29 rw_recvmsg6:18/20 rw_peer6:18/30]"},
 	} {
 		if got := names(c.track, c.redirect); got != c.want {
@@ -465,9 +468,8 @@ func TestTracking(t *testing.T) {
 		{"rw_listen", sockOps(opTCPListen, netip.MustParseAddrPort("[::]:443")), "[tcp [::]:443 true]"},
 		{"rw_listen", sockOps(opTCPListen+1, netip.MustParseAddrPort("0.0.0.0:80")), "[]"},
 		{"rw_bind4", sock(ipprotoUDP, netip.MustParseAddrPort("0.0.0.0:5353")), "[udp 0.0.0.0:5353 true]"},
-		{"rw_bind4", sock(ipprotoUDP, netip.MustParseAddrPort("0.0.0.0:60999")), "[]"},
-		{"rw_bind4", sock(ipprotoUDP, netip.MustParseAddrPort("0.0.0.0:32768")), "[]"},
-		{"rw_bind4", sock(ipprotoUDP, netip.MustParseAddrPort("0.0.0.0:61000")), "[udp 0.0.0.0:61000 true]"},
+		// A port of the ephemeral range a server asked for.
+		{"rw_bind4", sock(ipprotoUDP, netip.MustParseAddrPort("0.0.0.0:51910")), "[udp 0.0.0.0:51910 true]"},
 		{"rw_bind4", sock(ipprotoTCP, netip.MustParseAddrPort("0.0.0.0:80")), "[]"},
 		{"rw_bind6", sock(ipprotoUDP, netip.MustParseAddrPort("[::1]:9999")), "[udp [::1]:9999 true]"},
 	} {
@@ -481,9 +483,38 @@ func TestTracking(t *testing.T) {
 		}
 	}
 
-	// A socket's release forgets it, and wakes the reader if it was a
-	// listener's; either way it is forgotten among those redirected.
+	// A UDP bind that asks for port 0 marks the socket, whose post-bind
+	// then records nothing, and unmarks it; one that asks for a port
+	// unmarks it, for a bind that failed. TCP's are left alone.
 	key := string(binary.NativeEndian.AppendUint64(nil, 42))
+	for _, c := range []struct {
+		prebind []byte
+		marked  bool
+		want    string
+	}{
+		{sockAddr(netip.MustParseAddrPort("0.0.0.0:0"), sockDgram), true, "[]"},
+		{sockAddr(netip.MustParseAddrPort("0.0.0.0:51910"), sockDgram), false, "[udp 0.0.0.0:51910 true]"},
+		{sockAddr(netip.MustParseAddrPort("0.0.0.0:0"), sockStream), false, "[udp 0.0.0.0:51910 true]"},
+	} {
+		m := newVM(t, c.prebind)
+		m.maps[testMaps.Auto]["other..."] = make([]byte, autoValueSize)
+		if c.prebind[addrType] == sockDgram && c.prebind[addrUserPort+1] != 0 {
+			m.maps[testMaps.Auto][key] = make([]byte, autoValueSize) // from a bind that failed
+		}
+		m.run(program(t, "rw_prebind4", true, false).Code)
+		if _, ok := m.maps[testMaps.Auto][key]; ok != c.marked || len(m.maps[testMaps.Auto]) != 1+map[bool]int{true: 1}[c.marked] {
+			t.Errorf("prebind % x: marked %v, %d marks; want %v", c.prebind[:36], ok, len(m.maps[testMaps.Auto]), c.marked)
+		}
+		m.ctx = sock(ipprotoUDP, netip.MustParseAddrPort("0.0.0.0:51910"))
+		m.run(program(t, "rw_bind4", true, false).Code)
+		if got := recorded(m); got != c.want || len(m.maps[testMaps.Auto]) != 1 {
+			t.Errorf("prebind % x, then bind: %s, %d marks; want %s", c.prebind[:36], got, len(m.maps[testMaps.Auto]), c.want)
+		}
+	}
+
+	// A socket's release forgets it, and wakes the reader if it was a
+	// listener's; either way it is forgotten among those redirected and
+	// those marked.
 	for _, listening := range []bool{true, false} {
 		m := newVM(t, make([]byte, 80))
 		if listening {
@@ -491,9 +522,10 @@ func TestTracking(t *testing.T) {
 		}
 		m.maps[testMaps.Redirected][key] = make([]byte, redirValueSize)
 		m.maps[testMaps.Redirected]["other..."] = make([]byte, redirValueSize)
+		m.maps[testMaps.Auto][key] = make([]byte, autoValueSize)
 		m.run(program(t, "rw_release", true, true).Code)
-		if len(m.maps[testMaps.Sockets]) != 0 || len(m.maps[testMaps.Redirected]) != 1 || m.notes != map[bool]int{true: 1}[listening] {
-			t.Errorf("release, listening %v: %d sockets, %d redirected, %d notes", listening, len(m.maps[testMaps.Sockets]), len(m.maps[testMaps.Redirected]), m.notes)
+		if len(m.maps[testMaps.Sockets]) != 0 || len(m.maps[testMaps.Redirected]) != 1 || len(m.maps[testMaps.Auto]) != 0 || m.notes != map[bool]int{true: 1}[listening] {
+			t.Errorf("release, listening %v: %d sockets, %d redirected, %d marked, %d notes", listening, len(m.maps[testMaps.Sockets]), len(m.maps[testMaps.Redirected]), len(m.maps[testMaps.Auto]), m.notes)
 		}
 	}
 }

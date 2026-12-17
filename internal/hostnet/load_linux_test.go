@@ -28,7 +28,7 @@ func TestLoadAttach(t *testing.T) {
 	}
 	defer os.Remove(dir)
 	start := time.Now()
-	l, err := Load(dir, Params{Gateway: gw, EphemeralLow: 32768, EphemeralHigh: 60999}, true, true)
+	l, err := Load(dir, Params{Gateway: gw}, true, true)
 	if errors.Is(err, unix.EPERM) {
 		t.Skipf("loading: %v", err)
 	}
@@ -82,8 +82,8 @@ func TestLoadAttach(t *testing.T) {
 	if got := sockets(func(ss []Socket) bool { return !has(want)(ss) }); slices.Contains(got, want) {
 		t.Errorf("closed, still %v", got)
 	}
-	// A UDP socket bound to a fixed port outside the ephemeral range is
-	// recorded; one bound to port 0 is not.
+	// A UDP socket bound to a port it asks for is recorded, in the
+	// ephemeral range too; one bound to port 0 is not.
 	pc, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 5399})
 	if err != nil {
 		t.Fatal(err)
@@ -94,8 +94,22 @@ func TestLoadAttach(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer eph.Close()
-	if got := sockets(has(Socket{"udp", 5399, netip.IPv4Unspecified()})); len(got) != 1 {
-		t.Errorf("UDP: %v", got)
+	ephPort := eph.LocalAddr().(*net.UDPAddr).Port
+	free, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := free.LocalAddr().(*net.UDPAddr).Port
+	free.Close()
+	fixed, err := net.ListenUDP("udp6", &net.UDPAddr{Port: asked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixed.Close()
+	wantUDP := []Socket{{"udp", 5399, netip.IPv4Unspecified()}, {"udp", uint16(asked), netip.IPv6Unspecified()}}
+	got := sockets(func(ss []Socket) bool { return has(wantUDP[0])(ss) && has(wantUDP[1])(ss) })
+	if len(got) != 2 || !has(wantUDP[0])(got) || !has(wantUDP[1])(got) {
+		t.Errorf("UDP, port 0's %d not wanted: %v, want %v", ephPort, got, wantUDP)
 	}
 
 	// TCP to loopback with no listener there reaches the gateway's port,

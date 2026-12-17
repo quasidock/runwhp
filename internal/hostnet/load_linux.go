@@ -35,6 +35,7 @@ const (
 const (
 	maxSockets    = 4096
 	maxRedirected = 65536
+	maxAuto       = 65536
 	ringSize      = 64 << 10
 )
 
@@ -137,7 +138,7 @@ type loadedProgram struct {
 // with track those that keep the listening sockets, with redirect those
 // that send loopback traffic to the gateway.
 func Prepare(p Params, track, redirect bool) (l *Loaded, err error) {
-	l = &Loaded{maps: Maps{Sockets: -1, Redirected: -1, Ring: -1}}
+	l = &Loaded{maps: Maps{Sockets: -1, Redirected: -1, Ring: -1, Auto: -1}}
 	defer func() {
 		if err != nil {
 			l.Close()
@@ -155,6 +156,10 @@ func Prepare(p Params, track, redirect bool) (l *Loaded, err error) {
 		return nil, err
 	}
 	l.fds = append(l.fds, l.maps.Ring)
+	if l.maps.Auto, err = createMap(mapHash, autoKeySize, autoValueSize, maxAuto); err != nil {
+		return nil, err
+	}
+	l.fds = append(l.fds, l.maps.Auto)
 	if track {
 		if l.ring, err = openRing(l.maps.Ring, ringSize); err != nil {
 			return nil, err

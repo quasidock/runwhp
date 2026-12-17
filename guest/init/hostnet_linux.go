@@ -55,7 +55,6 @@ func prepareHostNet(spec *guestspec.Spec) {
 		if p.Gateway, h.guest, h.err = hostNetAddrs(spec.Networks); h.err != nil {
 			return
 		}
-		p.EphemeralLow, p.EphemeralHigh = ephemeralPorts()
 		h.l, h.err = hostnet.Prepare(p, hn.Publish, hn.Redirect)
 		h.took = time.Since(start)
 	}()
@@ -79,7 +78,9 @@ func hostNetAddrs(ns []guestspec.Network) (gw, guest netip.Addr, err error) {
 }
 
 // ephemeralPorts is the guest's ip_local_port_range, the range Linux
-// gives a socket bound to port 0, or Linux's default.
+// gives a socket bound to port 0, or Linux's default: polling /proc/net,
+// which cannot tell, init takes a UDP socket bound to a port in it for a
+// client's.
 func ephemeralPorts() (low, high uint16) {
 	low, high = 32768, 60999
 	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
