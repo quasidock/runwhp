@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -37,6 +38,7 @@ import (
 	"github.com/moby/buildkit/session"
 	"github.com/moby/buildkit/solver"
 	"github.com/moby/buildkit/solver/bboltcachestorage"
+	"github.com/moby/buildkit/solver/pb"
 	"github.com/moby/buildkit/util/apicaps"
 	"github.com/moby/buildkit/util/bklog"
 	"github.com/moby/buildkit/util/db/boltutil"
@@ -161,6 +163,12 @@ func newController(ctx context.Context, o options, api *dockerAPI, sm *session.M
 	wopt, err := runc.NewWorkerOpt(o.root, snapshotter, false, oci.ProcessSandbox, labels, nil, nopt, nil, "", "", false, nil, "", "", nil)
 	if err != nil {
 		return nil, err
+	}
+	if gw, err := netip.ParseAddr(o.gateway); err == nil {
+		// network=host steps' loopback is the host's, as on Docker's host
+		// network; the others' stays the guest's. The same map is the
+		// executor's.
+		wopt.NetworkProviders[pb.NetMode_HOST] = newHostNetProvider(wopt.NetworkProviders[pb.NetMode_HOST], gw)
 	}
 	wopt.Platforms = append(wopt.Platforms, emulatedPlatforms(wopt.Platforms, exec.LookPath)...)
 	wopt.GCPolicy = gcPolicy(o)
