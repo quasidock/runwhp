@@ -436,3 +436,41 @@ func TestUntarMerge(t *testing.T) {
 		}
 	}
 }
+
+// TestUntarFileWhole checks that a regular file appears whole, with its
+// mode, or not at all: its data stops half way, and the file is not there
+// yet; once the archive ends it is, and nothing else is.
+func TestUntarFileWhole(t *testing.T) {
+	dir := t.TempDir()
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- untar(pr, openRoot(t, dir), untarOptions{}) }()
+	data := bytes.Repeat([]byte("x"), 64<<10)
+	tw := tar.NewWriter(pw)
+	hdr := &tar.Header{Name: "start.sh", Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(data)),
+		Uid: os.Getuid(), Gid: os.Getgid(), ModTime: time.Unix(1700000000, 0)}
+	if err := tw.WriteHeader(hdr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(data[:len(data)/2]); err != nil {
+		t.Fatal(err)
+	}
+	// The pipe hands over each write whole: what untar has, it has read.
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Lstat(filepath.Join(dir, "start.sh")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("start.sh, half written: %v", err)
+	}
+	tw.Write(data[len(data)/2:])
+	tw.Close()
+	pw.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "start.sh"))
+	if err != nil || fi.Size() != int64(len(data)) || fi.Mode().Perm() != 0o755 || !fi.ModTime().Equal(hdr.ModTime) {
+		t.Fatalf("start.sh: %v, %v", fi, err)
+	}
+	if names, _ := os.ReadDir(dir); len(names) != 1 {
+		t.Errorf("left beside it: %v", names)
+	}
+}

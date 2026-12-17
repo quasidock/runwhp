@@ -342,7 +342,7 @@ func untar(r io.Reader, root *os.Root, opts untarOptions) error {
 		if err := makeParents(root, name, opts.parentOwner); err != nil {
 			return err
 		}
-		if err := extractEntry(root, name, hdr, tr, opts); err != nil {
+		if err := extractNew(root, name, hdr, tr, opts); err != nil {
 			return err
 		}
 		if hdr.Typeflag == tar.TypeDir {
@@ -403,6 +403,33 @@ func makeParents(root *os.Root, name string, owner *[2]int) error {
 		}
 	}
 	return nil
+}
+
+// partialPrefix starts the name a regular file is written under, beside
+// where it goes, until it is whole.
+const partialPrefix = ".runwhp-partial."
+
+// extractNew extracts the entry at name, where nothing is. A regular file
+// is written under another name in the same directory, and renamed to
+// name once its data, owner, mode and times are in place, so that what
+// waits for it to appear, as Testcontainers' Kafka waits for its start
+// script to exec it, never finds it partly written or still open for
+// writing, which exec refuses with ETXTBSY: Docker writes it in place, but
+// the data comes from the host here, and can take long enough to be seen.
+func extractNew(root *os.Root, name string, hdr *tar.Header, r io.Reader, opts untarOptions) error {
+	base := path.Base(name)
+	if (hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA) || len(partialPrefix)+len(base) > 255 {
+		return extractEntry(root, name, hdr, r, opts)
+	}
+	partial := path.Join(path.Dir(name), partialPrefix+base)
+	err := extractEntry(root, partial, hdr, r, opts)
+	if err == nil {
+		err = root.Rename(partial, name)
+	}
+	if err != nil {
+		root.Remove(partial)
+	}
+	return err
 }
 
 // extractEntry is go-archive's createTarFile.
