@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/passwd"
 )
@@ -99,6 +101,12 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 			source, what = filepath.Join(volumeDir(m.Volume), guestspec.VolumeData), "volume "+m.Name
 		case guestspec.MountAnon:
 			source, what = anonDir(i), "an anonymous volume"
+		case guestspec.MountModules:
+			if err := mountModules(target, m.Path); err != nil {
+				return fmt.Errorf("mounting the kernel's modules on %s: %w", m.Target, err)
+			}
+			debugf("mounted the kernel's modules, %s, on %s", m.Path, m.Target)
+			continue
 		case guestspec.MountTmpfs:
 			flags, data := tmpfsFlags(m.Options)
 			if err := syscall.Mount("tmpfs", target, "tmpfs", flags, data); err != nil {
@@ -127,6 +135,26 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 		debugf("mounted %s on %s (read-only %v)", what, m.Target, m.ReadOnly)
 	}
 	return nil
+}
+
+// mountModules mounts at target what the guest kernel has of p,
+// /lib/modules or below it: the guest has no module files, so a read-only
+// tmpfs, with the kernel's release in it for /lib/modules itself, as
+// kubeadm and kube-proxy look for it.
+func mountModules(target, p string) error {
+	if err := syscall.Mount("tmpfs", target, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "mode=755,size=64k"); err != nil {
+		return err
+	}
+	if p == "/lib/modules" {
+		var u unix.Utsname
+		if err := unix.Uname(&u); err != nil {
+			return err
+		}
+		if err := os.Mkdir(filepath.Join(target, unix.ByteSliceToString(u.Release[:])), 0o755); err != nil {
+			return err
+		}
+	}
+	return syscall.Mount("", target, "", syscall.MS_REMOUNT|syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "mode=755,size=64k")
 }
 
 // bindDockerInit binds init's own binary, the initramfs's /init, read-only

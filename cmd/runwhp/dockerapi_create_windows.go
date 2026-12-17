@@ -424,6 +424,10 @@ func mountFromAPI(mt mount.Mount) (mountSpec, error) {
 			m.kind, m.source, m.pipe, m.delegated = guestspec.MountSocket, mt.Source, pipe, false
 			break
 		}
+		if mods, ok := modulesSource(mt.Source); ok && mt.Type == mount.TypeBind {
+			m.kind, m.source, m.delegated = guestspec.MountModules, mods, false
+			break
+		}
 		if mt.Type == mount.TypeNamedPipe {
 			return mountSpec{}, fmt.Errorf("%s: source %s is not a named pipe, such as //./pipe/docker_engine", what, mt.Source)
 		}

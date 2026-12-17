@@ -222,6 +222,39 @@ func TestSpecFromCreateSockets(t *testing.T) {
 	}
 }
 
+// /lib/modules, as kind binds it for its nodes, is the guest kernel's;
+// other Linux paths stay refused.
+func TestSpecFromCreateModules(t *testing.T) {
+	req := createRun(t)
+	req.HostConfig.Binds = []string{"/lib/modules:/lib/modules:ro"}
+	req.HostConfig.Mounts = []mount.Mount{{Type: mount.TypeBind, Source: "/lib/modules/6.18.64/kernel/", Target: "/k"}}
+	s, _, err := specFromCreate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range s.mounts {
+		if m.kind == guestspec.MountModules {
+			got = append(got, fmt.Sprint(m.source, " ", m.target, " ", m.readOnly))
+		}
+	}
+	if want := []string{"/lib/modules /lib/modules true", "/lib/modules/6.18.64/kernel /k false"}; !slices.Equal(got, want) {
+		t.Errorf("modules\n got %q\nwant %q", got, want)
+	}
+	for _, hc := range []struct {
+		binds  []string
+		mounts []mount.Mount
+	}{
+		{binds: []string{"/lib:/lib"}},
+		{mounts: []mount.Mount{{Type: mount.TypeBind, Source: "/lib/modulesx", Target: "/x"}}},
+	} {
+		req.HostConfig.Binds, req.HostConfig.Mounts = hc.binds, hc.mounts
+		if _, _, err := specFromCreate(req); err == nil || !strings.Contains(err.Error(), "not an absolute Windows path") {
+			t.Errorf("%v %v: %v", hc.binds, hc.mounts, err)
+		}
+	}
+}
+
 // A volume a mount makes gets the mount's labels, as Docker gives them:
 // Testcontainers' Ryuk finds the volumes of a session by them.
 func TestSpecFromCreateVolumeLabels(t *testing.T) {

@@ -446,8 +446,9 @@ func mountPointsOf(root string, c *container.Container) []dcontainer.MountPoint 
 			mp.Source = c.RW()
 		case guestspec.MountTmpfs:
 			mp.Type = mount.TypeTmpfs
-		case guestspec.MountSocket:
-			// As Docker shows a bind of its socket: the source as given.
+		case guestspec.MountSocket, guestspec.MountModules:
+			// As Docker shows a bind of its socket, or of /lib/modules:
+			// the source as given.
 			mp.Type, mp.Propagation, mp.Source = mount.TypeBind, mount.PropagationRPrivate, m.Source
 		default:
 			continue
@@ -582,9 +583,9 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 		if _, ok := anon[m.Target]; ok {
 			continue
 		}
-		if m.Kind == guestspec.MountVolume || m.Kind == guestspec.MountSocket {
+		if m.Kind == guestspec.MountVolume || m.Kind == guestspec.MountSocket || m.Kind == guestspec.MountModules {
 			b := m.Name + ":" + m.Target
-			if m.Kind == guestspec.MountSocket {
+			if m.Kind != guestspec.MountVolume {
 				b = m.Source + ":" + m.Target
 			}
 			if m.ReadOnly {

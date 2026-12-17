@@ -33,6 +33,7 @@ func TestSpecOf(t *testing.T) {
 			{Kind: compose.MountVolume, Source: "p_data", Target: "/v", NoCopy: true},
 			{Kind: compose.MountVolume, Target: "/anon"},
 			{Kind: compose.MountTmpfs, Target: "/t", Options: "size=1048576,mode=1777"},
+			{Kind: compose.MountBind, Source: "/lib/modules", Target: "/lib/modules"},
 		},
 		Restart: "on-failure:3", StopSignal: "SIGUSR1", StopTimeout: new(int), StorageSize: "8g",
 		Health:    &compose.Health{Test: []string{"CMD", "true"}, Interval: time.Second, Retries: 2},
@@ -62,7 +63,9 @@ func TestSpecOf(t *testing.T) {
 		{kind: guestspec.MountVolume, source: "p_data", target: "/v", noCopy: true},
 		{kind: guestspec.MountVolume, target: "/anon"},
 	}
-	if !reflect.DeepEqual(s.mounts[:3], want) || s.mounts[3].kind != guestspec.MountTmpfs || !strings.Contains(s.mounts[3].options, "size=1048576") {
+	modules := mountSpec{kind: guestspec.MountModules, source: "/lib/modules", target: "/lib/modules", readOnly: true}
+	if !reflect.DeepEqual(s.mounts[:3], want) || s.mounts[3].kind != guestspec.MountTmpfs || !strings.Contains(s.mounts[3].options, "size=1048576") ||
+		!reflect.DeepEqual(s.mounts[4], modules) {
 		t.Errorf("mounts %+v", s.mounts)
 	}
 	if _, err := planMounts(s.mounts, ""); err != nil {

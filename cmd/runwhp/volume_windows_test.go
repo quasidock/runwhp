@@ -54,6 +54,10 @@ func TestParseVolume(t *testing.T) {
 		{`//./pipe/docker_engine:/var/run/docker.sock`, mountSpec{kind: socketKind, source: "//./pipe/docker_engine", pipe: `\\.\pipe\docker_engine`, target: "/var/run/docker.sock"}},
 		{`\\.\pipe\openssh-ssh-agent:/run/ssh.sock`, mountSpec{kind: socketKind, source: `\\.\pipe\openssh-ssh-agent`, pipe: `\\.\pipe\openssh-ssh-agent`, target: "/run/ssh.sock"}},
 		{`//?/PIPE/Runwhp_Engine-ab12:/s`, mountSpec{kind: socketKind, source: "//?/PIPE/Runwhp_Engine-ab12", pipe: `\\.\pipe\Runwhp_Engine-ab12`, target: "/s"}},
+		// /lib/modules, as kind binds it, is the guest kernel's, read-only
+		// whatever the options say; nothing else of Linux's is.
+		{`/lib/modules:/lib/modules:ro`, mountSpec{kind: guestspec.MountModules, source: "/lib/modules", target: "/lib/modules", readOnly: true}},
+		{`/lib/modules/6.18.64/kernel/:/k`, mountSpec{kind: guestspec.MountModules, source: "/lib/modules/6.18.64/kernel", target: "/k"}},
 	} {
 		got, err := parseVolume(tc.in, cwd)
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
@@ -71,6 +75,8 @@ func TestParseVolume(t *testing.T) {
 		`C:\src:/x:nocopy`:    "not supported",
 		`C:src:/x`:            "not an absolute Windows path",
 		`/etc:/x`:             "not an absolute Windows path",
+		`/lib/modulesx:/x`:    "not an absolute Windows path",
+		`/lib:/x`:             "not an absolute Windows path",
 		`:/x`:                 "empty",
 		`a:/x`:                "want HOSTPATH:CONTAINERPATH", // drive A:
 		`_x:/x`:               "invalid volume name",
@@ -320,6 +326,25 @@ func TestParseMountsSockets(t *testing.T) {
 	// The socket goes after the bind mount of its directory.
 	if got := strings.Join(order, " "); got != "/run/agent.sock /var/run /var/run/docker.sock" {
 		t.Errorf("mount order %s", got)
+	}
+}
+
+// /lib/modules takes no share: the guest makes it, read-only, from its
+// own kernel's.
+func TestParseMountsModules(t *testing.T) {
+	plan, err := parseMounts([]string{"/lib/modules:/lib/modules", "/lib/modules/6.18.64/kernel:/k:ro"}, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.shares) != 0 || len(plan.volumes) != 0 {
+		t.Errorf("shares %+v, volumes %+v", plan.shares, plan.volumes)
+	}
+	want := []guestspec.Mount{
+		{Kind: guestspec.MountModules, Target: "/k", ReadOnly: true, Source: "/lib/modules/6.18.64/kernel", Path: "/lib/modules/6.18.64/kernel"},
+		{Kind: guestspec.MountModules, Target: "/lib/modules", ReadOnly: true, Source: "/lib/modules", Path: "/lib/modules"},
+	}
+	if !reflect.DeepEqual(plan.mounts, want) {
+		t.Errorf("mounts\n got %+v\nwant %+v", plan.mounts, want)
 	}
 }
 

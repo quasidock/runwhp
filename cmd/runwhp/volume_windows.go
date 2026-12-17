@@ -68,6 +68,8 @@ func parseVolume(s, cwd string) (mountSpec, error) {
 	var err error
 	if pipe, ok := socketSource(src); ok {
 		m = mountSpec{kind: guestspec.MountSocket, source: src, pipe: pipe}
+	} else if mods, ok := modulesSource(src); ok {
+		m = mountSpec{kind: guestspec.MountModules, source: mods}
 	} else if isVolumeName(src) {
 		if err := volume.CheckName(src); err != nil {
 			return mountSpec{}, fmt.Errorf("-v %s: %w", s, err)
@@ -224,6 +226,10 @@ func parseMount(s, cwd string) (mountSpec, error) {
 			m.kind, m.source, m.pipe = guestspec.MountSocket, src, pipe
 			break
 		}
+		if mods, ok := modulesSource(src); ok && typ == "bind" {
+			m.kind, m.source = guestspec.MountModules, mods
+			break
+		}
 		if typ == "npipe" {
 			return bad("source %s is not a named pipe, such as //./pipe/docker_engine", src)
 		}
@@ -377,6 +383,19 @@ func socketSource(p string) (pipe string, ok bool) {
 		return `\\.\pipe\` + strings.ReplaceAll(name, "/", `\`), true
 	}
 	return "", false
+}
+
+// modulesSource reads a bind's source as the guest kernel's modules:
+// /lib/modules, or a path below it, as kind binds the host's for its nodes.
+// It is the one Linux path a bind takes, cleaned; ok is false for any
+// other.
+func modulesSource(p string) (string, bool) {
+	p = strings.ReplaceAll(p, `\`, "/")
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
+		return "", false
+	}
+	p = path.Clean(p)
+	return p, p == "/lib/modules" || strings.HasPrefix(p, "/lib/modules/")
 }
 
 // pipeExists reports whether something serves pipe now. Unlike
@@ -574,6 +593,9 @@ func (plan *mountPlan) add(specs ...mountSpec) error {
 		plan.seen[m.target] = true
 		gm := guestspec.Mount{Kind: m.kind, Target: m.target, ReadOnly: m.readOnly, NoCopy: m.noCopy, Options: m.options}
 		switch {
+		case m.kind == guestspec.MountModules:
+			// The guest's, which nothing writes.
+			gm.Source, gm.Path, gm.ReadOnly = m.source, m.source, true
 		case m.kind == guestspec.MountSocket:
 			// A socket is connected to, never written: read-only changes
 			// nothing but what inspect says.

@@ -426,6 +426,12 @@ const (
 	// connections reach the host's named pipe Pipe: init listens on it and
 	// carries each connection to the host over vsock; see PipePort.
 	MountSocket = "socket"
+	// MountModules is Path, /lib/modules or below it, in the guest
+	// kernel's modules, read-only, as a bind of the host's /lib/modules
+	// gives a container its kernel's: the guest has no module files
+	// (runwhp's kernel has no modules; another's come with --module), so
+	// it is an empty /lib/modules/RELEASE, or an empty directory below it.
+	MountModules = "modules"
 	// MountLayers is Path in the files of the guest's layers Layers,
 	// stacked as an image's are: a RUN --mount from= a stage or an image.
 	// Init finds whether it is a file.
@@ -506,7 +512,8 @@ type Mount struct {
 	// Layers are a MountLayers mount's layers, bottom first: their
 	// numbers among the guest's, Layers and then ExtraLayers.
 	Layers []int `json:"layerList,omitempty"`
-	// Path is the absolute path in a MountLayers mount's files it mounts.
+	// Path is the absolute path in a MountLayers mount's files it mounts,
+	// or the one a MountModules mount gives.
 	Path string `json:"path,omitempty"`
 	// Discard keeps what is written to a bind or MountLayers mount in the
 	// guest's memory, and throws it away with the guest: a RUN

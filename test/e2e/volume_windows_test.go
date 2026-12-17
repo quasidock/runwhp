@@ -322,6 +322,17 @@ func TestBindSources(t *testing.T) {
 	if !strings.Contains(r.stderr, "not an absolute Windows path") {
 		t.Errorf("stderr %q", r.stderr)
 	}
+
+	// /lib/modules, as kind binds it, is the guest kernel's, read-only;
+	// another Linux path stays refused.
+	expect(t, run(t, "-v", "/lib/modules:/lib/modules", "--mount", "type=bind,src=/lib/modules/x/kernel,dst=/k", alpine, "sh", "-c",
+		`[ "$(ls /lib/modules)" = "$(uname -r)" ] && echo release; ls -A /k; touch /lib/modules/x /k/x 2>/dev/null || echo read-only`),
+		"release\nread-only\n", 0)
+	r = run(t, "-v", "/lib:/lib2", alpine, "true")
+	expect(t, r, "", 125)
+	if !strings.Contains(r.stderr, "not an absolute Windows path") {
+		t.Errorf("stderr %q", r.stderr)
+	}
 }
 
 // TestBindManyFiles makes and lists a tree of many small files, which is
