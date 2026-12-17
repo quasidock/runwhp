@@ -76,13 +76,13 @@ func TestTraefik(t *testing.T) {
 	// Traefik takes 2 s between one configuration and the next: give it
 	// the time to route to h, as it must not.
 	time.Sleep(3 * time.Second)
-	if got := tr.sample("h.localhost", 5); !answeredBy(got, "404") {
+	if got := tr.sample("h.localhost", 5); !answeredBy(got, "HTTP 404") {
 		t.Errorf("an unhealthy container's route: %v", got)
 	}
 	d.dok("exec", "hc", "touch", "/tmp/ok")
-	tr.waitRoutes("h.localhost", "200")
+	tr.waitRoutes("h.localhost", "HTTP 200")
 	d.dok("exec", "hc", "rm", "/tmp/ok")
-	tr.waitRoutes("h.localhost", "404")
+	tr.waitRoutes("h.localhost", "HTTP 404")
 }
 
 // traefikCompose is Traefik and a whoami as a compose project, Traefik
@@ -197,8 +197,10 @@ func newTraefikClient(t *testing.T, addr string, state func() string) *traefikCl
 var whoamiHostname = regexp.MustCompile(`(?m)^Hostname: (\S+)`)
 
 // sample asks for host n times, and counts the answers: the whoami's
-// hostname that answered, the status code of any other answer, or
-// "error".
+// hostname that answered, "HTTP" and the status code of any other answer,
+// or "error". A whoami's hostname is its container's short ID, which can
+// be all digits, as 333631390334 was once: a bare status code would read
+// as one.
 func (tr *traefikClient) sample(host string, n int) map[string]int {
 	got := map[string]int{}
 	for range n {
@@ -215,7 +217,7 @@ func (tr *traefikClient) sample(host string, n int) map[string]int {
 		if m := whoamiHostname.FindSubmatch(body); resp.StatusCode == http.StatusOK && m != nil {
 			got[string(m[1])]++
 		} else {
-			got[strconv.Itoa(resp.StatusCode)]++
+			got["HTTP "+strconv.Itoa(resp.StatusCode)]++
 		}
 	}
 	return got
@@ -234,7 +236,7 @@ func (tr *traefikClient) waitReplicas(host string, n int) {
 	tr.t.Helper()
 	tr.wait(host, fmt.Sprintf("%d whoamis", n), func(got map[string]int) bool {
 		for k := range got {
-			if _, err := strconv.Atoi(k); err == nil || k == "error" {
+			if strings.HasPrefix(k, "HTTP ") || k == "error" {
 				return false
 			}
 		}
