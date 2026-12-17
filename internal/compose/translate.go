@@ -612,6 +612,9 @@ type Build struct {
 	Hosts      []string          // NAME:IP
 	Secrets    map[string]string // id, and the file that holds it
 	SSH        []string          // --ssh's specs: ID, or ID=PATH
+	// HostNetwork is build.network: host, and AllowNetworkHost the
+	// network.host entitlement, which RUN --network=host steps need.
+	HostNetwork, AllowNetworkHost bool
 	// Contexts are the named contexts, as --build-context values: an
 	// absolute directory, or docker-image://REF.
 	Contexts map[string]string
@@ -635,7 +638,7 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 		return nil
 	}
 	b := &Build{Context: bc.Context, Inline: bc.DockerfileInline, Target: bc.Target, NoCache: bc.NoCache, Pull: bc.Pull,
-		NoNetwork: bc.Network == "none", Labels: maps.Clone(map[string]string(bc.Labels)), Args: map[string]string{}, Secrets: map[string]string{}}
+		NoNetwork: bc.Network == "none", HostNetwork: bc.Network == "host", Labels: maps.Clone(map[string]string(bc.Labels)), Args: map[string]string{}, Secrets: map[string]string{}}
 	refuse := func(what string) { pr.refuse("service %q: build %s is not supported", s.Name, what) }
 	for _, k := range bc.SSH {
 		spec := k.ID
@@ -676,10 +679,21 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 	if n := bc.Network; n != "" && n != "default" && n != "host" && n != "none" {
 		refuse("network " + n)
 	}
+	// security.insecure is granted without asking.
+	var others []string
+	for _, e := range bc.Entitlements {
+		switch e {
+		case "network.host":
+			b.AllowNetworkHost = true
+		case "security.insecure":
+		default:
+			others = append(others, e)
+		}
+	}
 	for _, f := range []struct {
 		key string
 		set bool
-	}{{"cache_from", len(bc.CacheFrom) > 0}, {"entitlements", len(bc.Entitlements) > 0}, {"privileged", bc.Privileged},
+	}{{"cache_from", len(bc.CacheFrom) > 0}, {"entitlements", len(others) > 0}, {"privileged", bc.Privileged},
 		{"shm_size", bc.ShmSize != 0}, {"ulimits", len(bc.Ulimits) > 0}, {"isolation", bc.Isolation != ""},
 		{"provenance", bc.Provenance != ""}, {"sbom", bc.SBOM != ""}, {"no_cache_filter", len(bc.NoCacheFilter) > 0}} {
 		if f.set {

@@ -74,10 +74,13 @@ type buildArgs struct {
 	NoCache    bool              `json:"noCache,omitempty"`
 	Pull       bool              `json:"pull,omitempty"`
 	NoNetwork  bool              `json:"noNetwork,omitempty"`
-	Hosts      []string          `json:"hosts,omitempty"`
-	Memory     uint64            `json:"memory,omitempty"`
-	CPUs       int               `json:"cpus,omitempty"`
-	Quiet      bool              `json:"quiet,omitempty"`
+	// HostNetwork is networkmode=host: every RUN step on the host's
+	// network, RUN --network=host granted.
+	HostNetwork bool     `json:"hostNetwork,omitempty"`
+	Hosts       []string `json:"hosts,omitempty"`
+	Memory      uint64   `json:"memory,omitempty"`
+	CPUs        int      `json:"cpus,omitempty"`
+	Quiet       bool     `json:"quiet,omitempty"`
 	// Remote is a git or URL context to fetch, in place of the body's.
 	Remote string `json:"remote,omitempty"`
 	// Platform is the image's, as os/arch[/variant]; empty for the host's.
@@ -131,7 +134,9 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	switch q.Get("networkmode") {
-	case "", "default", "bridge", "host":
+	case "", "default", "bridge":
+	case "host":
+		a.HostNetwork = true
 	case "none":
 		a.NoNetwork = true
 	default:
@@ -258,7 +263,7 @@ func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Read
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
-	opts := rbuild.Options{Target: a.Target, NoCache: a.NoCache, NoNetwork: a.NoNetwork, Hosts: a.Hosts, Platform: plat,
+	opts := rbuild.Options{Target: a.Target, NoCache: a.NoCache, NoNetwork: a.NoNetwork, HostNetwork: a.HostNetwork, Hosts: a.Hosts, Platform: plat,
 		BuildArgs: map[string]string{}, Labels: map[string]string{}, Secrets: map[string]rbuild.Secret{}}
 	for k, v := range a.BuildArgs {
 		opts.BuildArgs[k] = v

@@ -297,6 +297,31 @@ services:
 	}
 }
 
+// TestTranslateBuildNetwork passes build.network: host on, and the
+// network.host entitlement; other entitlements are ignored, with a word.
+func TestTranslateBuildNetwork(t *testing.T) {
+	p, _ := project(t, map[string]string{"compose.yaml": `
+services:
+  host: {image: a, build: {context: ., network: host}}
+  allow: {image: b, build: {context: ., entitlements: [network.host, security.insecure]}}
+  other: {image: c, build: {context: ., entitlements: [device=x]}}
+`}, LoadOptions{})
+	var pr Problems
+	if b := TranslateBuild(p, p.Services["host"], &pr); !b.HostNetwork || b.AllowNetworkHost || b.NoNetwork {
+		t.Errorf("network host: %+v", b)
+	}
+	if b := TranslateBuild(p, p.Services["allow"], &pr); b.HostNetwork || !b.AllowNetworkHost {
+		t.Errorf("entitlement: %+v", b)
+	}
+	if len(pr.Warnings) != 0 {
+		t.Errorf("warnings %q", pr.Warnings)
+	}
+	TranslateBuild(p, p.Services["other"], &pr)
+	if !slices.Equal(pr.Warnings, []string{`service "other": build entitlements is ignored`}) {
+		t.Errorf("warnings %q", pr.Warnings)
+	}
+}
+
 // TestSharedNetworkMode translates network_mode service: and container:,
 // which joins no network of the project's.
 func TestSharedNetworkMode(t *testing.T) {

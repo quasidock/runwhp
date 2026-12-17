@@ -70,11 +70,18 @@ func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.Run
 		args = withShell(s.img, args)
 	}
 
-	network := !b.o.NoNetwork
+	network, host := !b.o.NoNetwork, b.o.HostNetwork && !b.o.NoNetwork
 	switch instructions.GetNetwork(c) {
 	case instructions.NetworkNone:
-		network = false
-	case instructions.NetworkDefault, instructions.NetworkHost:
+		network, host = false, false
+	case instructions.NetworkHost:
+		// As BuildKit: the step needs the network.host entitlement, which
+		// --network host grants too.
+		if !b.o.HostNetwork && !b.o.AllowNetworkHost {
+			return ErrNetworkHost
+		}
+		network, host = true, true
+	case instructions.NetworkDefault:
 	default:
 		return fmt.Errorf("RUN --network=%s is not supported by runwhp build", instructions.GetNetwork(c))
 	}
@@ -86,7 +93,11 @@ func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.Run
 	}
 
 	env := s.env.list()
-	key := []string{"run", "user=" + s.img.Config.User, "cwd=" + workdirOf(s.img), "network=" + strconv.FormatBool(network)}
+	netKey := strconv.FormatBool(network)
+	if host {
+		netKey = "host"
+	}
+	key := []string{"run", "user=" + s.img.Config.User, "cwd=" + workdirOf(s.img), "network=" + netKey}
 	key = append(key, env...)
 	for _, h := range b.o.Hosts {
 		key = append(key, "host="+h)
@@ -122,7 +133,7 @@ func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.Run
 		},
 		Run: &Process{
 			Args: args, Env: env, Cwd: workdirOf(s.img), User: s.img.Config.User, Hostname: Hostname,
-			Network: network, Hosts: b.o.Hosts, Mounts: mounts, Output: v,
+			Network: network, HostNetwork: host, Hosts: b.o.Hosts, Mounts: mounts, Output: v,
 		},
 	}
 	cached, err := b.layerStep(ctx, s, msg, key, step)

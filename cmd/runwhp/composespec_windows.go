@@ -193,7 +193,8 @@ func buildRequestOf(ctx context.Context, root string, b *compose.Build, noCache,
 	if err != nil {
 		return buildRequest{}, nil, err
 	}
-	opts := build.Options{Target: b.Target, NoCache: b.NoCache || noCache, NoNetwork: b.NoNetwork, Hosts: b.Hosts, Platform: plat,
+	opts := build.Options{Target: b.Target, NoCache: b.NoCache || noCache, NoNetwork: b.NoNetwork, HostNetwork: b.HostNetwork,
+		AllowNetworkHost: b.AllowNetworkHost, Hosts: b.Hosts, Platform: plat,
 		BuildArgs: b.Args, Labels: b.Labels, Secrets: map[string]build.Secret{}}
 	if opts.Labels == nil {
 		opts.Labels = map[string]string{}

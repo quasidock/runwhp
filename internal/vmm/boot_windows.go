@@ -534,8 +534,11 @@ func containerSpec(cfg *container.Config, storage *containerStorage, scratch, ke
 		spec.Networks, spec.Resolv, spec.HostnameAddrs = network.specs, network.resolv, network.hostnameAddrs
 		if network.host != nil {
 			// A build step's loopback reaches the host's too, but it
-			// publishes nothing.
+			// publishes nothing, and its hosts file is BuildKit's.
 			spec.HostNetwork = &guestspec.HostNetwork{Redirect: true, Publish: !spec.StepEnd}
+			if spec.StepEnd {
+				spec.HostnameAddrs = nil
+			}
 		}
 	}
 	if storage.emulator {

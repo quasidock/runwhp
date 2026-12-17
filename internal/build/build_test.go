@@ -432,6 +432,49 @@ RUN --mount=type=ssh,id=nope --mount=type=ssh --mount=type=ssh,id=other,target=/
 	}
 }
 
+// TestRunHostNetwork runs RUN --network=host steps on the host's network
+// only when granted, as BuildKit does: --network host runs every step
+// there, --allow network.host the flagged ones, and --network=none still
+// takes a step off. A host step's key is its own.
+func TestRunHostNetwork(t *testing.T) {
+	df := dockerfile("FROM alpine:3.20\nRUN --network=host echo h\nRUN echo d\nRUN --network=none echo n\n")
+	_, err := Build(context.Background(), newFakeWorker(), newMemCache(), Options{Dockerfile: df, Now: clock()})
+	if !errors.Is(err, ErrNetworkHost) || !strings.Contains(err.Error(), "network.host is not allowed") {
+		t.Errorf("not granted: %v", err)
+	}
+	type net struct{ network, host bool }
+	for _, c := range []struct {
+		name string
+		o    Options
+		want []net
+	}{
+		{"--allow network.host", Options{AllowNetworkHost: true}, []net{{true, true}, {true, false}, {false, false}}},
+		{"--network host", Options{HostNetwork: true}, []net{{true, true}, {true, true}, {false, false}}},
+		{"--network none", Options{NoNetwork: true, AllowNetworkHost: true}, []net{{true, true}, {false, false}, {false, false}}},
+	} {
+		w := newFakeWorker()
+		c.o.Dockerfile = df
+		run(t, w, newMemCache(), c.o)
+		var got []net
+		for _, s := range w.steps {
+			got = append(got, net{s.Run.Network, s.Run.HostNetwork})
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: steps' networks %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	// A step run on the host's network is not the default network's.
+	w, cache := newFakeWorker(), newMemCache()
+	plain := dockerfile("FROM alpine:3.20\nRUN echo d\n")
+	run(t, w, cache, Options{Dockerfile: plain})
+	run(t, w, cache, Options{Dockerfile: plain, HostNetwork: true})
+	run(t, w, cache, Options{Dockerfile: plain, HostNetwork: true})
+	if w.count() != 2 {
+		t.Errorf("%d steps run, want 2: the host one apart, then cached", w.count())
+	}
+}
+
 // TestOnBuild runs a base image's triggers, and clears them.
 func TestOnBuild(t *testing.T) {
 	w := newFakeWorker()

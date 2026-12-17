@@ -58,6 +58,10 @@ const historyComment = "buildkit.dockerfile.v0"
 // names another, and its steps' BUILDPLATFORM.
 var hostPlatform = platform.Default
 
+// ErrNetworkHost fails a RUN --network=host step that was not granted the
+// host's network, in BuildKit's words.
+var ErrNetworkHost = errors.New("network.host is not allowed")
+
 // DefaultPath is the PATH an image without one gets, as BuildKit gives it.
 const DefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -76,6 +80,11 @@ type Options struct {
 	Labels map[string]string
 	// NoNetwork leaves RUN steps without a network, as --network none.
 	NoNetwork bool
+	// HostNetwork runs every RUN step on the host's network, as --network
+	// host, and grants RUN --network=host.
+	HostNetwork bool
+	// AllowNetworkHost grants RUN --network=host, as --allow network.host.
+	AllowNetworkHost bool
 	// Hosts are --add-host's NAME:IP entries.
 	Hosts []string
 	// Secrets are --secret's, by id.
@@ -165,9 +174,12 @@ type Process struct {
 	Cwd, User string
 	Hostname  string
 	Network   bool
-	Hosts     []string
-	Mounts    []Mount
-	Output    io.Writer
+	// HostNetwork, with Network, sends the step's loopback to the host's,
+	// as a host-network container's.
+	HostNetwork bool
+	Hosts       []string
+	Mounts      []Mount
+	Output      io.Writer
 }
 
 // Mount is one of a RUN step's mounts.

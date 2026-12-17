@@ -39,7 +39,11 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
   -q, --quiet            print only the image ID
       --iidfile FILE     write the image ID to FILE
       --network MODE     RUN steps' network: default (runwhp's user
-                         network), host (the same) or none
+                         network), host (whose localhost is the host's)
+                         or none
+      --allow network.host
+                         let RUN --network=host steps run on the host's
+                         network (repeatable)
       --add-host NAME:IP add an /etc/hosts entry to RUN steps (repeatable)
       --label K=V        set a label on the image (repeatable)
       --secret id=ID[,src=FILE|,env=VAR]
@@ -66,9 +70,27 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
       --debug            the guests' kernel consoles and runwhp's steps
 `
 
+// buildEntitlements reads --allow's entitlements, each comma-separated, as
+// buildx does: whether network.host is among them. security.insecure is
+// taken, as runwhp grants RUN --security=insecure without it.
+func buildEntitlements(allow []string) (networkHost bool, err error) {
+	for _, a := range allow {
+		for e := range strings.SplitSeq(a, ",") {
+			switch e = strings.TrimSpace(e); e {
+			case "network.host":
+				networkHost = true
+			case "security.insecure":
+			default:
+				return false, fmt.Errorf("invalid value %s: unknown entitlement %s", a, e)
+			}
+		}
+	}
+	return networkHost, nil
+}
+
 func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlags("build", buildUsage)
-	var tags, buildArgs, hosts, labels, secrets, sshs, contexts, outputs listFlag
+	var tags, buildArgs, hosts, labels, secrets, sshs, contexts, outputs, allow listFlag
 	fs.Var(&tags, "t", "")
 	fs.Var(&tags, "tag", "")
 	file := fs.String("f", "", "")
@@ -81,6 +103,7 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.BoolVar(quiet, "quiet", false, "")
 	iidfile := fs.String("iidfile", "", "")
 	network := fs.String("network", "default", "")
+	fs.Var(&allow, "allow", "")
 	fs.Var(&hosts, "add-host", "")
 	fs.Var(&labels, "label", "")
 	fs.Var(&secrets, "secret", "")
@@ -118,17 +141,24 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		errorf("%v", err)
 		return 1
 	}
-	var noNetwork bool
+	var noNetwork, hostNetwork bool
 	switch *network {
-	case "default", "user", "host", "":
+	case "default", "user", "":
+	case "host":
+		hostNetwork = true
 	case "none":
 		noNetwork = true
 	default:
 		errorf("--network %s: want default, host or none", *network)
 		return 2
 	}
-	opts := build.Options{Target: *target, NoCache: *noCache, NoNetwork: noNetwork, Hosts: hosts, Platform: targetPlatform,
-		BuildArgs: map[string]string{}, Labels: map[string]string{}, Secrets: map[string]build.Secret{}}
+	allowHost, err := buildEntitlements(allow)
+	if err != nil {
+		errorf("%v", err)
+		return 2
+	}
+	opts := build.Options{Target: *target, NoCache: *noCache, NoNetwork: noNetwork, HostNetwork: hostNetwork, AllowNetworkHost: allowHost,
+		Hosts: hosts, Platform: targetPlatform, BuildArgs: map[string]string{}, Labels: map[string]string{}, Secrets: map[string]build.Secret{}}
 	for _, a := range buildArgs {
 		k, v, ok := strings.Cut(a, "=")
 		if !ok {

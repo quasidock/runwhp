@@ -282,6 +282,9 @@ func (v *VM) process(cfg *container.Config, p *Process) error {
 		cfg.Hostname = p.Hostname
 	}
 	cfg.Network = p.Network
+	if p.Network && p.HostNetwork {
+		cfg.NetworkMode = container.NetworkHost
+	}
 	cfg.HideMountPoints = true
 	cfg.Confine() // as BuildKit runs a step
 	for _, h := range p.Hosts {
