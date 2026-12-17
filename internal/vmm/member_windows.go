@@ -290,9 +290,14 @@ func dialHost(ctx context.Context, root, hostID string, req container.Request, j
 		if errors.Is(err, container.ErrNotRunning) {
 			err = hostDown{err}
 		}
-		// A host that is no more will not run again.
-		if !jo.waitHost || !isHostDown(err) || hostRemoved(jo.store, hostID) {
+		if !jo.waitHost || !isHostDown(err) {
 			return nil, nil, nil, err
+		}
+		// A host that is no more will not run again. Removed since its
+		// record was read, as a delete -f stops it and then removes it,
+		// it is said to be gone, not stopped.
+		if hostRemoved(jo.store, hostID) {
+			return nil, nil, nil, hostDown{container.HostGone(hostID)}
 		}
 		select {
 		case <-ctx.Done():
