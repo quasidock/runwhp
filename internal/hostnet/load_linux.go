@@ -183,14 +183,29 @@ func Prepare(p Params, track, redirect bool) (l *Loaded, err error) {
 // Attach attaches the programs to the cgroup at path: every process in it
 // and below it is covered, those already there included.
 func (l *Loaded) Attach(path string) error {
-	cg, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	cg, err := OpenCgroup(path)
 	if err != nil {
-		return &os.PathError{Op: "open", Path: path, Err: err}
+		return err
 	}
 	defer unix.Close(cg)
+	return l.AttachFD(cg, path)
+}
+
+// OpenCgroup opens the cgroup at path, for AttachFD.
+func OpenCgroup(path string) (int, error) {
+	cg, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return cg, nil
+}
+
+// AttachFD attaches the programs to the cgroup open as cg, which errors
+// call name.
+func (l *Loaded) AttachFD(cg int, name string) error {
 	for _, pr := range l.progs {
 		if err := attach(cg, pr.fd, pr.attach); err != nil {
-			return fmt.Errorf("attaching BPF program %s to %s: %w", pr.name, path, err)
+			return fmt.Errorf("attaching BPF program %s to %s: %w", pr.name, name, err)
 		}
 	}
 	return nil

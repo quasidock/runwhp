@@ -93,6 +93,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	defer close(stopGrowth)
 	go watchGrowth(ctl, mem, stopGrowth)
 	stamp("limits set")
+	waitHostNet()
 	if err := waitConfinement(); err != nil {
 		return guestspec.Status{}, fail(guestspec.ExitRuntime, "%v", err)
 	}

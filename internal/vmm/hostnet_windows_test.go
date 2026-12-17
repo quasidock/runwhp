@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/netstack"
 )
 
 // freePort is a TCP port free on 127.0.0.1 a moment ago.
@@ -21,6 +22,32 @@ func freePort(t *testing.T) uint16 {
 	}
 	defer ln.Close()
 	return uint16(ln.Addr().(*net.TCPAddr).Port)
+}
+
+// Without addresses, ports are published on the default ones, found with
+// the first port.
+func TestHostPortsDefaultAddresses(t *testing.T) {
+	h := newHostPorts(nil, nil, t.Logf)
+	defer h.close()
+	port := freePort(t)
+	h.deliver(&guestspec.ListenChange{Add: []guestspec.Listener{{Proto: "tcp", Port: port}}})
+	for deadline := time.Now().Add(5 * time.Second); fmt.Sprint(h.published()) != fmt.Sprintf("[{tcp %d}]", port); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("published %v", h.published())
+		}
+	}
+	h.mu.Lock()
+	addrs := fmt.Sprint(h.addrs)
+	h.mu.Unlock()
+	want, _ := netstack.DefaultPublishAddresses()
+	if addrs != fmt.Sprint(want) {
+		t.Errorf("published on %s, want %v", addrs, want)
+	}
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
 }
 
 // Ports init reports are published on the same ports as they come, and

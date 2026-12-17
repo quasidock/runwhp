@@ -28,6 +28,8 @@ const maxHostPorts = 1024
 // the container's own, and the log says why: Docker on Linux fails the
 // container's bind instead.
 type hostPorts struct {
+	// addrs are where ports are published: if nil, the default publish
+	// addresses, found as the first port is.
 	addrs  []netip.Addr
 	target *netstack.Stack
 	logf   func(string, ...any)
@@ -109,6 +111,14 @@ func (h *hostPorts) apply(c *guestspec.ListenChange) {
 				h.warnf("host network: %s stays the container's own, as do others after it: the container has %d ports published, as many as it can", listenerName(l), maxHostPorts)
 			}
 			continue
+		}
+		if h.addrs == nil {
+			addrs, err := netstack.DefaultPublishAddresses()
+			if err != nil {
+				h.warnf("host network: %v", err)
+				return
+			}
+			h.addrs = addrs
 		}
 		if h.pub == nil {
 			pub, err := netstack.Publish(nil, h.logf)

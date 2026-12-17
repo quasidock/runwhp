@@ -48,16 +48,32 @@ func prepareHostNet(spec *guestspec.Spec) {
 	}
 	h := &hostNetLoad{done: make(chan struct{})}
 	hostNetLoading = h
+	var p hostnet.Params
+	if p.Gateway, h.guest, h.err = hostNetAddrs(spec.Networks); h.err != nil {
+		close(h.done)
+		return
+	}
 	go func() {
 		defer close(h.done)
 		start := time.Now()
-		var p hostnet.Params
-		if p.Gateway, h.guest, h.err = hostNetAddrs(spec.Networks); h.err != nil {
-			return
-		}
 		h.l, h.err = hostnet.Prepare(p, hn.Publish, hn.Redirect)
 		h.took = time.Since(start)
 	}()
+}
+
+// hostNetAttached is closed once the programs are attached to the pod's
+// cgroup, or have failed to be: the container's process starts after.
+var hostNetAttached chan struct{}
+
+// waitHostNet waits for the programs, before the container's process
+// starts.
+func waitHostNet() {
+	if hostNetAttached == nil {
+		return
+	}
+	t := time.Now()
+	<-hostNetAttached
+	debugf("waited %v for the host network's programs", time.Since(t))
 }
 
 // hostNetAddrs are the gateway's and the guest's IPv4 addresses on the
@@ -99,26 +115,51 @@ func ephemeralPorts() (low, high uint16) {
 	return uint16(l), uint16(h)
 }
 
-// startHostNet attaches the programs to the pod's cgroup, once loaded,
-// before the container's root hides the hierarchy, and, with Publish, has
-// the host's connections to a port reach a listener on loopback, and starts
+// startHostNet opens the pod's cgroup and, with Publish, has the host's
+// connections to a port reach a listener on loopback, before the
+// container's root hides the hierarchy and /proc/sys; then, while the
+// container starts, attaches the programs, once loaded, and starts
 // reporting the ports the container listens on.
 func startHostNet(spec *guestspec.Spec, ctl *controller) {
 	h := hostNetLoading
 	if h == nil {
 		return
 	}
-	<-h.done
-	err := h.err
-	if err == nil && pod == nil {
-		err = errors.New("the pod has no cgroup")
-	}
-	if err == nil {
-		err = h.l.Attach(podCgroupDir)
-	}
 	// Without the default link's addresses there is nothing to publish
 	// through.
 	publish := spec.HostNetwork.Publish && h.guest.IsValid()
+	if publish {
+		dev := cmp.Or(spec.Networks[0].Name, "eth0")
+		if err := os.WriteFile("/proc/sys/net/ipv4/conf/"+dev+"/route_localnet", []byte("1"), 0); err != nil {
+			logf("host network: route_localnet on %s: %v; ports the container listens on at 127.0.0.1 alone are not reached", dev, err)
+		}
+		// The DNAT rules come later, as the container listens.
+		growConntrack()
+	}
+	cg, err := -1, error(nil)
+	if pod == nil {
+		err = errors.New("the pod has no cgroup")
+	} else {
+		cg, err = hostnet.OpenCgroup(podCgroupDir)
+	}
+	hostNetAttached = make(chan struct{})
+	go attachHostNet(h, cg, err, publish, ctl)
+}
+
+// attachHostNet attaches the loaded programs to the cgroup open as cg,
+// unless err, and starts reporting the ports the container listens on.
+func attachHostNet(h *hostNetLoad, cg int, err error, publish bool, ctl *controller) {
+	defer close(hostNetAttached)
+	<-h.done
+	if err == nil {
+		err = h.err
+	}
+	if err == nil {
+		err = h.l.AttachFD(cg, podCgroupDir)
+	}
+	if cg >= 0 {
+		unix.Close(cg)
+	}
 	if err != nil {
 		if h.l != nil {
 			h.l.Close()
@@ -135,13 +176,6 @@ func startHostNet(spec *guestspec.Spec, ctl *controller) {
 	if !publish {
 		return
 	}
-	dev := cmp.Or(spec.Networks[0].Name, "eth0")
-	if err := os.WriteFile("/proc/sys/net/ipv4/conf/"+dev+"/route_localnet", []byte("1"), 0); err != nil {
-		logf("host network: route_localnet on %s: %v; ports the container listens on at 127.0.0.1 alone are not reached", dev, err)
-	}
-	// Now, while /proc/sys is init's: the DNAT rules come later, as the
-	// container listens.
-	growConntrack()
 	t := &listenTracker{guest: h.guest, send: func(c *guestspec.ListenChange) { ctl.send(guestspec.Event{Listen: c}) }}
 	if err != nil {
 		go pollListeners(t)

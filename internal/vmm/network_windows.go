@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -176,10 +177,14 @@ func openNetwork(root string, cfg *container.Config, devices, deferPorts bool, l
 	var hostAddrs []netip.Addr
 	if cfg.HostNetwork() {
 		// The guest's loopback reaches the host's through the gateway,
-		// and the ports it listens on are published as it does.
-		var err error
-		if hostAddrs, err = netstack.DefaultPublishAddresses(); err != nil {
-			return nil, err
+		// and the ports it listens on are published as it does. The
+		// default addresses wait for the first port: their IPv6 probe
+		// opens the process's first socket, a millisecond of the boot.
+		if strings.TrimSpace(os.Getenv(netstack.PublishAddressEnv)) != "" {
+			var err error
+			if hostAddrs, err = netstack.DefaultPublishAddresses(); err != nil {
+				return nil, err
+			}
 		}
 		sc.HostGateway, sc.Publish = true, nil
 	}
