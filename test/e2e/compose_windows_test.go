@@ -576,7 +576,7 @@ func TestComposeRefusals(t *testing.T) {
 	p := newComposeProject(t, s, map[string]string{
 		"refused.yaml": composeFile(t, `name: e2eref
 services:
-  host: {image: "%ALPINE%", network_mode: host}
+  ipc: {image: "%ALPINE%", ipc: host}
   sctp: {image: "%ALPINE%", ports: ["132:132/sctp"]}
   ok: {image: "%ALPINE%", cap_add: [NET_ADMIN, SYS_BOOT]}
 `),
@@ -592,7 +592,7 @@ services:
 `),
 	})
 	r := p.run("-f", "refused.yaml", "up", "-d")
-	for _, want := range []string{`runwhp: service "host": network_mode host is not supported`, `runwhp: service "sctp": port 132/sctp cannot be published`,
+	for _, want := range []string{`runwhp: service "ipc": ipc host is not supported`, `runwhp: service "sctp": port 132/sctp cannot be published`,
 		`runwhp: compose: warning: service "ok": cap_add SYS_BOOT is ignored`} {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("no %q in:\n%s", want, r.stderr)

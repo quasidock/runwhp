@@ -224,7 +224,7 @@ func TestDockerRun(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--network", "host"}, "--network host"},
+		{[]string{"--pid", "host"}, "--pid host"},
 		{[]string{"--ip6", "fd5e::9"}, "user-specified IP address is supported on user-defined networks only"},
 		{[]string{"-p", "132:132/sctp"}, "sctp ports cannot be published"},
 		{[]string{"--cap-add", "SYS_BOOT"}, "--cap-add SYS_BOOT"},
