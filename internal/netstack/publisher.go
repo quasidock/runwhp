@@ -14,8 +14,10 @@ import (
 // datagrams, to its target, the stack of the network the container is
 // reached through, which may change while the container runs, as its
 // networks do. With no target, connections are closed and datagrams
-// dropped.
+// dropped. Ports can be added and removed as it serves, as a container
+// on the host's network listens and stops.
 type Publisher struct {
+	mu     sync.Mutex // guards ports and socks, and closed's change
 	ports  []Port
 	socks  []publishedSocket
 	target atomic.Pointer[Stack]
@@ -36,7 +38,16 @@ func Publish(ports []Port, logf func(string, ...any)) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Publisher{ports: ports, socks: socks, logf: logf}
+	p := &Publisher{logf: logf}
+	p.serve(ports, socks)
+	return p, nil
+}
+
+// serve keeps ports, bound to socks, and serves them; it runs with p.mu
+// held, or before p is shared.
+func (p *Publisher) serve(ports []Port, socks []publishedSocket) {
+	p.ports = append(p.ports, ports...)
+	p.socks = append(p.socks, socks...)
 	p.wg.Add(len(socks))
 	for i, s := range socks {
 		if s.pc != nil {
@@ -45,7 +56,49 @@ func Publish(ports []Port, logf func(string, ...any)) (*Publisher, error) {
 			go p.serveTCP(s.ln, ports[i].Guest)
 		}
 	}
-	return p, nil
+}
+
+// Add opens a host socket for each of ports, as Publish opens its own, and
+// serves them through the target: all of them, or, if one cannot be
+// published, none, the error saying which and why. It gives the ports as
+// bound, as Ports does.
+func (p *Publisher) Add(ports []Port) ([]Port, error) {
+	socks, err := listenPublished(ports)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed.Load() {
+		for _, s := range socks {
+			s.close()
+		}
+		return nil, net.ErrClosed
+	}
+	p.serve(ports, socks)
+	return bound(ports, socks), nil
+}
+
+// Remove closes the host sockets of the ports published for the guest's
+// port guest over proto, "tcp" or "udp", and gives them, as bound.
+// Connections and flows they carried go on until they end.
+func (p *Publisher) Remove(guest uint16, proto string) []Port {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var gone []Port
+	ports, socks := p.ports[:0], p.socks[:0]
+	for i, port := range p.ports {
+		if port.Guest != guest || port.Protocol() != proto {
+			ports, socks = append(ports, port), append(socks, p.socks[i])
+			continue
+		}
+		gone = append(gone, bound([]Port{port}, p.socks[i:i+1])...)
+		p.socks[i].close()
+	}
+	clear(p.ports[len(ports):])
+	clear(p.socks[len(socks):])
+	p.ports, p.socks = ports, socks
+	return gone
 }
 
 // SetTarget has the ports reach the guest through s from now on, or
@@ -62,9 +115,17 @@ func (p *Publisher) Ports() []Port {
 	if p == nil {
 		return nil
 	}
-	ps := make([]Port, 0, len(p.socks))
-	for i, sock := range p.socks {
-		port := p.ports[i]
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return bound(p.ports, p.socks)
+}
+
+// bound is ports as socks are bound: a random port has the host port the
+// system gave it.
+func bound(ports []Port, socks []publishedSocket) []Port {
+	ps := make([]Port, 0, len(socks))
+	for i, sock := range socks {
+		port := ports[i]
 		if n := sock.port(); n != 0 {
 			port.Host = netip.AddrPortFrom(port.Host.Addr(), n)
 		}
@@ -79,10 +140,12 @@ func (p *Publisher) Close() {
 		return
 	}
 	p.once.Do(func() {
+		p.mu.Lock()
 		p.closed.Store(true)
 		for _, s := range p.socks {
 			s.close()
 		}
+		p.mu.Unlock()
 		p.wg.Wait()
 	})
 }
