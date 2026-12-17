@@ -640,7 +640,9 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		return nil, err
 	}
 	for _, w := range network.warnings {
-		fmt.Fprintf(out, "WARNING: %s\n", w)
+		if out != nil {
+			fmt.Fprintf(out, "WARNING: %s\n", w)
+		}
 	}
 	if network.mode == container.NetworkHost {
 		// As runc refuses them in the host's namespace; here they would

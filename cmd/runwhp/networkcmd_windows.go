@@ -382,6 +382,9 @@ func inspectNetwork(root string, store *network.Store, n *network.Network) netwo
 				continue
 			}
 			e := networkEndpoint{Name: c.Name}
+			if n.Name == network.Host {
+				e.EndpointID = endpointID(c.ID)
+			}
 			if n.Name == network.User {
 				e.MacAddress = netswitch.MACString(netstack.GuestMAC)
 				e.IPv4Address = netip.PrefixFrom(netstack.Guest, netstack.Subnet.Bits()).String()

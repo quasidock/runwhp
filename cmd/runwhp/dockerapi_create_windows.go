@@ -125,6 +125,10 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.network, err = networkFromCreate(cfg, hc, req.NetworkingConfig); err != nil {
 		return s, nil, err
 	}
+	if string(hc.NetworkMode) == network.Host && len(s.network.publish) > 0 {
+		// Docker's daemon's words, which planHostNetwork's warning repeats.
+		warn("Published ports are discarded when using host network mode")
+	}
 	if s.mounts, err = mountsFromCreate(cfg, hc); err != nil {
 		return s, nil, err
 	}
@@ -226,20 +230,17 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 	if cfg.NetworkDisabled {
 		mode = "none"
 	}
-	switch {
-	case mode == "host":
-		return networkRequest{}, badRequest("--network host is not supported: each container has a VM, and a network, of its own")
-	case mode == container.NetworkContainerPrefix:
+	if mode == container.NetworkContainerPrefix {
 		return networkRequest{}, badRequest("invalid network mode: invalid container format container:<name|id>")
 	}
 	var endpoints map[string]*dnetwork.EndpointSettings
 	if nc != nil {
 		endpoints = nc.EndpointsConfig
 	}
-	if strings.HasPrefix(mode, container.NetworkContainerPrefix) {
-		// The container shares another's network: Docker's daemon looks
-		// only at the endpoint named as the mode, and ignores others and a
-		// MAC address.
+	if strings.HasPrefix(mode, container.NetworkContainerPrefix) || mode == network.Host {
+		// The container shares another's network, or the host's: Docker's
+		// daemon looks only at the endpoint named as the mode, and ignores
+		// others and a MAC address.
 		want := "name=" + mode
 		if e := endpoints[mode]; e != nil {
 			if len(e.Aliases) > 0 {

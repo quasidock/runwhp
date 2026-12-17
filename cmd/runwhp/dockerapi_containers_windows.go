@@ -324,7 +324,9 @@ func portMaps(c *container.Container) (bindings, ports dnetwork.PortMap) {
 		}
 		bindings[port] = append(bindings[port], b)
 	}
-	if !c.State.Active() {
+	if !c.State.Active() || c.Config.HostNetwork() {
+		// One on the host's network has none, as with Docker: its ports
+		// are the host's.
 		return bindings, ports
 	}
 	for _, e := range c.Config.Expose {
@@ -357,6 +359,15 @@ func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.End
 	if _, shared := cfg.NetworkContainer(); shared {
 		return out // the other container's are its, as Docker lists none
 	}
+	if cfg.HostNetwork() {
+		// The host's network, with no address of its own.
+		e := &dnetwork.EndpointSettings{NetworkID: network.Builtin(network.Host).ID}
+		if c.State.Active() {
+			e.EndpointID = endpointID(c.ID)
+		}
+		out[network.Host] = e
+		return out
+	}
 	if len(cfg.Networks) == 0 {
 		if !cfg.Network {
 			out["none"] = &dnetwork.EndpointSettings{NetworkID: network.Builtin(network.None).ID}
@@ -367,8 +378,7 @@ func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.End
 		if c.State.Active() {
 			e.Gateway, e.IPAddress, e.IPPrefixLen = netstack.Gateway, netstack.Guest, netstack.Subnet.Bits()
 			e.MacAddress = dnetwork.HardwareAddr(netstack.GuestMAC[:])
-			sum := sha256.Sum256([]byte("runwhp-endpoint-" + c.ID))
-			e.EndpointID = hex.EncodeToString(sum[:])
+			e.EndpointID = endpointID(c.ID)
 		}
 		out["bridge"] = e
 		return out
@@ -395,6 +405,12 @@ func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.End
 		out[name] = e
 	}
 	return out
+}
+
+// endpointID is the ID of a container's endpoint on a built-in network.
+func endpointID(id string) string {
+	sum := sha256.Sum256([]byte("runwhp-endpoint-" + id))
+	return hex.EncodeToString(sum[:])
 }
 
 func parseMAC(s string) (dnetwork.HardwareAddr, error) {

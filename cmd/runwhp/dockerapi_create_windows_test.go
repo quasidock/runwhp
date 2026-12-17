@@ -288,7 +288,10 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 		}, "SCMP_ACT_NOTIFY is not supported"},
 		{"cap-add", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NET_ADMIN", "SYS_BOOT"} }, "--cap-add SYS_BOOT"},
 		{"an unknown capability", func(r *dcontainer.CreateRequest) { r.HostConfig.CapAdd = []string{"NOPE"} }, `unknown capability: "CAP_NOPE"`},
-		{"host network", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "host" }, "--network host"},
+		{"host network alias", func(r *dcontainer.CreateRequest) {
+			r.HostConfig.NetworkMode = "host"
+			r.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{"host": {Aliases: []string{"a"}}}}
+		}, "invalid config for network host: invalid endpoint settings:\nnetwork-scoped aliases are only supported for user-defined networks"},
 		{"container network without a name", func(r *dcontainer.CreateRequest) { r.HostConfig.NetworkMode = "container:" }, "invalid network mode: invalid container format container:<name|id>"},
 		{"container network alias", func(r *dcontainer.CreateRequest) {
 			r.HostConfig.NetworkMode = "container:x"
@@ -384,6 +387,45 @@ func TestSpecFromCreateSharedNetwork(t *testing.T) {
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
 		}
+	}
+}
+
+// A container on the host's network: Docker's daemon looks at the host's
+// endpoint alone, and discards published ports, saying so.
+func TestSpecFromCreateHostNetwork(t *testing.T) {
+	root := t.TempDir()
+	req := createRun(t)
+	req.HostConfig.NetworkMode = "host"
+	req.HostConfig.PortBindings = dnetwork.PortMap{dnetwork.MustParsePort("80/tcp"): {{HostPort: "8080"}}}
+	req.HostConfig.DNS = []netip.Addr{netip.MustParseAddr("1.1.1.1")}
+	req.HostConfig.ExtraHosts = []string{"x:1.2.3.4"}
+	req.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
+		"front": {Aliases: []string{"a"}},
+		"host":  {},
+	}}
+	s, warnings, err := specFromCreate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(warnings) != "[Published ports are discarded when using host network mode]" {
+		t.Errorf("warnings %q", warnings)
+	}
+	n, err := planNetwork(root, s.network)
+	if err != nil || n.mode != "host" || !n.enabled || len(n.networks) != 0 || n.publish != nil || len(n.hosts) != 1 || len(n.dns.servers) != 1 {
+		t.Errorf("planned %+v, %v", n, err)
+	}
+	req.HostConfig.PortBindings = nil
+	if _, warnings, err := specFromCreate(req); err != nil || len(warnings) != 0 {
+		t.Errorf("without ports: %q, %v", warnings, err)
+	}
+	req.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
+		"host": {IPAMConfig: &dnetwork.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.17.0.99")}}}}
+	s, _, err = specFromCreate(req)
+	if err == nil {
+		_, err = planNetwork(root, s.network)
+	}
+	if err == nil || !strings.Contains(err.Error(), "invalid config for network host: invalid endpoint settings:\n* user-specified IP address is supported on user-defined networks only") {
+		t.Errorf("--ip: %v", err)
 	}
 }
 
