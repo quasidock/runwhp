@@ -452,7 +452,8 @@ services:
   shares: {image: a, network_mode: "service:host"}
   dev: {image: a, devices: ["/dev/sda:/dev/sda"]}
   gpu: {image: a, gpus: all}
-  vf: {image: a, volumes_from: [dev]}
+  vf: {image: a, volumes_from: [dev, "pid:ro", "container:outside", "container:other:rw"]}
+
   pid: {image: a, pid: host}
   sctp: {image: a, ports: ["132:132/sctp"]}
   range: {image: a, ports: ["8000-8001:80-81"]}
@@ -487,7 +488,7 @@ secrets:
 
 		`service "dev": devices is not supported`,
 		`service "gpu": gpus is not supported`,
-		`service "vf": volumes_from is not supported`,
+
 		`service "pid": pid host is not supported`,
 
 		`service "sctp": port 132/sctp cannot be published: runwhp publishes TCP and UDP ports`,
@@ -509,6 +510,9 @@ secrets:
 	}
 	if c := Translate(p, p.Services["six"], &Problems{}); len(c.Networks) != 1 || c.Networks[0].IPv6 != "fd00:6::9" {
 		t.Errorf("ipv6_address: %+v", c.Networks)
+	}
+	if c := Translate(p, p.Services["vf"], &Problems{}); !reflect.DeepEqual(c.VolumesFrom, []string{"myapp_x-dev-1", "myapp_x-pid-1:ro", "outside", "other:rw"}) {
+		t.Errorf("volumes_from: %q", c.VolumesFrom)
 	}
 	// compose-go makes a range of ports single ones, which runwhp takes.
 	r := Translate(p, p.Services["range"], &Problems{})

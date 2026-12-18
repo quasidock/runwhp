@@ -61,6 +61,9 @@ type Container struct {
 	// --dns, --dns-search and --dns-option take them.
 	DNS, DNSSearch, DNSOptions []string
 	Mounts                     []Mount
+	// VolumesFrom are volumes_from's, as --volumes-from takes them: a
+	// service's first container, or an external one, NAME[:ro|:rw].
+	VolumesFrom []string
 
 	Restart     string // as --restart takes it
 	Health      *Health
@@ -209,8 +212,20 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	if len(s.Gpus) > 0 {
 		refuse("gpus", "a container's VM has no GPU")
 	}
-	if len(s.VolumesFrom) > 0 {
-		refuse("volumes_from", "a container's volumes are its VM's")
+	for _, v := range s.VolumesFrom {
+		name, mode, _ := strings.Cut(v, ":")
+		if name == "container" {
+			name, mode, _ = strings.Cut(mode, ":")
+		} else if other, ok := p.Services[name]; ok {
+			name = ContainerName(p.Name, other, 1)
+		} else {
+			pr.refuse("service %q: volumes_from %s: there is no service %s", s.Name, v, name)
+			continue
+		}
+		if mode != "" {
+			name += ":" + mode
+		}
+		c.VolumesFrom = append(c.VolumesFrom, name)
 	}
 	if s.Ipc != "" && s.Ipc != "private" && s.Ipc != "shareable" {
 		refuse("ipc "+s.Ipc, "containers' VMs share no memory")

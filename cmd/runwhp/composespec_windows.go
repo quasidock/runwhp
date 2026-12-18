@@ -56,6 +56,12 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 		}
 		s.mounts = append(s.mounts, ms)
 	}
+	for _, v := range c.VolumesFrom {
+		if _, _, err := parseVolumesFrom(v); err != nil {
+			return s, fmt.Errorf("volumes_from %s: %w", v, err)
+		}
+	}
+	s.volumesFrom = c.VolumesFrom
 	var storage []string
 	if c.StorageSize != "" {
 		storage = []string{"size=" + c.StorageSize}

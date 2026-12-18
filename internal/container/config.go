@@ -132,6 +132,9 @@ type Config struct {
 	Shares  []Share           `json:"shares,omitempty"`
 	Volumes []Volume          `json:"volumes,omitempty"`
 	Mounts  []guestspec.Mount `json:"mounts,omitempty"`
+	// VolumesFrom are --volumes-from's sources, SRC[:ro|:rw], as given:
+	// their mounts are among Mounts, copied when the container was made.
+	VolumesFrom []string `json:"volumesFrom,omitempty"`
 	// BindOwner is the user, as User names one, that the Shares' files
 	// without an owner of their own belong to: BindOwnerLabel's, or a dev
 	// container's remoteUser. Empty means the container's user, as does one

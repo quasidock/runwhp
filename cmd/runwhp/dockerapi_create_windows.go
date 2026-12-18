@@ -132,6 +132,12 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.mounts, err = mountsFromCreate(cfg, hc); err != nil {
 		return s, nil, err
 	}
+	for _, v := range hc.VolumesFrom {
+		if _, _, err := parseVolumesFrom(v); err != nil {
+			return s, nil, badRequest("%v", err)
+		}
+	}
+	s.volumesFrom = hc.VolumesFrom
 
 	var storage []string
 	for k, v := range hc.StorageOpt {
@@ -196,7 +202,6 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 	add(hc.UTSMode != "", "--uts "+string(hc.UTSMode))
 	add(hc.UsernsMode != "", "--userns "+string(hc.UsernsMode))
 
-	add(len(hc.VolumesFrom) > 0, "--volumes-from")
 	add(hc.VolumeDriver != "" && hc.VolumeDriver != "local", "--volume-driver "+hc.VolumeDriver)
 	add(hc.CpusetCpus != "" || hc.CpusetMems != "", "--cpuset-cpus and --cpuset-mems")
 	add(hc.CPURealtimePeriod != 0 || hc.CPURealtimeRuntime != 0, "--cpu-rt-period and --cpu-rt-runtime")

@@ -69,6 +69,7 @@ type runOptions struct {
 	dnsOptions  listFlag
 	volumes     listFlag
 	mounts      listFlag
+	volumesFrom listFlag
 	tmpfs       listFlag
 	storageOpts listFlag
 	logDriver   string
@@ -152,6 +153,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.Var(&o.volumes, "v", "")
 	fs.Var(&o.volumes, "volume", "")
 	fs.Var(&o.mounts, "mount", "")
+	fs.Var(&o.volumesFrom, "volumes-from", "")
 	fs.Var(&o.tmpfs, "tmpfs", "")
 	fs.Var(&o.storageOpts, "storage-opt", "")
 	fs.StringVar(&o.restart, "restart", "no", "")
@@ -275,6 +277,9 @@ Flags:
                          anonymous volume, removed with --rm, delete -v or volume prune
       --mount type=bind|volume|tmpfs,source=...,target=PATH[,readonly]  the same, Docker's long form
       --tmpfs PATH[:OPTIONS]  mount a tmpfs, by default noexec,nosuid,nodev (repeatable)
+      --volumes-from CONTAINER[:ro|:rw]  mount CONTAINER's bind mounts and volumes where it
+                         has them, read-only with :ro (repeatable); a volume a running
+                         container has to itself is shared once it restarts
       --storage-opt size=SIZE  how large the container's writable layer may grow (default 64g)
       --log-driver local|none  keep the container's output in its log (local, the default)
                          or not; json-file is local, under Docker's name
@@ -501,6 +506,9 @@ type runSpec struct {
 	pidsLimit int64 // 0: none
 	network   networkRequest
 	mounts    []mountSpec
+	// volumesFrom are --volumes-from's sources, SRC[:ro|:rw], whose mounts
+	// go before mounts.
+	volumesFrom []string
 	// apiPipe is the Engine API's pipe, which Docker's socket in mounts
 	// reaches: the server's own, for the API's containers; empty, the
 	// store's, for run's and compose's.
@@ -593,6 +601,12 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 	if s.mounts, err = parseMountFlags(o.volumes, o.mounts, o.tmpfs); err != nil {
 		return s, err
 	}
+	for _, v := range o.volumesFrom {
+		if _, _, err := parseVolumesFrom(v); err != nil {
+			return s, err
+		}
+	}
+	s.volumesFrom = o.volumesFrom
 	if s.storageSize, err = parseStorageOpts(o.storageOpts); err != nil {
 		return s, err
 	}
@@ -683,7 +697,11 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		pipe = apiPipe(root)
 	}
 	plan := mountPlan{apiPipe: pipe, throwaway: s.rm, carried: s.carriedVolumes}
-	if err := plan.add(s.mounts...); err != nil {
+	mounts, volumesFrom, err := withVolumesFrom(root, s.volumesFrom, s.mounts)
+	if err != nil {
+		return nil, err
+	}
+	if err := plan.add(mounts...); err != nil {
 		return nil, err
 	}
 	if s.apiPipe == "" {
@@ -694,7 +712,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		Stdin: s.interactive, TTY: s.tty,
 		Hosts: network.hosts, Network: network.enabled, NetworkMode: network.mode, Networks: network.networks, Publish: network.publish, HostGateway: network.hostGateway,
 		DNS: network.dns.servers, DNSSearch: network.dns.search, DNSOptions: network.dns.options,
-		Shares: plan.shares,
+		Shares: plan.shares, VolumesFrom: volumesFrom,
 		Memory: s.memory, StorageSize: s.storageSize, Debug: s.debug,
 		LogDriver: s.logs.driver, LogMaxSize: s.logs.maxSize, LogMaxFiles: s.logs.maxFiles,
 		Restart: s.restart, AutoRemove: s.rm,
