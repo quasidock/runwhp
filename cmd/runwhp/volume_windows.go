@@ -68,8 +68,8 @@ func parseVolume(s, cwd string) (mountSpec, error) {
 	var err error
 	if pipe, ok := socketSource(src); ok {
 		m = mountSpec{kind: guestspec.MountSocket, source: src, pipe: pipe}
-	} else if mods, ok := modulesSource(src); ok {
-		m = mountSpec{kind: guestspec.MountModules, source: mods}
+	} else if kind, guest, ok := guestSource(src); ok {
+		m = mountSpec{kind: kind, source: guest}
 	} else if isVolumeName(src) {
 		if err := volume.CheckName(src); err != nil {
 			return mountSpec{}, fmt.Errorf("-v %s: %w", s, err)
@@ -78,7 +78,7 @@ func parseVolume(s, cwd string) (mountSpec, error) {
 	} else if m.source, err = hostPath(src, cwd); err != nil {
 		return mountSpec{}, fmt.Errorf("-v %s: %w", s, err)
 	}
-	if m.target, err = containerPath(dst); err != nil {
+	if m.target, err = bindTarget(src, dst); err != nil {
 		return mountSpec{}, fmt.Errorf("-v %s: %w", s, err)
 	}
 	if opts == "" {
@@ -214,7 +214,7 @@ func parseMount(s, cwd string) (mountSpec, error) {
 	if dst == "" {
 		return bad("target is required")
 	}
-	if m.target, err = containerPath(dst); err != nil {
+	if m.target, err = bindTarget(src, dst); err != nil {
 		return bad("%v", err)
 	}
 	switch typ {
@@ -226,8 +226,8 @@ func parseMount(s, cwd string) (mountSpec, error) {
 			m.kind, m.source, m.pipe = guestspec.MountSocket, src, pipe
 			break
 		}
-		if mods, ok := modulesSource(src); ok && typ == "bind" {
-			m.kind, m.source = guestspec.MountModules, mods
+		if kind, guest, ok := guestSource(src); ok && typ == "bind" {
+			m.kind, m.source = kind, guest
 			break
 		}
 		if typ == "npipe" {
@@ -385,17 +385,24 @@ func socketSource(p string) (pipe string, ok bool) {
 	return "", false
 }
 
-// modulesSource reads a bind's source as the guest kernel's modules:
-// /lib/modules, or a path below it, as kind binds the host's for its nodes.
-// It is the one Linux path a bind takes, cleaned; ok is false for any
-// other.
-func modulesSource(p string) (string, bool) {
+// guestSource reads a bind's source as something of the guest's own: the
+// Linux paths a bind takes, cleaned. /lib/modules, or a path below it, as
+// kind binds the host's for its nodes, is the guest kernel's modules,
+// MountModules; /sys/fs/cgroup, as Testcontainers' K3sContainer binds the
+// host's, is the container's cgroup, MountCgroup. ok is false for any
+// other path.
+func guestSource(p string) (kind, source string, ok bool) {
 	p = strings.ReplaceAll(p, `\`, "/")
 	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
-		return "", false
+		return "", "", false
 	}
-	p = path.Clean(p)
-	return p, p == "/lib/modules" || strings.HasPrefix(p, "/lib/modules/")
+	switch p = path.Clean(p); {
+	case p == "/lib/modules" || strings.HasPrefix(p, "/lib/modules/"):
+		return guestspec.MountModules, p, true
+	case p == "/sys/fs/cgroup":
+		return guestspec.MountCgroup, p, true
+	}
+	return "", "", false
 }
 
 // pipeExists reports whether something serves pipe now. Unlike
@@ -423,6 +430,16 @@ func warnUnservedPipes(w io.Writer, mounts []guestspec.Mount) {
 		}
 		fmt.Fprintf(w, "runwhp: warning: %s is not served yet, so connections to %s in the container fail until it is%s\n", m.Pipe, m.Target, hint)
 	}
+}
+
+// bindTarget checks the mount point of a bind of src: as containerPath
+// does, but for /sys/fs/cgroup, which a bind of the host's /sys/fs/cgroup,
+// the container's own cgroup, may cover.
+func bindTarget(src, p string) (string, error) {
+	if kind, _, ok := guestSource(src); ok && kind == guestspec.MountCgroup && path.IsAbs(p) && path.Clean(p) == "/sys/fs/cgroup" {
+		return "/sys/fs/cgroup", nil
+	}
+	return containerPath(p)
 }
 
 // containerPath checks a mount point inside the container.
@@ -596,6 +613,8 @@ func (plan *mountPlan) add(specs ...mountSpec) error {
 		case m.kind == guestspec.MountModules:
 			// The guest's, which nothing writes.
 			gm.Source, gm.Path, gm.ReadOnly = m.source, m.source, true
+		case m.kind == guestspec.MountCgroup:
+			gm.Source = m.source
 		case m.kind == guestspec.MountSocket:
 			// A socket is connected to, never written: read-only changes
 			// nothing but what inspect says.

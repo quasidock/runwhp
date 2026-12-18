@@ -432,6 +432,11 @@ const (
 	// (runwhp's kernel has no modules; another's come with --module), so
 	// it is an empty /lib/modules/RELEASE, or an empty directory below it.
 	MountModules = "modules"
+	// MountCgroup is the container's cgroup, as at /sys/fs/cgroup, the
+	// root of its cgroup namespace, as a bind of the host's /sys/fs/cgroup
+	// gives with --cgroupns host: the container's namespace is always its
+	// own here.
+	MountCgroup = "cgroup"
 	// MountLayers is Path in the files of the guest's layers Layers,
 	// stacked as an image's are: a RUN --mount from= a stage or an image.
 	// Init finds whether it is a file.

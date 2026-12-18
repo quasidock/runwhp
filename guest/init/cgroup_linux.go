@@ -172,9 +172,16 @@ var mainPid atomic.Int32
 // of a cgroup namespace of its own, as Docker does: read-only, unless the
 // container is privileged, which also gets the controllers enabled for it
 // to delegate. It is called before enterRoot, while the hierarchy init
-// mounted for itself is still in reach.
+// mounted for itself is still in reach. It binds the cgroup too where a
+// MountCgroup mount says, as a bind of the host's /sys/fs/cgroup would
+// show the host's, read-only if the mount is.
 func bindCgroup(spec *guestspec.Spec) {
 	if cgroup == nil {
+		for _, m := range spec.Mounts {
+			if m.Kind == guestspec.MountCgroup {
+				logf("no cgroup to bind at %s", m.Target)
+			}
+		}
 		return
 	}
 	ns, err := os.Open("/proc/self/ns/cgroup")
@@ -198,6 +205,26 @@ func bindCgroup(spec *guestspec.Spec) {
 	}
 	if err := syscall.Mount("", target, "", flags, ""); err != nil {
 		logf("remounting /sys/fs/cgroup: %v", err)
+	}
+	for _, m := range spec.Mounts {
+		if m.Kind != guestspec.MountCgroup {
+			continue
+		}
+		target, err := resolveIn(m.Target)
+		if err == nil {
+			err = syscall.Mount(containerCgroupDir, target, "", syscall.MS_BIND, "")
+		}
+		if err != nil {
+			logf("binding the container's cgroup at %s: %v", m.Target, err)
+			continue
+		}
+		flags := uintptr(syscall.MS_BIND | syscall.MS_REMOUNT | syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC)
+		if m.ReadOnly {
+			flags |= syscall.MS_RDONLY
+		}
+		if err := syscall.Mount("", target, "", flags, ""); err != nil {
+			logf("remounting %s: %v", m.Target, err)
+		}
 	}
 }
 

@@ -224,6 +224,27 @@ func TestSpecFromCreateSockets(t *testing.T) {
 
 // /lib/modules, as kind binds it for its nodes, is the guest kernel's;
 // other Linux paths stay refused.
+// TestSpecFromCreateCgroup checks K3sContainer's bind of the host's
+// /sys/fs/cgroup, which gives the container's own cgroup.
+func TestSpecFromCreateCgroup(t *testing.T) {
+	req := createRun(t)
+	req.HostConfig.Binds = []string{"/sys/fs/cgroup:/sys/fs/cgroup:rw"}
+	req.HostConfig.Mounts = []mount.Mount{{Type: mount.TypeBind, Source: "/sys/fs/cgroup/", Target: "/c", ReadOnly: true}}
+	s, _, err := specFromCreate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range s.mounts {
+		if m.kind == guestspec.MountCgroup {
+			got = append(got, fmt.Sprint(m.source, " ", m.target, " ", m.readOnly))
+		}
+	}
+	if want := []string{"/sys/fs/cgroup /sys/fs/cgroup false", "/sys/fs/cgroup /c true"}; !slices.Equal(got, want) {
+		t.Errorf("cgroup binds\n got %q\nwant %q", got, want)
+	}
+}
+
 func TestSpecFromCreateModules(t *testing.T) {
 	req := createRun(t)
 	req.HostConfig.Binds = []string{"/lib/modules:/lib/modules:ro"}
@@ -247,6 +268,8 @@ func TestSpecFromCreateModules(t *testing.T) {
 	}{
 		{binds: []string{"/lib:/lib"}},
 		{mounts: []mount.Mount{{Type: mount.TypeBind, Source: "/lib/modulesx", Target: "/x"}}},
+		{binds: []string{"/sys/fs/cgroup/kubepods:/x"}},
+		{binds: []string{"/sys/fs:/x"}},
 	} {
 		req.HostConfig.Binds, req.HostConfig.Mounts = hc.binds, hc.mounts
 		if _, _, err := specFromCreate(req); err == nil || !strings.Contains(err.Error(), "not an absolute Windows path") {

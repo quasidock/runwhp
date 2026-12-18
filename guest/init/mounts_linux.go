@@ -101,6 +101,10 @@ func mountAll(spec *guestspec.Spec, user passwd.User) error {
 			source, what = filepath.Join(volumeDir(m.Volume), guestspec.VolumeData), "volume "+m.Name
 		case guestspec.MountAnon:
 			source, what = anonDir(i), "an anonymous volume"
+		case guestspec.MountCgroup:
+			// Bound once init has made the container's cgroup: see
+			// bindCgroup.
+			continue
 		case guestspec.MountModules:
 			if err := mountModules(target, m.Path); err != nil {
 				return fmt.Errorf("mounting the kernel's modules on %s: %w", m.Target, err)

@@ -410,7 +410,7 @@ func mountFromAPI(mt mount.Mount) (mountSpec, error) {
 	if mt.Target == "" {
 		return mountSpec{}, fmt.Errorf("%s: target is required", what)
 	}
-	target, err := containerPath(mt.Target)
+	target, err := bindTarget(mt.Source, mt.Target)
 	if err != nil {
 		return mountSpec{}, fmt.Errorf("%s: %w", what, err)
 	}
@@ -424,8 +424,8 @@ func mountFromAPI(mt mount.Mount) (mountSpec, error) {
 			m.kind, m.source, m.pipe, m.delegated = guestspec.MountSocket, mt.Source, pipe, false
 			break
 		}
-		if mods, ok := modulesSource(mt.Source); ok && mt.Type == mount.TypeBind {
-			m.kind, m.source, m.delegated = guestspec.MountModules, mods, false
+		if kind, guest, ok := guestSource(mt.Source); ok && mt.Type == mount.TypeBind {
+			m.kind, m.source, m.delegated = kind, guest, false
 			break
 		}
 		if mt.Type == mount.TypeNamedPipe {

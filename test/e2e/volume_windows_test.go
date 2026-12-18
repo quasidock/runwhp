@@ -333,6 +333,13 @@ func TestBindSources(t *testing.T) {
 	if !strings.Contains(r.stderr, "not an absolute Windows path") {
 		t.Errorf("stderr %q", r.stderr)
 	}
+
+	// /sys/fs/cgroup, as Testcontainers' K3sContainer binds it, is the
+	// container's own cgroup, writable where the bind is, as in a
+	// privileged container on /sys/fs/cgroup itself.
+	expect(t, run(t, "--privileged", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/sys/fs/cgroup:/c:ro", alpine, "sh", "-c",
+		`cat /proc/self/cgroup; mkdir /sys/fs/cgroup/k && echo made; mkdir /c/x 2>/dev/null || echo read-only; [ -f /c/memory.max ] && echo memory`),
+		"0::/\nmade\nread-only\nmemory\n", 0)
 }
 
 // TestBindManyFiles makes and lists a tree of many small files, which is

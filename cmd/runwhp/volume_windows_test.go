@@ -348,6 +348,27 @@ func TestParseMountsModules(t *testing.T) {
 	}
 }
 
+func TestParseMountsCgroup(t *testing.T) {
+	plan, err := parseMounts([]string{"/sys/fs/cgroup:/sys/fs/cgroup:rw"}, []string{"type=bind,source=/sys/fs/cgroup,target=/c,readonly"}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []guestspec.Mount{
+		{Kind: guestspec.MountCgroup, Target: "/c", ReadOnly: true, Source: "/sys/fs/cgroup"},
+		{Kind: guestspec.MountCgroup, Target: "/sys/fs/cgroup", Source: "/sys/fs/cgroup"},
+	}
+	if !reflect.DeepEqual(plan.mounts, want) {
+		t.Errorf("mounts\n got %+v\nwant %+v", plan.mounts, want)
+	}
+	if _, err := parseMounts([]string{"/sys/fs/cgroup/x:/x"}, nil, nil, ""); err == nil || !strings.Contains(err.Error(), "not an absolute Windows path") {
+		t.Errorf("a path below /sys/fs/cgroup: %v", err)
+	}
+	// Nothing else covers /sys/fs/cgroup.
+	if _, err := parseMounts([]string{t.TempDir() + ":/sys/fs/cgroup"}, nil, nil, ""); err == nil || !strings.Contains(err.Error(), "cannot be mounted over") {
+		t.Errorf("a host directory on /sys/fs/cgroup: %v", err)
+	}
+}
+
 // Delegated bind mounts go to a file system of their own, which numbers its
 // shares from 0 as the other does; a read-only one is not delegated.
 func TestParseMountsDelegated(t *testing.T) {

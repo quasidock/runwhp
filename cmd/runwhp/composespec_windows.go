@@ -156,7 +156,7 @@ func mountOf(m compose.Mount) (mountSpec, error) {
 		}
 		return parseTmpfs(s)
 	}
-	target, err := containerPath(m.Target)
+	target, err := bindTarget(m.Source, m.Target)
 	if err != nil {
 		return mountSpec{}, err
 	}
@@ -165,8 +165,8 @@ func mountOf(m compose.Mount) (mountSpec, error) {
 		if pipe, ok := socketSource(m.Source); ok {
 			return mountSpec{kind: guestspec.MountSocket, source: m.Source, pipe: pipe, target: target, readOnly: m.ReadOnly}, nil
 		}
-		if mods, ok := modulesSource(m.Source); ok {
-			return mountSpec{kind: guestspec.MountModules, source: mods, target: target, readOnly: true}, nil
+		if kind, guest, ok := guestSource(m.Source); ok {
+			return mountSpec{kind: kind, source: guest, target: target, readOnly: m.ReadOnly || kind == guestspec.MountModules}, nil
 		}
 		return mountSpec{kind: guestspec.MountBind, source: m.Source, target: target, readOnly: m.ReadOnly, create: m.Create, delegated: m.Delegated}, nil
 	case compose.MountVolume:
