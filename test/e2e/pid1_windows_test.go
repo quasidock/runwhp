@@ -185,11 +185,15 @@ func TestS6Overlay(t *testing.T) {
 	name := newName(t)
 	detached(t, "--name", name, image)
 	waitLogLong(t, name, "[ls.io-init] done.", time.Minute)
+	// s6-overlay's shutdown takes some 3 s of its own: Docker 29's stop of
+	// this image took 3.4 s, and runwhp's takes 3.2, 5.2 in a busy run on
+	// 16 vCPUs. What counts is that s6 ends the container itself, with 0,
+	// before stop's 10 s run out and SIGKILL ended it with 137.
 	start := time.Now()
 	if r := cli(t, "stop", name); r.code != 0 {
 		t.Fatalf("stop: %+v", r)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > 9*time.Second {
 		t.Errorf("stop took %v", d)
 	}
 	expect(t, cli(t, "wait", name), "0\n", 0)
