@@ -91,6 +91,9 @@ type Config struct {
 	Labels map[string]string `json:"labels,omitempty"`
 
 	Hostname string `json:"hostname"`
+	// Domainname is --domainname: the UTS domain name, and the FQDN's in
+	// /etc/hosts.
+	Domainname string `json:"domainname,omitempty"`
 	// Hosts are extra /etc/hosts lines, "ADDRESS NAME".
 	Hosts []string `json:"hosts,omitempty"`
 	// Network says the container has a network device: on the default

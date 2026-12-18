@@ -466,6 +466,7 @@ services:
   macdef: {image: a, mac_address: "02:00:00:00:00:0c", network_mode: bridge}
   macproj: {image: a, mac_address: "02:00:00:00:00:0d"}
   pinned: {image: a, cpuset: "0,1"}
+  dom: {image: a, hostname: web, domainname: example.com}
 volumes:
   v: {}
   dv: {driver: nfs}
@@ -525,6 +526,9 @@ secrets:
 	}
 	if c := Translate(p, p.Services["pinned"], &Problems{}); c.Cpuset != "0,1" {
 		t.Errorf("cpuset: %q", c.Cpuset)
+	}
+	if c := Translate(p, p.Services["dom"], &Problems{}); c.Domainname != "example.com" || c.Hostname != "web" {
+		t.Errorf("domainname: %q %q", c.Hostname, c.Domainname)
 	}
 	if c := Translate(p, p.Services["macproj"], &Problems{}); len(c.Networks) != 1 || c.Networks[0].MAC != "02:00:00:00:00:0d" {
 		t.Errorf("mac_address on the project's network: %+v", c.Networks)

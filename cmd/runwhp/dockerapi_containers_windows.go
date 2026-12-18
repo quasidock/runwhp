@@ -523,7 +523,7 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 		resp.Args = []string{}
 	}
 	dcfg := &dcontainer.Config{
-		Hostname: cfg.Hostname, User: cfg.User, Env: cfg.Env, Cmd: cfg.Cmd, Entrypoint: cfg.Entrypoint,
+		Hostname: cfg.Hostname, Domainname: cfg.Domainname, User: cfg.User, Env: cfg.Env, Cmd: cfg.Cmd, Entrypoint: cfg.Entrypoint,
 		Image: imageOf(cfg), WorkingDir: cfg.Cwd, Labels: cfg.Labels, Tty: cfg.TTY,
 		OpenStdin: cfg.Stdin, StdinOnce: cfg.StdinOnce, AttachStdout: true, AttachStderr: true, AttachStdin: cfg.Stdin,
 		StopSignal: cfg.StopSignal, StopTimeout: cfg.StopTimeout, NetworkDisabled: !cfg.Network,

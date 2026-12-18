@@ -32,6 +32,7 @@ type Container struct {
 	WorkingDir    string
 	User          string
 	Hostname      string
+	Domainname    string
 	TTY           bool
 	StdinOpen     bool
 
@@ -185,7 +186,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	c := Container{
 		Service: s.Name, Image: ImageName(p.Name, s),
 		Entrypoint: s.Entrypoint, EntrypointSet: s.Entrypoint != nil, Command: s.Command,
-		WorkingDir: s.WorkingDir, User: s.User, Hostname: s.Hostname, TTY: s.Tty, StdinOpen: s.StdinOpen,
+		WorkingDir: s.WorkingDir, User: s.User, Hostname: s.Hostname, Domainname: s.DomainName, TTY: s.Tty, StdinOpen: s.StdinOpen,
 		Labels: maps.Clone(map[string]string(s.Labels)), Replicas: s.GetScale(), StopSignal: s.StopSignal,
 		Attach: s.Attach == nil || *s.Attach, Privileged: s.Privileged, GroupAdd: s.GroupAdd,
 	}
@@ -266,7 +267,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		{"blkio_config", s.BlkioConfig != nil}, {"mem_reservation", s.MemReservation != 0}, {"memswap_limit", s.MemSwapLimit != 0},
 		{"mem_swappiness", s.MemSwappiness != 0}, {"cgroup_parent", s.CgroupParent != ""}, {"cgroup", s.Cgroup != ""},
 		{"isolation", s.Isolation != ""},
-		{"domainname", s.DomainName != ""},
+
 		{"credential_spec", s.CredentialSpec != nil}, {"runtime", s.Runtime != ""}, {"umask", s.Umask != nil},
 	} {
 		if f.set {

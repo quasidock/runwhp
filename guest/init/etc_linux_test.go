@@ -3,6 +3,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -22,6 +23,15 @@ func TestHostsFile(t *testing.T) {
 		"10.0.2.2\thg\n172.18.0.2\th\n172.19.0.2\th\n"
 	if got != want {
 		t.Errorf("user-defined network:\n%s\nwant\n%s", got, want)
+	}
+	// --domainname: the FQDN, then the hostname, as Docker's file has them.
+	got = hostsFile(&guestspec.Spec{Hostname: "web", Domainname: "example.com", HostnameAddrs: []string{"172.22.0.6"}})
+	if !strings.HasSuffix(got, "\n172.22.0.6\tweb.example.com web\n") {
+		t.Errorf("domain name, user-defined network:\n%s", got)
+	}
+	got = hostsFile(&guestspec.Spec{Hostname: "web", Domainname: "example.com", Hosts: []string{"10.0.2.2\thg"}})
+	if want := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n10.0.2.2\thg\n127.0.0.1\tweb.example.com web\n"; got != want {
+		t.Errorf("domain name, default network:\n%s\nwant\n%s", got, want)
 	}
 }
 

@@ -46,7 +46,7 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 
 	s = runSpec{
 		image: cfg.Image, command: cfg.Cmd,
-		env: cfg.Env, workdir: cfg.WorkingDir, user: cfg.User, hostname: cfg.Hostname,
+		env: cfg.Env, workdir: cfg.WorkingDir, user: cfg.User, hostname: cfg.Hostname, domainname: cfg.Domainname,
 		interactive: cfg.OpenStdin, tty: cfg.Tty, rm: hc.AutoRemove,
 		labels: cfg.Labels, stopTimeout: cfg.StopTimeout, privileged: hc.Privileged, groupAdd: hc.GroupAdd,
 	}
@@ -214,7 +214,7 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 
 	add(hc.CgroupParent != "", "--cgroup-parent")
 	add(hc.Isolation != "" && hc.Isolation != "default", "--isolation "+string(hc.Isolation))
-	add(cfg.Domainname != "", "--domainname")
+
 	if len(refused) == 0 {
 		return nil
 	}

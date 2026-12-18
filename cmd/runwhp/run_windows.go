@@ -54,6 +54,7 @@ type runOptions struct {
 	cpuPeriod   int64
 	pidsLimit   int64
 	hostname    string
+	domainname  string
 	pull        string
 	platform    string
 	kernel      string
@@ -135,6 +136,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.Int64Var(&o.cpuPeriod, "cpu-period", 0, "")
 	fs.Int64Var(&o.pidsLimit, "pids-limit", 0, "")
 	fs.StringVar(&o.hostname, "hostname", "", "")
+	fs.StringVar(&o.domainname, "domainname", "", "")
 	fs.StringVar(&o.pull, "pull", "missing", "")
 	fs.StringVar(&o.platform, "platform", "", "")
 	fs.StringVar(&o.kernel, "kernel", "", "")
@@ -257,6 +259,7 @@ Flags:
                          that make it unhealthy, default 3)
       --no-healthcheck   run no healthcheck, though the image has one
       --hostname NAME    container hostname (default: the start of its ID)
+      --domainname NAME  container domain name, which /etc/hosts gives the hostname
       --network NETWORK  user (default: outbound access through this machine, alone), none,
                          or a network made with runwhp network create, whose containers reach
                          each other by name (repeatable); NAME=N,alias=A,ip=X gives a network
@@ -505,6 +508,7 @@ type runSpec struct {
 	workdir     string
 	user        string
 	hostname    string // empty: the start of the container's ID
+	domainname  string
 	interactive bool
 	tty         bool
 
@@ -573,7 +577,7 @@ type runSpec struct {
 // the image and the command, without yet touching the store.
 func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec, error) {
 	s := runSpec{
-		env: o.env, workdir: o.workdir, user: o.user, hostname: o.hostname,
+		env: o.env, workdir: o.workdir, user: o.user, hostname: o.hostname, domainname: o.domainname,
 		interactive: o.interactive, tty: o.tty, rm: o.rm, privileged: o.privileged, groupAdd: o.groupAdd,
 		kernel: o.kernel, guestInit: o.guestInit, layers: o.layers, modules: o.modules, debug: o.debug,
 		init:          o.init,
@@ -871,6 +875,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		}
 	}
 
+	cfg.Domainname = s.domainname
 	if cfg.Hostname = cmp.Or(s.hostname, network.hostname); cfg.Hostname == "" {
 		cfg.Hostname = cfg.ID[:12] // as Docker names it
 	}

@@ -522,7 +522,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 func containerSpec(cfg *container.Config, storage *containerStorage, scratch, keep bool, network *guestNetwork, hooks bootHooks, opts guestOpts, growTo uint64, logf func(string, ...any)) guestspec.Spec {
 	spec := guestspec.Spec{
 		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
-		Hostname: cfg.Hostname, Hosts: cfg.Hosts, Layers: storage.layerCount, ExtraLayers: storage.extraLayers, LayerDisk: storage.layerDisk, Scratch: scratch, KeepLayer: keep,
+		Hostname: cfg.Hostname, Domainname: cfg.Domainname, Hosts: cfg.Hosts, Layers: storage.layerCount, ExtraLayers: storage.extraLayers, LayerDisk: storage.layerDisk, Scratch: scratch, KeepLayer: keep,
 		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
 		WaitStart: hooks.waitStart, StepEnd: hooks.stepEnded != nil && opts.serve == "", Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,

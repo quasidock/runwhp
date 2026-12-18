@@ -112,6 +112,9 @@ type Spec struct {
 	// and of every exec, whoever its user.
 	GroupAdd []string `json:"groupAdd,omitempty"`
 	Hostname string   `json:"hostname,omitempty"`
+	// Domainname is the UTS domain name; /etc/hosts gives the hostname
+	// with it, as Docker's does.
+	Domainname string `json:"domainname,omitempty"`
 	// Hosts are extra /etc/hosts lines, "ADDRESS NAME".
 	Hosts  []string `json:"hosts,omitempty"`
 	Layers int      `json:"layers"`
