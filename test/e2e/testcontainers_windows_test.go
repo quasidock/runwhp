@@ -31,7 +31,8 @@ var (
 
 // TestTestcontainersJava runs Testcontainers for Java's suite with Maven,
 // found through DOCKER_HOST, with Ryuk on: the core, the PostgreSQL, MySQL
-// and Kafka modules, and Redis; then Ryuk removes what it left.
+// and Kafka modules, and Redis, and on runwhp's own kernel the k3s module;
+// then Ryuk removes what it left.
 func TestTestcontainersJava(t *testing.T) {
 	parallel(t)
 	mvn := os.Getenv("RUNWHP_E2E_MAVEN")
@@ -39,8 +40,14 @@ func TestTestcontainersJava(t *testing.T) {
 		runwhp(t)
 		t.Skip("set RUNWHP_E2E_MAVEN to Maven's mvn.cmd to run Testcontainers for Java")
 	}
-	bigMemory(t, 3) // about 2.8 GiB at most, the JVMs on the host included
-	d := clientsAPI(t, tcJavaImages...)
+	images, env := tcJavaImages, []string{"TESTCONTAINERS_RYUK_DISABLED=false"}
+	if otherKernel() {
+		bigMemory(t, 3) // about 2.8 GiB at most, the JVMs on the host included
+	} else {
+		bigMemory(t, 4) // and k3s's server
+		images, env = append(append([]string{}, images...), k3sImage), append(env, "RUNWHP_E2E_K3S=1")
+	}
+	d := clientsAPI(t, images...)
 	// A copy of its own, as Maven builds in the project's directory.
 	src, _ := filepath.Abs(filepath.Join("..", "clients", "java"))
 	dir := filepath.Join(t.TempDir(), "java")
@@ -50,7 +57,7 @@ func TestTestcontainersJava(t *testing.T) {
 	if repo := os.Getenv("RUNWHP_E2E_MAVEN_REPO"); repo != "" {
 		args = append(args, "-o", "-Dmaven.repo.local="+repo)
 	}
-	r := d.run(dir, []string{"TESTCONTAINERS_RYUK_DISABLED=false"}, mvn, append(args, "test")...)
+	r := d.run(dir, env, mvn, append(args, "test")...)
 	if r.code != 0 {
 		t.Errorf("mvn test in test/clients/java: exit %d\n%s\n%s", r.code, lastLines(r.stdout, 200), r.stderr)
 	} else {

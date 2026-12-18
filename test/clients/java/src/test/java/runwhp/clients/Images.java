@@ -16,6 +16,7 @@ final class Images {
     static final DockerImageName POSTGRES = DockerImageName.parse("postgres:17-alpine");
     static final DockerImageName MYSQL = DockerImageName.parse("mysql:8.4");
     static final DockerImageName KAFKA = DockerImageName.parse("apache/kafka-native:4.4.0");
+    static final DockerImageName K3S = DockerImageName.parse("rancher/k3s:v1.37.4-k3s1");
 
     private Images() {}
 

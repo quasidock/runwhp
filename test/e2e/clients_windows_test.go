@@ -32,6 +32,16 @@ import (
 // Docker Compose's docker-compose.exe; RUNWHP_E2E_DEVCONTAINER names the
 // Dev Containers CLI's devcontainer.js. Each needs RUNWHP_E2E_DOCKER too.
 
+// The k3s server Testcontainers' k3s module runs, and the pause image its
+// pods start with, which the Go client's test loads into it. The clients
+// run their k3s tests, with RUNWHP_E2E_K3S=1, on runwhp's own kernel only:
+// WSL's has the netfilter pieces k3s uses as modules, which that
+// configuration does not load.
+const (
+	k3sImage = "rancher/k3s:v1.37.4-k3s1"
+	k3sPause = "rancher/mirrored-pause:3.10.2"
+)
+
 // clientsAPI is a test's API with the images the clients' tests use.
 func clientsAPI(t *testing.T, images ...string) *dockerAPI {
 	d := newDockerAPI(t)
@@ -53,7 +63,8 @@ func (d *dockerAPI) run(dir string, extraEnv []string, name string, args ...stri
 	return result{stdout.String(), stderr.String(), exitCode(err)}
 }
 
-// TestGoClients runs testcontainers-go and Docker's Go SDK, with Ryuk on:
+// TestGoClients runs testcontainers-go, its k3s module on runwhp's own
+// kernel, and Docker's Go SDK, with Ryuk on:
 // it reaches the API through Docker's socket in its container, bound to
 // the API's pipe, as testcontainers-go binds the pipe DOCKER_HOST names.
 func TestGoClients(t *testing.T) {
@@ -62,11 +73,16 @@ func TestGoClients(t *testing.T) {
 		runwhp(t)
 		t.Skip("set RUNWHP_E2E_CLIENTS=1 to run Docker's Go clients")
 	}
-	d := clientsAPI(t, "nginx:alpine", "redis:7-alpine", "testcontainers/ryuk:0.14.0")
+	images := []string{"nginx:alpine", "redis:7-alpine", "testcontainers/ryuk:0.14.0"}
+	env := []string{"RUNWHP_E2E_CLIENTS=1", "TESTCONTAINERS_RYUK_DISABLED=false", "GOFLAGS=-mod=mod"}
+	if !otherKernel() {
+		bigMemory(t, 2)
+		images, env = append(images, k3sImage, k3sPause), append(env, "RUNWHP_E2E_K3S=1")
+	}
+	d := clientsAPI(t, images...)
 	goExe := filepath.Join(runtime.GOROOT(), "bin", "go.exe")
 	dir, _ := filepath.Abs(filepath.Join("..", "clients", "go"))
-	r := d.run(dir, []string{"RUNWHP_E2E_CLIENTS=1", "TESTCONTAINERS_RYUK_DISABLED=false", "GOFLAGS=-mod=mod"},
-		goExe, "test", "-count=1", "-v", "-timeout", "15m", "./...")
+	r := d.run(dir, env, goExe, "test", "-count=1", "-v", "-timeout", "15m", "./...")
 	if r.code != 0 {
 		t.Errorf("go test in test/clients/go: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	} else {
