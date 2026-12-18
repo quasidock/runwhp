@@ -40,6 +40,8 @@ type Container struct {
 	// say it in microseconds; 0 is runwhp's default.
 	NanoCPUs, CPUQuota, CPUPeriod int64
 	PidsLimit                     int64 // 0 and -1 are none
+	// Cpuset is cpuset, the host CPUs the container's vCPUs run on.
+	Cpuset string
 
 	// NoNetwork is network_mode: none; DefaultNetwork network_mode:
 	// bridge, runwhp's default network. Otherwise the container is on
@@ -259,7 +261,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	}{
 		{"userns_mode", s.UserNSMode != ""},
 		{"oom_kill_disable", s.OomKillDisable}, {"oom_score_adj", s.OomScoreAdj != 0},
-		{"cpu_shares", s.CPUShares != 0}, {"cpuset", s.CPUSet != ""},
+		{"cpu_shares", s.CPUShares != 0},
 		{"cpu_count", s.CPUCount != 0}, {"cpu_percent", s.CPUPercent != 0}, {"cpu_rt_period", s.CPURTPeriod != 0}, {"cpu_rt_runtime", s.CPURTRuntime != 0},
 		{"blkio_config", s.BlkioConfig != nil}, {"mem_reservation", s.MemReservation != 0}, {"memswap_limit", s.MemSwapLimit != 0},
 		{"mem_swappiness", s.MemSwappiness != 0}, {"cgroup_parent", s.CgroupParent != ""}, {"cgroup", s.Cgroup != ""},
@@ -300,7 +302,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 
 	c.Memory = int64(s.MemLimit)
 	cpus := float64(s.CPUS)
-	c.CPUQuota, c.CPUPeriod, c.PidsLimit = s.CPUQuota, s.CPUPeriod, s.PidsLimit
+	c.CPUQuota, c.CPUPeriod, c.PidsLimit, c.Cpuset = s.CPUQuota, s.CPUPeriod, s.PidsLimit, s.CPUSet
 	if d := s.Deploy; d != nil {
 		if d.Resources.Limits != nil {
 			if c.Memory == 0 {

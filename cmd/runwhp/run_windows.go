@@ -48,6 +48,8 @@ type runOptions struct {
 	user        string
 	memory      string
 	cpus        string
+	cpusetCpus  string
+	cpusetMems  string
 	cpuQuota    int64
 	cpuPeriod   int64
 	pidsLimit   int64
@@ -127,6 +129,8 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.StringVar(&o.memory, "m", "", "")
 	fs.StringVar(&o.memory, "memory", "", "")
 	fs.StringVar(&o.cpus, "cpus", "", "")
+	fs.StringVar(&o.cpusetCpus, "cpuset-cpus", "", "")
+	fs.StringVar(&o.cpusetMems, "cpuset-mems", "", "")
 	fs.Int64Var(&o.cpuQuota, "cpu-quota", 0, "")
 	fs.Int64Var(&o.cpuPeriod, "cpu-period", 0, "")
 	fs.Int64Var(&o.pidsLimit, "pids-limit", 0, "")
@@ -206,6 +210,9 @@ Flags:
       --cpus N           CPUs' worth of processor time, 1.5 say, on so many virtual
                          processors, rounded up (default: this machine's, up to 4);
                          --cpu-quota and --cpu-period give it in microseconds
+      --cpuset-cpus LIST  host CPUs the virtual processors run on, 0-3,6 say: one virtual
+                         processor for each, unless --cpus asks fewer
+      --cpuset-mems LIST  NUMA nodes, checked against this machine's
       --pids-limit N     how many processes and threads the container may have at once
                          (default, 0 and -1: no limit)
   -d, --detach           run the container in the background and print its ID; its output
@@ -460,8 +467,8 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 // time it saves.
 func guestShape(s *runSpec) vmm.GuestShape {
 	var cfg container.Config
-	cfg.SetNanoCPUs(cmp.Or(s.nanoCPUs, int64(defaultCPUs(runtime.NumCPU()))*1e9))
-	shape := vmm.GuestShape{Memory: s.memory, CPUs: cfg.CPUs, Grow: vmm.Grows(s.privileged)}
+	setCPUs(&cfg, s)
+	shape := vmm.GuestShape{Memory: s.memory, CPUs: cfg.VCPUs(), Grow: vmm.Grows(s.privileged)}
 	if k := vmm.ExplicitKernel(s.kernel); k != "" {
 		shape.Kernel, _ = filepath.Abs(k)
 	}
@@ -506,10 +513,12 @@ type runSpec struct {
 	// which a container that shares another's network does not take.
 	memoryDefault bool
 	// nanoCPUs is --cpus in billionths of a CPU; 0 is the default.
-	nanoCPUs  int64
-	pidsLimit int64 // 0: none
-	network   networkRequest
-	mounts    []mountSpec
+	nanoCPUs int64
+	// cpusetCpus and cpusetMems are --cpuset-cpus and --cpuset-mems.
+	cpusetCpus, cpusetMems string
+	pidsLimit              int64 // 0: none
+	network                networkRequest
+	mounts                 []mountSpec
 	// volumesFrom are --volumes-from's sources, SRC[:ro|:rw], whose mounts
 	// go before mounts.
 	volumesFrom []string
@@ -600,6 +609,10 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 	s.pidsLimit = max(o.pidsLimit, 0)
 	if s.network, err = parseNetworkRequest(networkFlags{modes: o.networks, aliases: o.aliases, links: o.links, ip: o.ip, ip6: o.ip6, mac: o.macAddress, publish: o.publish, addHosts: o.addHosts, expose: o.expose, publishAll: o.publishAll,
 		dns: o.dns, dnsSearch: o.dnsSearch, dnsOptions: o.dnsOptions}); err != nil {
+		return s, err
+	}
+	s.cpusetCpus, s.cpusetMems = o.cpusetCpus, o.cpusetMems
+	if err := checkCPUSet(s.cpusetCpus, s.cpusetMems, s.network.sharesNetwork()); err != nil {
 		return s, err
 	}
 	if s.mounts, err = parseMountFlags(o.volumes, o.mounts, o.tmpfs); err != nil {
@@ -792,7 +805,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	}
 	cfg.ReadOnly, cfg.ShmSize, cfg.Sysctls, cfg.Ulimits = s.readOnly, s.shmSize, s.sysctls, s.ulimits
 	cfg.Init = s.init
-	cfg.SetNanoCPUs(cmp.Or(s.nanoCPUs, int64(defaultCPUs(runtime.NumCPU()))*1e9))
+	setCPUs(cfg, s)
 	cfg.PidsLimit = s.pidsLimit
 	cfg.Args, cfg.Env, cfg.Cwd, cfg.User = process.Args, process.Env, process.Cwd, process.User
 	cfg.Entrypoint, cfg.Cmd = process.Entrypoint, process.Cmd
@@ -912,6 +925,31 @@ func parseMemory(s string) (uint64, error) {
 // logical processors, unless it is told.
 func defaultCPUs(host int) int {
 	return min(host, vm.MaxCPUs, vmm.DefaultCPUs)
+}
+
+// setCPUs gives cfg the CPUs and CPU set s asks: as many vCPUs as --cpus
+// asks, but no more than --cpuset-cpus names CPUs (Config.VCPUs); by
+// default one for each CPU it names, or defaultCPUs'.
+func setCPUs(cfg *container.Config, s *runSpec) {
+	cfg.CpusetCpus, cfg.CpusetMems = s.cpusetCpus, s.cpusetMems
+	def := defaultCPUs(runtime.NumCPU())
+	if n := len(cfg.CPUSet()); n > 0 {
+		def = min(n, vm.MaxCPUs)
+	}
+	cfg.SetNanoCPUs(cmp.Or(s.nanoCPUs, int64(def)*1e9))
+}
+
+// checkCPUSet checks --cpuset-cpus and --cpuset-mems against this
+// machine, as Docker's daemon does, for a container that runs in its own
+// VM unless member is set.
+func checkCPUSet(cpus, mems string, member bool) error {
+	if err := container.CheckCPUSet(cpus, mems, vm.HostCPUs(), vm.HostNUMANodes()); err != nil {
+		return err
+	}
+	if member && cpus != "" {
+		return container.ErrMemberCPUSet
+	}
+	return nil
 }
 
 // parseNanoCPUs reads --cpus, a number of CPUs, in billionths of one. None,

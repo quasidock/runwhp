@@ -64,6 +64,9 @@ type Resources struct {
 	Memory   uint64 `json:"memory,omitempty"`
 	// PidsLimit, when negative, takes the limit away.
 	PidsLimit int64 `json:"pidsLimit,omitempty"`
+	// CpusetCpus and CpusetMems are --cpuset-cpus and --cpuset-mems.
+	CpusetCpus string `json:"cpusetCpus,omitempty"`
+	CpusetMems string `json:"cpusetMems,omitempty"`
 }
 
 // ErrResourcesRunning refuses to change what a running container's VM
@@ -73,6 +76,12 @@ var ErrResourcesRunning = errors.New("its VM cannot change that while it runs: s
 // With is c with its resources changed as r says.
 func (c *Config) With(r Resources) *Config {
 	n := *c
+	if r.CpusetMems != "" {
+		n.CpusetMems = r.CpusetMems
+	}
+	if r.CpusetCpus != "" {
+		n.CpusetCpus = r.CpusetCpus
+	}
 	if r.NanoCPUs != 0 {
 		n.SetNanoCPUs(r.NanoCPUs)
 	}
@@ -98,7 +107,7 @@ func (r Resources) CheckRunning(c *Config, vcpus int, maxMemory uint64) error {
 			return fmt.Errorf("the container's VM can have at most %d MiB of memory, and %w", maxMemory>>20, ErrResourcesRunning)
 		}
 	}
-	if n := c.With(r).CPUs; r.NanoCPUs != 0 && n > vcpus {
+	if n := c.With(r).VCPUs(); r.NanoCPUs != 0 && n > vcpus {
 		return fmt.Errorf("the container's VM has %d vCPUs, too few for %g CPUs, and %w", vcpus, float64(r.NanoCPUs)/1e9, ErrResourcesRunning)
 	}
 	return nil
@@ -106,10 +115,16 @@ func (r Resources) CheckRunning(c *Config, vcpus int, maxMemory uint64) error {
 
 // Limits are the limits init holds the container's processes to, in a VM
 // with so many vCPUs: no quota for as much CPU time as those have.
+//
+// A CPU set of fewer CPUs than the VM has vCPUs, given the container while
+// it ran, holds its processes to as many of the vCPUs.
 func (c *Config) Limits(vcpus int) guestspec.Limits {
 	l := guestspec.Limits{PidsLimit: c.PidsLimit}
 	if n := c.AllNanoCPUs(); n < int64(vcpus)*1e9 {
 		l.NanoCPUs = n
+	}
+	if n := len(c.CPUSet()); n > 0 && n < vcpus {
+		l.CPUs = FormatCPUList(seq(n))
 	}
 	return l
 }

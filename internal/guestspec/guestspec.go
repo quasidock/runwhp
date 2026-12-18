@@ -287,6 +287,9 @@ type Limits struct {
 	// no limit.
 	NanoCPUs  int64 `json:"nanoCPUs,omitempty"`
 	PidsLimit int64 `json:"pidsLimit,omitempty"`
+	// CPUs, if set, are the vCPUs the container's processes may run on,
+	// as cpuset.cpus takes them: fewer than the guest has.
+	CPUs string `json:"cpus,omitempty"`
 	// Memory, if set, is the container's memory in a guest that boots on
 	// less and has the rest plugged as it needs it: init holds the
 	// container to it with memory.max, holds memory.high under what the

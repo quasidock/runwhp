@@ -49,6 +49,10 @@ func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 	if s.network, err = networkOf(c); err != nil {
 		return s, err
 	}
+	s.cpusetCpus = c.Cpuset
+	if err := checkCPUSet(s.cpusetCpus, "", s.network.sharesNetwork()); err != nil {
+		return s, err
+	}
 	for _, m := range c.Mounts {
 		ms, err := mountOf(m)
 		if err != nil {

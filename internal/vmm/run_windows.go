@@ -92,11 +92,11 @@ func CheckDevices(cfg *container.Config, volumes int) error {
 		}
 		devices, what = 1, whose+" layers"
 	}
-	if n, most := others+devices, vm.MaxDevices(cfg.CPUs); n > most {
+	if n, most := others+devices, vm.MaxDevices(cfg.VCPUs()); n > most {
 		if len(users) > 0 {
 			what += ", " + strings.Join(users, ", ")
 		}
-		cpus := max(cfg.CPUs, 1)
+		cpus := max(cfg.VCPUs(), 1)
 		hint := ""
 		for c := cpus + 1; c <= min(runtime.NumCPU(), vm.MaxCPUs); c++ {
 			if n <= vm.MaxDevices(c) {

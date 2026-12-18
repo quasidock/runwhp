@@ -60,6 +60,9 @@ type Config struct {
 	Memory  uint64 // guest RAM in bytes
 	// CPUs is the number of vCPUs, at most MaxCPUs. Zero means one.
 	CPUs int
+	// Affinity, if set, are the host CPUs the vCPUs run on, numbered as
+	// HostCPUs counts them: each vCPU on any of them.
+	Affinity []int
 
 	// Devices are the functions of the guest's PCI bus, in order.
 	Devices []virtio.Device
@@ -132,6 +135,7 @@ type machine struct {
 	pci    *pciBus
 	cpus   []*vcpu
 	stop   *stopper
+	pins   pinning
 
 	// devMu guards virtio, the transports of every function the bus has
 	// had, those it took off it included, and draining, set as the guest
@@ -450,6 +454,10 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	if most := MaxDevices(cfg.CPUs); len(cfg.Devices) > most {
 		return result, fmt.Errorf("%d virtio devices requested; at most %d fit", len(cfg.Devices), most)
 	}
+	affs, err := affinities(cfg.Affinity, groupSizes(), len(p.m.cpus))
+	if err != nil {
+		return result, err
+	}
 	var tscHz, apicHz uint64
 	whp.Capability(whp.CapProcessorClockFreq, unsafe.Pointer(&tscHz), 8)
 	whp.Capability(whp.CapInterruptClockFreq, unsafe.Pointer(&apicHz), 8)
@@ -461,6 +469,7 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 
 	m := p.m
 	m.cfg = cfg
+	m.pins = pinning{affs: affs, threads: make([]pinnedThread, len(m.cpus))}
 	part := m.part
 	low, high := p.low, p.high
 	m.ioapic = newIOAPIC(part.RequestInterrupt, m.logf)
@@ -528,6 +537,8 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			defer loops.Done()
+			// The thread's own affinity again, before it is unlocked.
+			defer m.pins.pin(int(v.index), m.logf)()
 			v.loop()
 		}()
 	}
@@ -538,7 +549,9 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	}()
 	go m.cancelOnStop(ctx, stopped)
 	boottrace.Mark("vm vcpus run")
+	unpin := m.pins.pin(0, m.logf)
 	m.cpus[0].loop()
+	unpin()
 	loops.Done()
 	<-stopped
 	ran = true

@@ -363,7 +363,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	}
 	// Once the guest has stopped, its members have left it.
 	defer members.closeAll("the container it shares a network with stopped")
-	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker, logf: logf, plug: plug, cpus: cfg.CPUs, directVolumes: storage.direct, members: members}
+	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker, logf: logf, plug: plug, cpus: cfg.VCPUs(), directVolumes: storage.direct, members: members}
 	// Init says when it has nothing left to do: what the container wrote
 	// has reached the host, and the rest is the kernel's reset.
 	status.onFinal = func() { handles.probe.Stop("init is done") }
@@ -396,13 +396,13 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		storage.setScratch(lr.file, layerSize, keep)
 	}
 	devices = append(devices, storage.devices()...)
-	spreadQueues(devices, cmp.Or(opts.cpus, cfg.CPUs))
+	spreadQueues(devices, cmp.Or(opts.cpus, cfg.VCPUs()))
 	for _, d := range devices {
 		if b, ok := d.(*virtio.Blk); ok {
 			handles.blks = append(handles.blks, b)
 		}
 	}
-	if len(devices) > vm.MaxDevices(cmp.Or(opts.cpus, cfg.CPUs)) {
+	if len(devices) > vm.MaxDevices(cmp.Or(opts.cpus, cfg.VCPUs())) {
 		return fail, fmt.Errorf("%d devices are more than a guest can take", len(devices))
 	}
 	if hooks.attached != nil {
@@ -471,6 +471,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		Cmdline:     cmdline,
 		Memory:      memory,
 		CPUs:        shape.CPUs,
+		Affinity:    cfg.CPUSet(),
 		Devices:     devices,
 		Probe:       handles.probe,
 		ConsoleLine: consoleLine,
@@ -544,7 +545,7 @@ func containerSpec(cfg *container.Config, storage *containerStorage, scratch, ke
 	if storage.emulator {
 		spec.Emulator = &guestspec.Emulator{Layer: storage.layerCount + storage.extraLayers - 1, Handlers: emulator.Binfmts(nil)}
 	}
-	l := cfg.Limits(cfg.CPUs)
+	l := cfg.Limits(cfg.VCPUs())
 	if growTo > 0 {
 		l.Memory = growTo
 	}

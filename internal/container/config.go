@@ -208,6 +208,11 @@ type Config struct {
 	// is no limit.
 	NanoCPUs  int64 `json:"nanoCPUs,omitempty"`
 	PidsLimit int64 `json:"pidsLimit,omitempty"`
+	// CpusetCpus is --cpuset-cpus, as given: the host CPUs the VM's vCPUs
+	// run on, which VCPUs are no more than. CpusetMems is --cpuset-mems,
+	// checked and kept.
+	CpusetCpus string `json:"cpusetCpus,omitempty"`
+	CpusetMems string `json:"cpusetMems,omitempty"`
 	// Ulimits are --ulimit's.
 	Ulimits []Ulimit `json:"ulimits,omitempty"`
 

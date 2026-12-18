@@ -456,6 +456,27 @@ func TestParseRunOptions(t *testing.T) {
 	if s, err := parse("--layer", "a.ext4", "sh", "-c", "x"); err != nil || s.image != "" || !reflect.DeepEqual(s.command, []string{"sh", "-c", "x"}) {
 		t.Errorf("layers: %+v, %v", s, err)
 	}
+	// --cpuset-cpus: a vCPU for each CPU, unless --cpus asks fewer.
+	for _, c := range []struct {
+		args       []string
+		cpus       int
+		nano, want int64
+	}{
+		{[]string{"--cpuset-cpus", "0,1", "alpine"}, 2, 0, 2e9},
+		{[]string{"--cpuset-cpus", "1", "--cpus", "4", "alpine"}, 1, 0, 4e9},
+		{[]string{"--cpuset-cpus", "0-1", "--cpus", "1.5", "--cpuset-mems", "0", "alpine"}, 2, 15e8, 15e8},
+	} {
+		s, err := parse(c.args...)
+		if err != nil {
+			t.Errorf("%q: %v", c.args, err)
+			continue
+		}
+		var cfg container.Config
+		setCPUs(&cfg, &s)
+		if cfg.VCPUs() != c.cpus || cfg.NanoCPUs != c.nano || cfg.AllNanoCPUs() != c.want || cfg.CpusetCpus != s.cpusetCpus || cfg.CpusetMems != s.cpusetMems {
+			t.Errorf("%q: %+v", c.args, cfg)
+		}
+	}
 	for _, c := range []struct {
 		args []string
 		want string
@@ -465,6 +486,10 @@ func TestParseRunOptions(t *testing.T) {
 		{[]string{"-m", "1x", "alpine"}, "invalid memory size"},
 		{[]string{"--expose", "80/xyz", "alpine"}, "invalid protocol"},
 		{[]string{"--expose", "90-80", "alpine"}, "invalid range"},
+		{[]string{"--cpuset-cpus", "0-999", "alpine"}, "Requested CPUs are not available - requested 0-999, available: 0-"},
+		{[]string{"--cpuset-cpus", "3-1", "alpine"}, "Invalid value 3-1 for cpuset cpus: invalid format: 3-1"},
+		{[]string{"--cpuset-mems", "64", "alpine"}, "Requested memory nodes are not available - requested 64, available: 0"},
+		{[]string{"--cpuset-cpus", "0", "--network", "container:x", "alpine"}, "a container made with --network container:NAME runs in NAME's"},
 	} {
 		_, err := parse(c.args...)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

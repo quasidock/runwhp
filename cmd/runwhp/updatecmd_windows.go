@@ -23,22 +23,28 @@ Change containers' restart policy and resources, each flag as run takes it.
                          container keeps running, and the new policy decides what
                          follows when it ends
       --cpus N           CPUs' worth of processor time
+      --cpuset-cpus LIST  host CPUs its virtual processors run on; fewer than they are
+                         leaves it as many
+      --cpuset-mems LIST  NUMA nodes
       --pids-limit N     how many processes and threads; -1 is no limit
   -m, --memory SIZE      RAM
 
 A running container's CPUs and pids change at once, and so does its memory
 on runwhp's own kernel, whose guests grow as they need memory, unless it is
-privileged. CPUs beyond the virtual processors its VM has, and memory on
+privileged, and so do the host CPUs its virtual processors run on. CPUs
+beyond the virtual processors its VM has, and memory on
 another kernel or of a privileged container, change only while it is
 stopped: asked for one that runs, they are refused, and nothing changes.
 `
 
 func cmdUpdate(args []string, stdout io.Writer) int {
 	fs := newFlags("update", updateUsage)
-	var restart, cpus, memory string
+	var restart, cpus, memory, cpusetCpus, cpusetMems string
 	var pids int64
 	fs.StringVar(&restart, "restart", "", "")
 	fs.StringVar(&cpus, "cpus", "", "")
+	fs.StringVar(&cpusetCpus, "cpuset-cpus", "", "")
+	fs.StringVar(&cpusetMems, "cpuset-mems", "", "")
 	fs.Int64Var(&pids, "pids-limit", 0, "")
 	fs.StringVar(&memory, "m", "", "")
 	fs.StringVar(&memory, "memory", "", "")
@@ -51,6 +57,10 @@ func cmdUpdate(args []string, stdout io.Writer) int {
 		return 2
 	}
 	policy, res, err := updateOf(restart, cpus, memory, pids)
+	if err == nil {
+		res.CpusetCpus, res.CpusetMems = cpusetCpus, cpusetMems
+		err = checkCPUSet(cpusetCpus, cpusetMems, false)
+	}
 	if err != nil {
 		errorf("%v", err)
 		return 2

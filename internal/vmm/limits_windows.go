@@ -106,7 +106,19 @@ func (s *Supervisor) UpdateResources(r container.Resources) container.Reply {
 			return container.Reply{Error: err.Error()}
 		}
 		cfg := old.With(r)
+		pinned := r.CpusetCpus != "" && r.CpusetCpus != old.CpusetCpus
+		if pinned {
+			if h.joined != nil {
+				return container.Reply{Error: container.ErrMemberCPUSet.Error()}
+			}
+			if err := h.probe.SetAffinity(cfg.CPUSet()); err != nil {
+				return container.Reply{Error: fmt.Sprintf("pinning the container's vCPUs: %v", err)}
+			}
+		}
 		if err := h.limiter.set(h.limits(cfg)); err != nil {
+			if pinned {
+				h.probe.SetAffinity(old.CPUSet())
+			}
 			return container.Reply{Error: fmt.Sprintf("limiting the container: %v", err)}
 		}
 		if h.plug != nil {
@@ -127,6 +139,9 @@ func (s *Supervisor) UpdateResources(r container.Resources) container.Reply {
 			go func() {
 				if h.limiter.set(h.limits(old)) == nil && h.plug != nil {
 					h.plug.setLimit(old.Memory)
+				}
+				if pinned {
+					h.probe.SetAffinity(old.CPUSet())
 				}
 			}()
 			return container.Reply{Error: err.Error()}

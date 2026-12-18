@@ -46,7 +46,7 @@ func Grows(privileged bool) bool { return !privileged }
 // shapeOf is the shape of the guest bootContainer boots for cfg.
 func shapeOf(cfg *container.Config, opts guestOpts) GuestShape {
 	return GuestShape{Kernel: cfg.Kernel, Init: cfg.GuestInit, Modules: cfg.Modules,
-		Memory: cmp.Or(opts.memory, cfg.Memory), CPUs: max(cmp.Or(opts.cpus, cfg.CPUs), 1),
+		Memory: cmp.Or(opts.memory, cfg.Memory), CPUs: max(cmp.Or(opts.cpus, cfg.VCPUs()), 1),
 		Grow: opts.serve == "" && Grows(cfg.Privileged)}
 }
 

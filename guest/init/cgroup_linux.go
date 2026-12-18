@@ -383,6 +383,14 @@ func (g *containerCgroup) setLimits(l guestspec.Limits) error {
 	if l.PidsLimit > 0 {
 		pids = strconv.FormatInt(l.PidsLimit, 10)
 	}
+	// No CPU set is every CPU the guest has: cgroup v2 refuses an empty
+	// one to a cgroup with processes.
+	cpus := l.CPUs
+	if cpus == "" {
+		if b, err := os.ReadFile("/sys/devices/system/cpu/online"); err == nil {
+			cpus = string(bytes.TrimSpace(b))
+		}
+	}
 	var files []*os.File
 	defer func() {
 		for _, f := range files {
@@ -396,6 +404,7 @@ func (g *containerCgroup) setLimits(l guestspec.Limits) error {
 	settings := []setting{
 		{"cpu", "cpu.max", fmt.Sprintf("%s %d", cpu, cpuPeriod), l.NanoCPUs > 0},
 		{"pids", "pids.max", pids, l.PidsLimit > 0},
+		{"cpuset", "cpuset.cpus", cpus, l.CPUs != ""},
 	}
 	if l.Memory > 0 {
 		// Only in a guest that grows: in any other the container has the

@@ -581,6 +581,7 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 	}
 	hc.Memory = int64(cfg.Memory)
 	hc.NanoCPUs = cfg.AllNanoCPUs()
+	hc.CpusetCpus, hc.CpusetMems = cfg.CpusetCpus, cfg.CpusetMems
 	hc.DeviceCgroupRules = cfg.DeviceCgroupRules
 	hc.VolumesFrom = cfg.VolumesFrom
 	if cfg.PidsLimit > 0 {
@@ -987,8 +988,6 @@ func apiResources(r dcontainer.Resources) (container.Resources, []string, error)
 	switch {
 	case r.CPUQuota < 0 || r.CPUPeriod != 0 && r.CPUQuota == 0:
 		return res, nil, badRequest("runwhp takes a quota above 0, with its period, or --cpus: to lift a limit, give --cpus all the container's vCPUs")
-	case r.CpusetCpus != "" || r.CpusetMems != "":
-		return res, nil, badRequest("runwhp cannot change --cpuset-cpus and --cpuset-mems")
 	case r.Memory < 0:
 		return res, nil, badRequest("invalid memory size %d", r.Memory)
 	}
@@ -1015,6 +1014,10 @@ func apiResources(r dcontainer.Resources) (container.Resources, []string, error)
 		// 0 is no limit to the API; -1, to Resources.
 		res.PidsLimit = cmp.Or(max(*r.PidsLimit, -1), -1)
 	}
+	if err := checkCPUSet(r.CpusetCpus, r.CpusetMems, false); err != nil {
+		return res, nil, badRequest("%v", err)
+	}
+	res.CpusetCpus, res.CpusetMems = r.CpusetCpus, r.CpusetMems
 	return res, warnings, nil
 }
 

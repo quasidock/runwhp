@@ -125,6 +125,10 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	if s.network, err = networkFromCreate(cfg, hc, req.NetworkingConfig); err != nil {
 		return s, nil, err
 	}
+	s.cpusetCpus, s.cpusetMems = hc.CpusetCpus, hc.CpusetMems
+	if err := checkCPUSet(s.cpusetCpus, s.cpusetMems, s.network.sharesNetwork()); err != nil {
+		return s, nil, badRequest("%v", err)
+	}
 	if string(hc.NetworkMode) == network.Host && len(s.network.publish) > 0 {
 		// Docker's daemon's words, which planHostNetwork's warning repeats.
 		warn("Published ports are discarded when using host network mode")
@@ -203,7 +207,7 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 	add(hc.UsernsMode != "", "--userns "+string(hc.UsernsMode))
 
 	add(hc.VolumeDriver != "" && hc.VolumeDriver != "local", "--volume-driver "+hc.VolumeDriver)
-	add(hc.CpusetCpus != "" || hc.CpusetMems != "", "--cpuset-cpus and --cpuset-mems")
+
 	add(hc.CPURealtimePeriod != 0 || hc.CPURealtimeRuntime != 0, "--cpu-rt-period and --cpu-rt-runtime")
 
 	add(hc.Runtime != "" && hc.Runtime != "runwhp" && hc.Runtime != "runc", "--runtime "+hc.Runtime)

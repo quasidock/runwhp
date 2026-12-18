@@ -106,7 +106,14 @@ func TestUpdateResources(t *testing.T) {
 	if err != nil || got.Config.CPUs != 1 || got.Config.NanoCPUs != 5e8 || got.Config.PidsLimit != 20 || got.Config.Memory != 256<<20 || got.Config.Restart.Name != container.RestartAlways {
 		t.Fatalf("recorded %+v, %v", got.Config, err)
 	}
-	for _, args := range [][]string{{"--cpus", "1000"}, {"--cpus", "x"}, {"-m", "1k"}} {
+	// --cpuset-cpus of fewer CPUs than its vCPUs leaves it as many.
+	if code := cmdUpdate([]string{"--cpuset-cpus", "0", "--cpuset-mems", "0", "web"}, io.Discard); code != 0 {
+		t.Fatalf("update --cpuset-cpus: %d", code)
+	}
+	if got, err := container.Open(root).Get(c.ID); err != nil || got.Config.CPUs != 1 || got.Config.CpusetCpus != "0" || got.Config.CpusetMems != "0" {
+		t.Fatalf("recorded %+v, %v", got.Config, err)
+	}
+	for _, args := range [][]string{{"--cpus", "1000"}, {"--cpus", "x"}, {"-m", "1k"}, {"--cpuset-cpus", "999"}, {"--cpuset-mems", "9"}} {
 		if code := cmdUpdate(append(args, "web"), io.Discard); code != 2 {
 			t.Errorf("%q: %d", args, code)
 		}
@@ -126,7 +133,9 @@ func TestAPIResources(t *testing.T) {
 		{dcontainer.Resources{PidsLimit: n(-1), CPUShares: 5, MemorySwap: -1}, container.Resources{PidsLimit: -1}, true},
 		{dcontainer.Resources{CPUQuota: -1}, container.Resources{}, false},
 		{dcontainer.Resources{CPUPeriod: 50000}, container.Resources{}, false},
-		{dcontainer.Resources{CpusetCpus: "0"}, container.Resources{}, false},
+		{dcontainer.Resources{CpusetCpus: "0", CpusetMems: "0"}, container.Resources{CpusetCpus: "0", CpusetMems: "0"}, true},
+		{dcontainer.Resources{CpusetCpus: "0-999"}, container.Resources{}, false},
+		{dcontainer.Resources{CpusetMems: "x"}, container.Resources{}, false},
 		{dcontainer.Resources{Memory: 1}, container.Resources{}, false},
 	} {
 		got, _, err := apiResources(c.in)

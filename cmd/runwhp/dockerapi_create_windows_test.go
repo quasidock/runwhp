@@ -379,6 +379,21 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 	}
 }
 
+// TestSpecFromCreateCPUSet takes CpusetCpus and CpusetMems, checked as
+// Docker's daemon checks them.
+func TestSpecFromCreateCPUSet(t *testing.T) {
+	req := createRun(t)
+	req.HostConfig.CpusetCpus, req.HostConfig.CpusetMems = "0", "0"
+	s, _, err := specFromCreate(req)
+	if err != nil || s.cpusetCpus != "0" || s.cpusetMems != "0" {
+		t.Errorf("%+v, %v", s, err)
+	}
+	req.HostConfig.CpusetCpus = "0-999"
+	if _, _, err := specFromCreate(req); err == nil || httpStatus(err) != http.StatusBadRequest || !strings.HasPrefix(err.Error(), "Requested CPUs are not available - requested 0-999") {
+		t.Errorf("0-999: %v", err)
+	}
+}
+
 // TestSpecFromCreateMAC reads an endpoint's MacAddress as the container's
 // MAC on that network, and on runwhp's default network.
 func TestSpecFromCreateMAC(t *testing.T) {
