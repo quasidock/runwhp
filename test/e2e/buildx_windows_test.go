@@ -352,6 +352,9 @@ func slowly(t *testing.T, ref string, delay time.Duration) string {
 // reaches with docker exec, and loads its images through docker load.
 func TestBuildxContainerDriver(t *testing.T) {
 	parallel(t)
+	// A privileged container's guest has all its memory, and keeps its page
+	// cache while it works: the test's runwhps held 965 MiB at most.
+	bigMemory(t, 1)
 	d := buildxAPI(t)
 	img := mirrored(t, "moby/buildkit:v0.35.0")
 	d.dok("buildx", "create", "--name", "bxdc", "--driver", "docker-container", "--driver-opt", "image="+img)
@@ -371,6 +374,8 @@ func TestBuildxContainerDriver(t *testing.T) {
 // working.
 func TestDockerInDocker(t *testing.T) {
 	parallel(t)
+	// As TestBuildxContainerDriver's builder: 852 MiB at most.
+	bigMemory(t, 1)
 	d := newDockerAPI(t)
 	dind := d.image("docker:29-dind")
 	img := d.image(alpine)

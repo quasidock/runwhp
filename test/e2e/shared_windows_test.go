@@ -31,13 +31,23 @@ func locker(t *testing.T) string {
 }
 
 // sharedVolume makes a volume shared from the start, removed when the
-// test ends.
+// test ends. If the test fails, it logs the volume's server.log first,
+// which goes with the volume.
 func sharedVolume(t *testing.T) string {
 	t.Helper()
 	v := newVolume(t)
 	if r := volumeCmd(t, nil, "", "create", "--opt", "shared=true", v); r.code != 0 {
 		t.Fatalf("volume create: %+v", r)
 	}
+	disk := inspectVolume(t, v).Mountpoint
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		if log, err := os.ReadFile(filepath.Join(filepath.Dir(disk), "server.log")); err == nil {
+			t.Logf("volume %s's server.log:\n%s", v, log)
+		}
+	})
 	return v
 }
 
@@ -45,6 +55,7 @@ type volumeInfo struct {
 	InUse      bool
 	Shared     bool
 	Containers []string
+	Mountpoint string
 }
 
 func inspectVolume(t *testing.T, v string) volumeInfo {
