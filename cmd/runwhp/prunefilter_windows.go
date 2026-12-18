@@ -88,7 +88,7 @@ func danglingFilter(values []string) (all bool, err error) {
 	}
 	b, err := strconv.ParseBool(values[0])
 	if err != nil {
-		return false, fmt.Errorf("invalid filter 'dangling=%s'", values[0])
+		return false, fmt.Errorf("invalid filter 'dangling=[%s]'", values[0])
 	}
 	return !b, nil
 }

@@ -221,6 +221,10 @@ func (s *apiServer) getContainers(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
+	order, err := f.order(cs)
+	if err != nil {
+		return notFound("%v", err)
+	}
 	out := []dcontainer.Summary{}
 	for _, c := range cs {
 		if limit > 0 && len(out) == limit {
@@ -230,7 +234,7 @@ func (s *apiServer) getContainers(w http.ResponseWriter, r *http.Request) error 
 		if !all && limit <= 0 && word != "running" && word != "paused" && word != "restarting" {
 			continue
 		}
-		if !f.matchContainer(c) {
+		if !f.matchContainer(c) || !order.match(c) {
 			continue
 		}
 		out = append(out, s.summaryOf(c, boolParam(r, "size")))

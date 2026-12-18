@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -170,8 +171,9 @@ func matchName(name string) func(string) bool {
 // containerStates are the words a status filter takes, as Docker's.
 var containerStates = []string{"created", "running", "paused", "restarting", "removing", "exited", "dead"}
 
-// containerFilterKeys are the keys list --filter takes.
-var containerFilterKeys = []string{"id", "name", "label", "status", "health", "network", "ancestor", "exited", "volume"}
+// containerFilterKeys are the keys list --filter takes: Docker's.
+var containerFilterKeys = []string{"id", "name", "label", "status", "health", "network", "ancestor", "exited", "volume",
+	"before", "since", "publish", "expose", "is-task", "isolation"}
 
 // healthStates are the words a health filter takes.
 var healthStates = []string{container.HealthStarting, container.HealthHealthy, container.HealthUnhealthy, container.HealthNone}
@@ -197,7 +199,101 @@ func parseContainerFilters(args []string) (filters, error) {
 			return nil, fmt.Errorf("invalid filter 'exited=%s'", s)
 		}
 	}
+	for _, key := range []string{"publish", "expose"} {
+		if _, err := portFilter(key, f[key]); err != nil {
+			return nil, err
+		}
+	}
+	if v := f["is-task"]; len(v) > 0 {
+		if _, err := strconv.ParseBool(v[0]); err != nil || len(v) > 1 {
+			return nil, fmt.Errorf("invalid filter 'is-task=[%s]'", strings.Join(v, " "))
+		}
+	}
 	return f, nil
+}
+
+// portFilter reads publish or expose filters, PORT[/PROTO] with PORT a
+// number or a range, as Docker's daemon does, into the ports they name,
+// "80/tcp".
+func portFilter(key string, values []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, v := range values {
+		port, proto, ok := strings.Cut(v, "/")
+		if !ok || proto == "" {
+			proto = "tcp"
+		}
+		first, last, isRange := strings.Cut(port, "-")
+		start, err := strconv.ParseUint(first, 10, 16)
+		if err != nil {
+			return nil, fmt.Errorf("error while looking up for %s %s: invalid start port '%s': invalid syntax", key, port, first)
+		}
+		end := start
+		if isRange {
+			if end, err = strconv.ParseUint(last, 10, 16); err != nil {
+				return nil, fmt.Errorf("error while looking up for %s %s: invalid end port '%s': invalid syntax", key, port, last)
+			}
+			if end < start {
+				return nil, fmt.Errorf("error while looking up for %s %s: invalid range specified for port: %s", key, port, port)
+			}
+		}
+		for p := start; p <= end; p++ {
+			out[fmt.Sprintf("%d/%s", p, strings.ToLower(proto))] = true
+		}
+	}
+	return out, nil
+}
+
+// containerOrder is what the before and since filters leave: containers
+// made before one, and after another, as Docker's daemon lists them.
+type containerOrder struct{ before, since time.Time }
+
+// order finds the containers the before and since filters name, by name
+// or full ID, as Docker 29's daemon does, among cs.
+func (f filters) order(cs []*container.Container) (containerOrder, error) {
+	var o containerOrder
+	for key, to := range map[string]*time.Time{"before": &o.before, "since": &o.since} {
+		for _, v := range f[key] {
+			name := strings.TrimPrefix(v, "/")
+			i := slices.IndexFunc(cs, func(c *container.Container) bool { return c.ID == v || c.Name != "" && c.Name == name })
+			if i < 0 {
+				return o, fmt.Errorf("No such container: %s", v)
+			}
+			*to = cs[i].Config.Created
+		}
+	}
+	return o, nil
+}
+
+// match reports whether c passes the before and since filters.
+func (o containerOrder) match(c *container.Container) bool {
+	return (o.before.IsZero() || c.Config.Created.Before(o.before)) &&
+		(o.since.IsZero() || c.Config.Created.After(o.since))
+}
+
+// matchPorts reports whether c passes the publish and expose filters: as
+// with Docker, only a running container, paused or not, has ports to match
+// (a created one with a VM has none), those it publishes by their host
+// ports, and every port it exposes or publishes by its own.
+func (f filters) matchPorts(c *container.Container) bool {
+	publish, _ := portFilter("publish", f["publish"])
+	expose, _ := portFilter("expose", f["expose"])
+	if len(publish) == 0 && len(expose) == 0 {
+		return true
+	}
+	if c.State.Status != container.Running {
+		return false
+	}
+	for _, p := range container.Published(c.Config, c.State) {
+		if publish[fmt.Sprintf("%d/%s", p.Host.Port(), p.Protocol())] || expose[fmt.Sprintf("%d/%s", p.Guest, p.Protocol())] {
+			return true
+		}
+	}
+	for _, e := range exposedPorts(nil, c.Config.Expose, nil) {
+		if expose[e] {
+			return true
+		}
+	}
+	return false
 }
 
 // stateWord is a container's state as Docker's status filter names it.
@@ -245,6 +341,9 @@ func (f filters) matchContainer(c *container.Container) bool {
 			return false
 		}) &&
 		f.match("ancestor", func(v string) bool { return isAncestor(cfg, v) }) &&
+		f.match("is-task", func(v string) bool { b, _ := strconv.ParseBool(v); return !b }) &&
+		f.match("isolation", func(v string) bool { return v == "default" }) &&
+		f.matchPorts(c) &&
 		f.match("volume", func(v string) bool {
 			for _, vol := range cfg.Volumes {
 				if strings.EqualFold(vol.Name, v) {

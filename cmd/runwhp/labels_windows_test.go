@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/netstack"
 	"github.com/quasidock/runwhp/internal/network"
 	"github.com/quasidock/runwhp/internal/volume"
 )
@@ -72,6 +74,17 @@ func TestContainerFilters(t *testing.T) {
 	paused := mk("eeee", "p", nil, container.State{Status: container.Running, Paused: true})
 	created := mk("ffff", "c", nil, container.State{Status: container.Created})
 	all := []*container.Container{l1, l2, paused, created}
+	// Made in this order, l1 first; l1 publishes 8080 to 80 and exposes
+	// 9000/udp too; the created container publishes 8081, but has no
+	// ports to match until it runs.
+	for i, c := range all {
+		c.Config.Created = now.Add(time.Duration(i-10) * time.Minute)
+	}
+	l1.Config.Publish = []netstack.Port{{Host: netip.MustParseAddrPort("0.0.0.0:8080"), Guest: 80}}
+	l1.Config.Expose = []string{"80/tcp", "9000/udp"}
+	l1.State.Ports = l1.Config.Publish
+	created.Config.Publish = []netstack.Port{{Host: netip.MustParseAddrPort("0.0.0.0:8081"), Guest: 81}}
+	created.Config.Expose = []string{"81/tcp"}
 
 	for _, c := range []struct {
 		args []string
@@ -99,15 +112,39 @@ func TestContainerFilters(t *testing.T) {
 		{[]string{"ancestor=alpine"}, nil},
 		{[]string{"volume=data", "name=c19l1"}, []string{"c19l1"}},
 		{[]string{"volume=/anon", "name=c19l1"}, []string{"c19l1"}},
+		// testdata/docker29/a-ps.txt and b-psport.txt
+		{[]string{"before=c"}, []string{"c19l1", "c19l2", "p"}},
+		{[]string{"since=c19l1"}, []string{"c19l2", "p", "c"}},
+		{[]string{"since=c19l1", "before=p"}, []string{"c19l2"}},
+		{[]string{"before=bbbb2222"}, []string{"c19l1"}}, // a full ID
+		{[]string{"publish=8080"}, []string{"c19l1"}},
+		{[]string{"publish=8080/tcp"}, []string{"c19l1"}},
+		{[]string{"publish=8080/udp"}, nil},
+		{[]string{"publish=8000-8090"}, []string{"c19l1"}},
+		{[]string{"publish=80"}, nil},   // the host's port
+		{[]string{"publish=8081"}, nil}, // not running
+		{[]string{"expose=80"}, []string{"c19l1"}},
+		{[]string{"expose=9000/udp"}, []string{"c19l1"}},
+		{[]string{"expose=81"}, nil},
+		{[]string{"expose=8080"}, nil},
+		{[]string{"publish=1", "expose=9000/udp"}, []string{"c19l1"}}, // either
+		{[]string{"is-task=false"}, []string{"c19l1", "c19l2", "p", "c"}},
+		{[]string{"is-task=true"}, nil},
+		{[]string{"isolation=default"}, []string{"c19l1", "c19l2", "p", "c"}},
 	} {
 		f, err := parseContainerFilters(c.args)
 		if err != nil {
 			t.Errorf("%q: %v", c.args, err)
 			continue
 		}
+		order, err := f.order(all)
+		if err != nil {
+			t.Errorf("%q: %v", c.args, err)
+			continue
+		}
 		var got []string
 		for _, ctr := range all {
-			if f.matchContainer(ctr) {
+			if f.matchContainer(ctr) && order.match(ctr) {
 				got = append(got, ctr.Name)
 			}
 		}
@@ -122,9 +159,20 @@ func TestContainerFilters(t *testing.T) {
 		"label!=x=y":   "invalid filter 'label!'",
 		"novalue":      "bad format of filter (expected name=value)",
 		"exited=x":     "invalid filter 'exited=x'",
+		"publish=x":    "error while looking up for publish x: invalid start port 'x': invalid syntax",
+		"expose=1-x":   "error while looking up for expose 1-x: invalid end port 'x': invalid syntax",
+		"is-task=x":    "invalid filter 'is-task=[x]'",
+		"label!=k":     "invalid filter 'label!'",
+		"until=1h":     "invalid filter 'until'",
 	} {
 		if _, err := parseContainerFilters([]string{arg}); err == nil || err.Error() != want {
 			t.Errorf("%q: %v, want %q", arg, err, want)
+		}
+	}
+	for _, arg := range []string{"before=nosuch", "since=fff"} { // not a short ID
+		f, _ := parseContainerFilters([]string{arg})
+		if _, err := f.order(all); err == nil || err.Error() != "No such container: "+strings.SplitN(arg, "=", 2)[1] {
+			t.Errorf("%q: %v", arg, err)
 		}
 	}
 }

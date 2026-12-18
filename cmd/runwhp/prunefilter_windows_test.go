@@ -65,7 +65,7 @@ func TestDanglingFilter(t *testing.T) {
 		{[]string{"1"}, false, ""},
 		{[]string{"false"}, true, ""},
 		{[]string{"true", "false"}, false, "invalid filter 'dangling=[false true]'"},
-		{[]string{"x"}, false, "invalid filter 'dangling=x'"},
+		{[]string{"x"}, false, "invalid filter 'dangling=[x]'"},
 	} {
 		all, err := danglingFilter(c.values)
 		if c.wantErr != "" {

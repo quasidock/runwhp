@@ -82,11 +82,16 @@ func cmdList(args []string, stdout io.Writer) int {
 		errorf("%v", err)
 		return 1
 	}
+	order, err := f.order(all)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
 	var cs []*container.Container
 	for _, c := range all {
 		// The Engine API's builder is the server's; runwhp logs and
 		// inspect still take its name.
-		if f.matchContainer(c) && !isBuilder(c) {
+		if f.matchContainer(c) && order.match(c) && !isBuilder(c) {
 			cs = append(cs, c)
 		}
 	}
