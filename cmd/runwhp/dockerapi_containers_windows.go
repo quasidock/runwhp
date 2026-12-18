@@ -56,6 +56,11 @@ func (s *apiServer) containerRoutes() {
 	s.handle("POST /containers/{id}/attach", s.postContainerAttach)
 	s.handle("POST /containers/{id}/update", s.postContainerUpdate)
 	s.handle("DELETE /containers/{id}", s.deleteContainer)
+	// rm --link NAME/ALIAS: Docker's daemon looks NAME/ALIAS up as a
+	// container, finds none, and says so.
+	s.handle("DELETE /containers/{id}/{alias...}", func(w http.ResponseWriter, r *http.Request) error {
+		return notFound("No such container: %s/%s", r.PathValue("id"), r.PathValue("alias"))
+	})
 	s.handle("GET /containers/{id}/logs", s.getContainerLogs)
 	s.handle("GET /containers/{id}/stats", s.getContainerStats)
 	s.handle("GET /containers/{id}/top", s.getContainerTop)
@@ -399,7 +404,13 @@ func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.End
 			e.MacAddress = mac
 		}
 		for _, a := range cfg.Networks {
-			if a.Name != name || a.IPv4 == "" && a.IPv6 == "" {
+			if a.Name != name {
+				continue
+			}
+			// Docker 29 keeps a user-defined network's links on its
+			// endpoint, and none in HostConfig.Links.
+			e.Links = a.Links
+			if a.IPv4 == "" && a.IPv6 == "" {
 				continue
 			}
 			e.IPAMConfig = &dnetwork.EndpointIPAMConfig{}
@@ -830,6 +841,16 @@ func (s *apiServer) postContainerRename(w http.ResponseWriter, r *http.Request) 
 	return nil
 }
 
+// removeLinkError is Docker 29's answer to rm --link, which removes only
+// links on its default bridge: runwhp has none of those, and a link on a
+// user-defined network goes with its container, or its network.
+func removeLinkError(ref string) error {
+	if !strings.Contains(strings.TrimPrefix(ref, "/"), "/") {
+		return conflict("Conflict, cannot remove the default link name of the container")
+	}
+	return notFound("No such container: %s", ref)
+}
+
 func (s *apiServer) deleteContainer(w http.ResponseWriter, r *http.Request) error {
 	ref := r.PathValue("id")
 	c, err := s.resolve(ref)
@@ -837,7 +858,7 @@ func (s *apiServer) deleteContainer(w http.ResponseWriter, r *http.Request) erro
 		return err
 	}
 	if boolParam(r, "link") {
-		return badRequest("runwhp has no links to remove")
+		return removeLinkError(ref)
 	}
 	removed, err := deleteContainer(s.containers, c.ID, boolParam(r, "force"), boolParam(r, "v"))
 	if err != nil {

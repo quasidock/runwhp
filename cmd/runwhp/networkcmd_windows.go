@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -43,7 +44,7 @@ const networkUsage = `Usage:
   runwhp network inspect NETWORK...                 describe networks as JSON, with the containers on them
   runwhp network rm NETWORK...                      remove networks no container is running on
   runwhp network prune [-f]                         remove every network no container is running on
-  runwhp network connect [--alias NAME]... [--ip ADDRESS] [--ip6 ADDRESS] NETWORK CONTAINER
+  runwhp network connect [--alias NAME]... [--link NAME[:ALIAS]]... [--ip ADDRESS] [--ip6 ADDRESS] NETWORK CONTAINER
                                                     put a container on a network
   runwhp network disconnect NETWORK CONTAINER       take a container off one
 
@@ -171,16 +172,17 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 1
 		}
 	case "connect":
-		var aliases listFlag
+		var aliases, links listFlag
 		var ip, ip6 string
 		fs.Var(&aliases, "alias", "")
+		fs.Var(&links, "link", "")
 		fs.StringVar(&ip, "ip", "", "")
 		fs.StringVar(&ip6, "ip6", "", "")
 		if fs.Parse(args) != nil || fs.NArg() != 2 {
 			fs.Usage()
 			return 2
 		}
-		if err := networkConnect(root, store, fs.Arg(0), fs.Arg(1), aliases, ip, ip6); err != nil {
+		if err := networkConnect(root, store, fs.Arg(0), fs.Arg(1), aliases, links, ip, ip6); err != nil {
 			errorf("%v", err)
 			return 1
 		}
@@ -484,15 +486,28 @@ func connectTarget(root string, store *network.Store, netRef, ref string) (*netw
 	return n, cs, c, nil
 }
 
-func networkConnect(root string, store *network.Store, netRef, ref string, aliases []string, ip, ip6 string) error {
+func networkConnect(root string, store *network.Store, netRef, ref string, aliases, links []string, ip, ip6 string) error {
 	n, cs, c, err := connectTarget(root, store, netRef, ref)
 	if err != nil {
 		return err
+	}
+	var linked []string
+	for _, v := range links {
+		l, err := parseLink(v)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(linked, l) {
+			linked = append(linked, l)
+		}
 	}
 	switch n.Name {
 	case network.None:
 		return errors.New("container cannot be connected to multiple networks with one of the networks in private (none) mode")
 	case network.User:
+		if len(linked) > 0 {
+			return errDefaultNetworkLinks
+		}
 		return connectDefault(c)
 	case network.Host:
 		if _, ok := c.Config.NetworkContainer(); ok || c.Config.HostNetwork() {
@@ -500,7 +515,7 @@ func networkConnect(root string, store *network.Store, netRef, ref string, alias
 		}
 		return container.ErrConnectHost
 	}
-	a := container.Attachment{Network: n.ID, Name: n.Name, Aliases: aliases}
+	a := container.Attachment{Network: n.ID, Name: n.Name, Aliases: aliases, Links: linked}
 	if ip != "" {
 		addr, err := netip.ParseAddr(ip)
 		if err != nil || !addr.Is4() {

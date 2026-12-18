@@ -58,6 +58,7 @@ type runOptions struct {
 	debug       bool
 	networks    listFlag
 	aliases     listFlag
+	links       listFlag
 	ip, ip6     string
 	publish     listFlag
 	publishAll  bool
@@ -135,6 +136,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.Var(&o.networks, "network", "")
 	fs.Var(&o.networks, "net", "")
 	fs.Var(&o.aliases, "network-alias", "")
+	fs.Var(&o.links, "link", "")
 	fs.StringVar(&o.ip, "ip", "", "")
 	fs.StringVar(&o.ip6, "ip6", "", "")
 	fs.Var(&o.publish, "p", "")
@@ -247,8 +249,10 @@ Flags:
       --network NETWORK  user (default: outbound access through this machine, alone), none,
                          or a network made with runwhp network create, whose containers reach
                          each other by name (repeatable); NAME=N,alias=A,ip=X gives a network
-                         its own alias and address (ip6=X its IPv6 address)
+                         its own alias and address (ip6=X its IPv6 address, link=C:A a link)
       --network-alias NAME  another name for the container on its first network (repeatable)
+      --link NAME[:ALIAS]  ALIAS, for this container alone, names the container NAME names on
+                         its first network, which runwhp network create made (repeatable)
       --ip ADDRESS       the container's address on its first network
       --ip6 ADDRESS      the container's IPv6 address on its first network, made with --ipv6
   -p, --publish [IP:][HOSTPORT:]PORT[/tcp|/udp]  forward a host port to a container port
@@ -551,7 +555,7 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 		env: o.env, workdir: o.workdir, user: o.user, hostname: o.hostname,
 		interactive: o.interactive, tty: o.tty, rm: o.rm, privileged: o.privileged, groupAdd: o.groupAdd,
 		kernel: o.kernel, guestInit: o.guestInit, layers: o.layers, modules: o.modules, debug: o.debug,
-		init: o.init,
+		init:          o.init,
 		entrypointSet: entrypointSet,
 		lookupEnv:     os.LookupEnv,
 	}
@@ -582,7 +586,7 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 		return s, err
 	}
 	s.pidsLimit = max(o.pidsLimit, 0)
-	if s.network, err = parseNetworkRequest(networkFlags{modes: o.networks, aliases: o.aliases, ip: o.ip, ip6: o.ip6, publish: o.publish, addHosts: o.addHosts, expose: o.expose, publishAll: o.publishAll,
+	if s.network, err = parseNetworkRequest(networkFlags{modes: o.networks, aliases: o.aliases, links: o.links, ip: o.ip, ip6: o.ip6, publish: o.publish, addHosts: o.addHosts, expose: o.expose, publishAll: o.publishAll,
 		dns: o.dns, dnsSearch: o.dnsSearch, dnsOptions: o.dnsOptions}); err != nil {
 		return s, err
 	}

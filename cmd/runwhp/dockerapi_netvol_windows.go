@@ -252,10 +252,10 @@ func (s *apiServer) postNetworkConnect(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
-	var aliases []string
+	var aliases, links []string
 	ip, ip6 := "", ""
 	if e := req.EndpointConfig; e != nil {
-		aliases = e.Aliases
+		aliases, links = e.Aliases, e.Links
 		if e.IPAMConfig != nil && e.IPAMConfig.IPv4Address.IsValid() {
 			ip = e.IPAMConfig.IPv4Address.String()
 		}
@@ -263,7 +263,7 @@ func (s *apiServer) postNetworkConnect(w http.ResponseWriter, r *http.Request) e
 			ip6 = e.IPAMConfig.IPv6Address.String()
 		}
 	}
-	if err := networkConnect(s.root, store, n.ID, c.ID, aliases, ip, ip6); err != nil {
+	if err := networkConnect(s.root, store, n.ID, c.ID, aliases, links, ip, ip6); err != nil {
 		return networkError(err)
 	}
 	if n.Name == network.User {

@@ -228,6 +228,10 @@ type Attachment struct {
 	// for; empty means any.
 	IPv4 string `json:"ipv4,omitempty"`
 	IPv6 string `json:"ipv6,omitempty"`
+	// Links are --link's on the network, NAME:ALIAS: ALIAS names, for this
+	// container alone, whichever container on the network NAME names then,
+	// as Docker's links on a user-defined network. Nothing checks NAME.
+	Links []string `json:"links,omitempty"`
 }
 
 // Confine gives the container Docker's default confinement, as one that

@@ -108,6 +108,9 @@ type guestNIC struct {
 	// name is the interface's name in the guest, and net the ID of its
 	// network, on a user-defined one.
 	name, net string
+	// dnsLinks are the container's --links on the network, as
+	// netswitch.Linked takes them.
+	dnsLinks map[string]string
 	// links ends the links peers made to the device, once it goes.
 	links       context.Context
 	cancelLinks context.CancelFunc
@@ -373,6 +376,11 @@ func (n *guestNetwork) join(root string, cfg *container.Config, deferPorts bool,
 		if err != nil {
 			return err
 		}
+		for _, a := range cfg.Networks {
+			if a.Network == l.Net.ID {
+				nic.dnsLinks = netswitch.LinkMap(a.Links)
+			}
+		}
 		spec.Name = ifaceNames[i]
 		n.nics = append(n.nics, nic)
 		n.specs = append(n.specs, spec)
@@ -567,6 +575,9 @@ func (n *guestNetwork) retarget() error {
 	dirs := make([]netswitch.NameDirectory, len(n.nics))
 	for i, nic := range n.nics {
 		dirs[i] = nic.dir
+		if nic.dnsLinks != nil {
+			dirs[i] = netswitch.Linked{NameDirectory: nic.dir, Links: nic.dnsLinks}
+		}
 	}
 	var next netstack.Resolver
 	if n.primary >= 0 {
@@ -690,6 +701,7 @@ func (n *guestNetwork) connect(ctx context.Context, a container.Attachment, plug
 		l.Release()
 		return err
 	}
+	nic.dnsLinks = netswitch.LinkMap(a.Links)
 	n.pending = nic
 	after := insertLease(n.leases, l)
 	change := n.change(after)

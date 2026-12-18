@@ -24,6 +24,42 @@ type NameDirectory interface {
 	NameOf(ip netip.Addr) (string, bool)
 }
 
+// Linked is a network's names, with links: aliases that, for the guest
+// alone, name what another name names on the network, as Docker's --link
+// does on a user-defined network. Links maps each alias, in lower case, to
+// that name. An alias whose name resolves to nothing is looked up as any
+// other name.
+type Linked struct {
+	NameDirectory
+	Links map[string]string
+}
+
+// Resolve implements NameDirectory.
+func (l Linked) Resolve(name string) []netip.Addr {
+	if target, ok := l.Links[strings.ToLower(name)]; ok {
+		if addrs := l.NameDirectory.Resolve(target); len(addrs) > 0 {
+			return addrs
+		}
+	}
+	return l.NameDirectory.Resolve(name)
+}
+
+// LinkMap reads links, NAME:ALIAS, into Linked's Links; nil for none.
+func LinkMap(links []string) map[string]string {
+	if len(links) == 0 {
+		return nil
+	}
+	m := make(map[string]string, len(links))
+	for _, l := range links {
+		name, alias, ok := strings.Cut(l, ":")
+		if !ok {
+			alias = name
+		}
+		m[strings.ToLower(alias)] = name
+	}
+	return m
+}
+
 // Names answers DNS for a guest as Docker's embedded server does on
 // user-defined networks: names of guests on the guest's networks, the first
 // of its networks that knows a name answering, and everything else through

@@ -110,3 +110,32 @@ func TestNamesSet(t *testing.T) {
 		t.Error("x after leaving its network")
 	}
 }
+
+// A link answers its alias with what its name answers on the network, for
+// the guest that has it alone; an alias whose name answers nothing, or
+// whose name is on another network, is any other name.
+func TestLinked(t *testing.T) {
+	db, other := netip.MustParseAddr("172.22.0.2"), netip.MustParseAddr("172.22.0.9")
+	net1 := multiNames{"i54db": {db}, "taken": {other}}
+	net2 := multiNames{"i54far": {netip.MustParseAddr("172.23.0.2")}}
+	links := LinkMap([]string{"i54db:dbal", "nosuch:x", "i54far:far", "nosuch:taken", "i54db"})
+	n := &Names{Networks: []NameDirectory{Linked{net1, links}, net2}, Next: failResolver{}}
+	plain := &Names{Networks: []NameDirectory{net1, net2}, Next: failResolver{}}
+	ctx := context.Background()
+	for name, want := range map[string]netip.Addr{"dbal": db, "DBAL.": db, "i54db": db, "taken": other} {
+		if got, err := n.LookupNetIP(ctx, "ip", name); err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+	for _, name := range []string{"x", "far"} {
+		if got, err := n.LookupNetIP(ctx, "ip", name); err == nil {
+			t.Errorf("%s resolved: %v", name, got)
+		}
+	}
+	if got, err := plain.LookupNetIP(ctx, "ip", "dbal"); err == nil {
+		t.Errorf("dbal resolved without the link: %v", got)
+	}
+	if LinkMap(nil) != nil {
+		t.Error("LinkMap(nil) is not nil")
+	}
+}

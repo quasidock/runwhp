@@ -104,7 +104,8 @@ services:
     storage_opt: {size: 8g}
   client:
     image: alpine:3.20
-    links: ["web:frontend"]
+    links: ["web:frontend", "db"]
+    external_links: ["outside:o"]
     networks: [back]
   db:
     image: postgres:17
@@ -154,8 +155,8 @@ func TestTranslate(t *testing.T) {
 		Env:        []string{"FROM_FILE=1", "GREETING=hello"},
 		WorkingDir: "/app", User: "1000:1000", Hostname: "web-host", TTY: true, StdinOpen: true,
 		Memory: 512 << 20, NanoCPUs: 15e8,
-		Networks: []Attachment{{Name: "myapp_x_back", Aliases: []string{"web", "frontend"}, IPv4: "172.30.0.9"},
-			{Name: "myapp_x_front", Aliases: []string{"web", "www", "frontend"}}},
+		Networks: []Attachment{{Name: "myapp_x_back", Aliases: []string{"web"}, IPv4: "172.30.0.9"},
+			{Name: "myapp_x_front", Aliases: []string{"web", "www"}}},
 		Ports:      []Port{{HostPort: 8080, Target: 80, Protocol: "tcp"}, {HostIP: "127.0.0.2", HostPort: 8443, Target: 443, Protocol: "tcp"}, {Target: 9000, Protocol: "tcp"}, {HostPort: 5353, Target: 53, Protocol: "udp"}},
 		Expose:     []string{"9100", "9200/udp"},
 		ExtraHosts: []string{"h:host-gateway", "x:1.2.3.4"},
@@ -186,6 +187,11 @@ func TestTranslate(t *testing.T) {
 		t.Errorf("warnings: %q", pr.Warnings)
 	}
 
+	// A link is the linking service's alone.
+	client := Translate(p, p.Services["client"], &pr)
+	if len(client.Networks) != 1 || !reflect.DeepEqual(client.Networks[0].Links, []string{"web:frontend", "db:db", "outside:o"}) {
+		t.Errorf("client: %+v", client.Networks)
+	}
 	db := Translate(p, p.Services["db"], &pr)
 	if db.Memory != 1<<30 || db.NanoCPUs != 2e9 || db.Restart != "on-failure:3" || db.Image != "postgres:17" ||
 		len(db.Networks) != 1 || !reflect.DeepEqual(db.Networks[0].Aliases, []string{"db"}) {

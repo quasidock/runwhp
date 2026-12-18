@@ -195,7 +195,7 @@ func refuseUnsupported(cfg *dcontainer.Config, hc *dcontainer.HostConfig) error 
 	add(hc.IpcMode != "" && hc.IpcMode != "private" && hc.IpcMode != "shareable", "--ipc "+string(hc.IpcMode))
 	add(hc.UTSMode != "", "--uts "+string(hc.UTSMode))
 	add(hc.UsernsMode != "", "--userns "+string(hc.UsernsMode))
-	add(len(hc.Links) > 0, "--link")
+
 	add(len(hc.VolumesFrom) > 0, "--volumes-from")
 	add(hc.VolumeDriver != "" && hc.VolumeDriver != "local", "--volume-driver "+hc.VolumeDriver)
 	add(hc.CpusetCpus != "" || hc.CpusetMems != "", "--cpuset-cpus and --cpuset-mems")
@@ -223,7 +223,9 @@ func pluralIs(n int) string {
 // published ports and extra hosts as run reads --network, -p and
 // --add-host.
 func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dnetwork.NetworkingConfig) (networkRequest, error) {
-	var f networkFlags
+	// --link's: Docker's daemon gives them to the endpoint of the mode's
+	// network, beside any that endpoint has.
+	f := networkFlags{links: hc.Links}
 	mode := string(hc.NetworkMode)
 	if cfg.NetworkDisabled {
 		mode = "none"
@@ -272,8 +274,8 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 		builtin := name == "none" || name == "bridge" || name == "default" || strings.EqualFold(name, network.User)
 		want = append(want, "name="+name)
 		if e := endpoints[name]; e != nil {
-			if len(e.Links) > 0 {
-				return networkRequest{}, badRequest("--link is not supported")
+			for _, l := range e.Links {
+				want = append(want, "link="+l)
 			}
 			if e.MacAddress.String() != "" {
 				return networkRequest{}, badRequest("--mac-address is not supported")

@@ -96,6 +96,10 @@ type Attachment struct {
 	Name       string
 	Aliases    []string
 	IPv4, IPv6 string
+	// Links are the service's links and external links, NAME:ALIAS, which
+	// only its containers resolve: NAME a service, by the alias each of
+	// its containers has, or an external container.
+	Links []string
 }
 
 // Port is a published port.
@@ -239,7 +243,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		{"blkio_config", s.BlkioConfig != nil}, {"mem_reservation", s.MemReservation != 0}, {"memswap_limit", s.MemSwapLimit != 0},
 		{"mem_swappiness", s.MemSwappiness != 0}, {"cgroup_parent", s.CgroupParent != ""}, {"cgroup", s.Cgroup != ""},
 		{"isolation", s.Isolation != ""},
-		{"domainname", s.DomainName != ""}, {"mac_address", s.MacAddress != ""}, {"external_links", len(s.ExternalLinks) > 0},
+		{"domainname", s.DomainName != ""}, {"mac_address", s.MacAddress != ""},
 		{"credential_spec", s.CredentialSpec != nil}, {"runtime", s.Runtime != ""}, {"umask", s.Umask != nil},
 	} {
 		if f.set {
@@ -423,18 +427,19 @@ func pullPolicy(s types.ServiceConfig, pr *Problems) string {
 }
 
 // networks fills a container's networks: each with the service's name as
-// an alias, as Docker Compose gives it, and the aliases links ask for.
+// an alias, as Docker Compose gives it, and the service's links.
 func networks(p *types.Project, s types.ServiceConfig, c *Container, pr *Problems) {
 	if c.NoNetwork || c.DefaultNetwork || c.SharedNetwork != "" || c.HostNetwork {
 		return
 	}
-	var linkAliases []string
-	for _, other := range sortedKeys(p.Services) {
-		for _, l := range p.Services[other].Links {
-			target, alias, _ := strings.Cut(l, ":")
-			if target == s.Name && alias != "" && alias != s.Name && !slices.Contains(linkAliases, alias) {
-				linkAliases = append(linkAliases, alias)
-			}
+	var links []string
+	for _, l := range append(slices.Clone(s.Links), s.ExternalLinks...) {
+		name, alias, ok := strings.Cut(l, ":")
+		if !ok {
+			alias = name
+		}
+		if l := name + ":" + alias; name != "" && alias != "" && !slices.Contains(links, l) {
+			links = append(links, l)
 		}
 	}
 	for _, key := range sortedKeys(s.Networks) {
@@ -462,11 +467,7 @@ func networks(p *types.Project, s types.ServiceConfig, c *Container, pr *Problem
 				pr.warn("service %q: network %s: mac_address, driver_opts, interface_name and priorities are ignored", s.Name, key)
 			}
 		}
-		for _, al := range linkAliases {
-			if !slices.Contains(a.Aliases, al) {
-				a.Aliases = append(a.Aliases, al)
-			}
-		}
+		a.Links = links
 		c.Networks = append(c.Networks, a)
 	}
 }

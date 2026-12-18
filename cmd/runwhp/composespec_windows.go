@@ -110,7 +110,7 @@ func networkOf(c compose.Container) (networkRequest, error) {
 	case c.DefaultNetwork:
 	default:
 		for _, a := range c.Networks {
-			r.attach = append(r.attach, networkWant{name: a.Name, ip: a.IPv4, ip6: a.IPv6, aliases: a.Aliases})
+			r.attach = append(r.attach, networkWant{name: a.Name, ip: a.IPv4, ip6: a.IPv6, aliases: a.Aliases, links: a.Links})
 		}
 	}
 	for _, p := range c.Ports {
