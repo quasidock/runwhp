@@ -1,0 +1,84 @@
+$ docker ps -a --filter label=i54 --filter before=i54c --format {{.Names}}
+i54b
+i54a
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter since=i54a --format {{.Names}}
+i54c
+i54b
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter since=a64e793f6c2a --format {{.Names}}
+Error response from daemon: No such container: a64e793f6c2a
+[exit 1]
+
+$ docker ps -a --filter label=i54 --filter before=i54b --filter since=i54a --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter before=nosuch --format {{.Names}}
+Error response from daemon: No such container: nosuch
+[exit 1]
+
+$ docker ps -a --filter label=i54 --filter publish=80 --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter publish=18082 --format {{.Names}}
+i54c
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter publish=8080/tcp --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter publish=8080/udp --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter publish=8000-8090 --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter expose=80 --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter expose=9001/udp --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter expose=9001 --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter expose=9000-9005/udp --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter publish=x --format {{.Names}}
+Error response from daemon: error while looking up for publish x: invalid start port 'x': invalid syntax
+[exit 1]
+
+$ docker ps -a --filter label=i54 --filter is-task=true --format {{.Names}}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter is-task=false --format {{.Names}}
+i54c
+i54b
+i54a
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter is-task=x --format {{.Names}}
+Error response from daemon: invalid filter 'is-task=[x]'
+[exit 1]
+
+$ docker ps -a --filter label=i54 --filter isolation=default --format {{.Names}}
+i54c
+i54b
+i54a
+[exit 0]
+
+$ docker ps -a --filter label=i54 --filter label!=tier --format {{.Names}}
+Error response from daemon: invalid filter 'label!'
+[exit 1]
+
+$ docker ps -a --filter label=i54 --filter bogus=1 --format {{.Names}}
+Error response from daemon: invalid filter 'bogus'
+[exit 1]
+
+$ docker ps -a --filter label=i54 --filter until=1m --format {{.Names}}
+Error response from daemon: invalid filter 'until'
+[exit 1]
+

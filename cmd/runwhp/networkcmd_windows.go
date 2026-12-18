@@ -18,6 +18,7 @@ import (
 	dnetwork "github.com/moby/moby/api/types/network"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/netstack"
 	"github.com/quasidock/runwhp/internal/netswitch"
 	"github.com/quasidock/runwhp/internal/network"
@@ -163,7 +164,7 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		if !force && !confirm(stdin, "This will remove all custom networks not used by at least one container.") {
 			return 0
 		}
-		removed, err := pruneNetworks(store)
+		removed, err := pruneNetworks(store, gc.Filter{})
 		printSection(stdout, "Deleted Networks:", removed)
 		if err != nil {
 			errorf("%v", err)
@@ -281,7 +282,7 @@ func optionMap(kvs []string) map[string]string {
 
 // pruneNetworks removes every user-defined network no container is running
 // on, and names them.
-func pruneNetworks(store *network.Store) ([]string, error) {
+func pruneNetworks(store *network.Store, f gc.Filter) ([]string, error) {
 	nets, err := store.List()
 	if err != nil {
 		return nil, err
@@ -289,7 +290,7 @@ func pruneNetworks(store *network.Store) ([]string, error) {
 	var removed []string
 	var errs []error
 	for _, n := range nets {
-		if n.IsBuiltin() {
+		if n.IsBuiltin() || !f.Match(n.Created, n.Labels) {
 			continue
 		}
 		ok, err := store.RemoveIfUnused(n)

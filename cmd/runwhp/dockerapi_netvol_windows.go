@@ -193,14 +193,15 @@ func (s *apiServer) deleteNetwork(w http.ResponseWriter, r *http.Request) error 
 }
 
 func (s *apiServer) postNetworksPrune(w http.ResponseWriter, r *http.Request) error {
-	f, err := filtersFrom(r.URL.Query().Get("filters"), "label", "label!", "until")
+	m, err := dockerapi.DecodeFilters(r.URL.Query().Get("filters"))
 	if err != nil {
-		return err
+		return badRequest("%v", err)
 	}
-	if len(f) > 0 {
-		return badRequest("runwhp's network prune takes no filters yet")
+	f, err := pruneFilters(m, kindNetworks, time.Now())
+	if err != nil {
+		return badRequest("%v", err)
 	}
-	removed, err := pruneNetworks(network.Open(s.root))
+	removed, err := pruneNetworks(network.Open(s.root), f)
 	if err != nil {
 		s.logf("network prune: %v", err)
 	}
@@ -399,13 +400,17 @@ func (s *apiServer) deleteVolume(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *apiServer) postVolumesPrune(w http.ResponseWriter, r *http.Request) error {
-	f, err := filtersFrom(r.URL.Query().Get("filters"), "label", "label!", "all")
+	m, err := dockerapi.DecodeFilters(r.URL.Query().Get("filters"))
 	if err != nil {
-		return err
+		return badRequest("%v", err)
+	}
+	f, err := pruneFilters(m, kindVolumes, time.Now())
+	if err != nil {
+		return badRequest("%v", err)
 	}
 	resp := dvolume.PruneReport{VolumesDeleted: []string{}}
 	// Only anonymous volumes unless all is given, as Docker does.
-	all := len(f["all"]) > 0 && (f["all"][0] == "true" || f["all"][0] == "1")
+	all := len(m["all"]) > 0 && (m["all"][0] == "true" || m["all"][0] == "1")
 	release, err := gc.Exclusive(s.root, func() {})
 	if err != nil {
 		return err
@@ -415,15 +420,7 @@ func (s *apiServer) postVolumesPrune(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	p := u.UnusedVolumes(all)
-	var keep []*gc.Volume
-	for _, v := range p.Volumes {
-		if (filters{"label": f["label"]}).matchLabels(v.Labels) && notLabels(f["label!"], v.Labels) {
-			keep = append(keep, v)
-		}
-	}
-	p.Volumes = keep
-	rep := u.Apply(p)
+	rep := u.Apply(u.VolumePrune(all, f))
 	resp.VolumesDeleted = append(resp.VolumesDeleted, rep.Volumes...)
 	resp.SpaceReclaimed = uint64(max(rep.Freed, 0))
 	for _, v := range rep.Volumes {

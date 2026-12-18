@@ -1,0 +1,51 @@
+$ docker compose up -d
+ Network i54proj_default Creating 
+ Network i54proj_default Created 
+ Container i54proj-db-1 Creating 
+ Container i54proj-db-1 Created 
+ Container i54proj-app-1 Creating 
+ Container i54proj-app-1 Created 
+ Container i54proj-db-1 Starting 
+ Container i54proj-db-1 Started 
+ Container i54proj-app-1 Starting 
+ Container i54proj-app-1 Started 
+[exit 0]
+
+$ docker inspect -f {{json .HostConfig.Links}} i54proj-app-1
+null
+[exit 0]
+
+$ docker compose exec app getent hosts database
+172.24.0.2        database  database
+[exit 0]
+
+$ docker compose exec db getent hosts database
+[exit 2]
+
+$ docker compose run --rm app sh -c getent hosts app; getent hosts i54proj-app-1; getent hosts app-1
+ Container i54proj-db-1 Running 
+ Container i54proj-app-run-64c0c7970120 Creating 
+ Container i54proj-app-run-64c0c7970120 Created 
+172.24.0.3        app  app
+172.24.0.3        i54proj-app-1  i54proj-app-1
+[exit 2]
+
+$ docker compose run --rm --label i54=1 app true
+ Container i54proj-db-1 Running 
+ Container i54proj-app-run-712de3d395dd Creating 
+ Container i54proj-app-run-712de3d395dd Created 
+[exit 0]
+
+$ docker compose down
+ Container i54proj-app-1 Stopping 
+ Container i54proj-app-1 Stopped 
+ Container i54proj-app-1 Removing 
+ Container i54proj-app-1 Removed 
+ Container i54proj-db-1 Stopping 
+ Container i54proj-db-1 Stopped 
+ Container i54proj-db-1 Removing 
+ Container i54proj-db-1 Removed 
+ Network i54proj_default Removing 
+ Network i54proj_default Removed 
+[exit 0]
+

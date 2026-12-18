@@ -1,0 +1,57 @@
+$ docker run --rm --label i54=1 --mac-address 02:00:00:aa:bb:cc alpine:3.20 ip link show eth0
+2: eth0@if58: <BROADCAST,MULTICAST,UP,LOWER_UP,M-DOWN> mtu 1500 qdisc noqueue state UP 
+    link/ether 02:00:00:aa:bb:cc brd ff:ff:ff:ff:ff:ff
+[exit 0]
+
+$ docker run --rm --label i54=1 --network i54net --mac-address 02:00:00:aa:bb:cd alpine:3.20 sh -c ip link show eth0; ip -6 addr show eth0
+2: eth0@if60: <BROADCAST,MULTICAST,UP,LOWER_UP,M-DOWN> mtu 1500 qdisc noqueue state UP 
+    link/ether 02:00:00:aa:bb:cd brd ff:ff:ff:ff:ff:ff
+[exit 0]
+
+$ docker run --rm --label i54=1 --network name=i54net,mac-address=02:00:00:aa:bb:ce alpine:3.20 ip link show eth0
+2: eth0@if62: <BROADCAST,MULTICAST,UP,LOWER_UP,M-DOWN> mtu 1500 qdisc noqueue state UP 
+    link/ether 02:00:00:aa:bb:ce brd ff:ff:ff:ff:ff:ff
+[exit 0]
+
+$ docker run --rm --label i54=1 --mac-address 01:00:00:aa:bb:cc alpine:3.20 true
+docker: Error response from daemon: failed to set up container networking: failed to add interface vethea61c01 to sandbox: error setting interface "vethea61c01" MAC to "01:00:00:aa:bb:cc": cannot assign requested address
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --mac-address zz alpine:3.20 true
+docker: zz is not a valid mac address
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --mac-address 02:00:00:aa:bb alpine:3.20 true
+docker: 02:00:00:aa:bb is not a valid mac address
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --network i54net --mac-address 02:00:00:aa:bb:cf alpine:3.20 true
+[exit 0]
+
+$ docker inspect -f {{.Config.MacAddress}} {{.NetworkSettings.Networks.i54net.MacAddress}} {{json .NetworkSettings.MacAddress}} i54mac
+
+template parsing error: template: :1:9: executing "" at <.Config.MacAddress>: map has no entry for key "MacAddress"
+[exit 1]
+
+$ docker exec i54db ping -c1 -W2 i54mac
+PING i54mac (172.22.0.5): 56 data bytes
+64 bytes from 172.22.0.5: seq=0 ttl=64 time=0.195 ms
+
+--- i54mac ping statistics ---
+1 packets transmitted, 1 packets received, 0% packet loss
+round-trip min/avg/max = 0.195/0.195/0.195 ms
+[exit 0]
+
+$ docker exec i54db sh -c ip neigh
+172.22.0.5 dev eth0 lladdr 02:00:00:aa:bb:cf ref 1 used 0/0/0 probes 4 REACHABLE
+[exit 0]
+
+$ docker run --rm --label i54=1 --network none --mac-address 02:00:00:aa:bb:cc alpine:3.20 true
+[exit 0]
+

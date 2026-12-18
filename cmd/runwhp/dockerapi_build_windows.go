@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -329,8 +330,13 @@ func (s *apiServer) postBuildPrune(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return badRequest("%v", err)
 	}
-	if len(m) > 0 {
-		return badRequest("runwhp's build cache prune takes no filters")
+	f, err := pruneFilters(m, kindCache, time.Now())
+	if err != nil {
+		return badRequest("%v", err)
+	}
+	space, err := cacheSpaceParams(r, s.root)
+	if err != nil {
+		return badRequest("failed to prune build cache: %v", err)
 	}
 	release, err := gc.Exclusive(s.root, func() {})
 	if err != nil {
@@ -341,7 +347,7 @@ func (s *apiServer) postBuildPrune(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	rep := u.Apply(u.BuildCache(boolParam(r, "all")))
+	rep := u.Apply(u.CachePrune(boolParam(r, "all"), f, space))
 	resp := build.CachePruneReport{CachesDeleted: rep.Cache, SpaceReclaimed: uint64(max(rep.Freed, 0))}
 	if resp.CachesDeleted == nil {
 		resp.CachesDeleted = []string{}

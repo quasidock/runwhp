@@ -1,0 +1,13 @@
+$ docker rm i54rm1 i54nosuch
+i54rm1
+Error response from daemon: No such container: i54nosuch
+[exit 1]
+
+$ docker rm i54db
+Error response from daemon: cannot remove container "i54db": container is running: stop the container before removing or force remove
+[exit 1]
+
+$ docker container rm -f i54db
+i54db
+[exit 0]
+

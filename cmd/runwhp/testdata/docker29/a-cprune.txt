@@ -1,0 +1,52 @@
+$ docker container prune -f --filter label=i54 --filter until=1h
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker container prune -f --filter label=i54 --filter until=2026-12-18T12:31:36
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker container prune -f --filter label=i54 --filter until=1797597096
+Deleted Containers:
+2d84753b2a48f84d74a237d1a305b840cc6326f3876ac5ba781345a9143a1495
+a64e793f6c2ab2f92cb06fe7a3893e6c97b2a981a48d5f8329da46f32a2ca14d
+
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker container prune -f --filter label=i54 --filter until=junk
+Error response from daemon: failed to parse value as time or duration: invalid seconds "junk": invalid syntax
+[exit 1]
+
+$ docker container prune -f --filter label=i54 --filter until=1s
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker container prune -f --filter label=i54 --filter before=x
+Error response from daemon: invalid filter 'before'
+[exit 1]
+
+$ docker container prune -f --filter label=i54 --filter label!=keep
+Deleted Containers:
+7dc3795acbe9a11862c8ad41c2d121b1d9c3179ba3c2243f826ffb7f68c2a756
+
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker container prune -f --filter label=i54 --filter label=keep=yes
+Deleted Containers:
+e99ff7613fbea0703ec9c7168d786b4f9b54ecfe2a62717f4a6a54a65e3e6758
+
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker container prune --help
+Usage:  docker container prune [OPTIONS]
+
+Remove all stopped containers
+
+Options:
+      --filter filter   Provide filter values (e.g. "until=<timestamp>")
+  -f, --force           Do not prompt for confirmation
+[exit 0]
+

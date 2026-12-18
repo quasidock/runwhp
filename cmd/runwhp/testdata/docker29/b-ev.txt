@@ -1,0 +1,29 @@
+$ docker events --since 1797597358 --until 1797597359 --filter label=i54
+2026-12-18T19:35:58.574044463+07:00 container create ada0bdd42f758914b0b48884cb382b6fcff3d821f5e0597007d0f1add7bb5c96 (i54=1, image=alpine:3.20, name=i54ev)
+2026-12-18T19:35:58.841854373+07:00 container start ada0bdd42f758914b0b48884cb382b6fcff3d821f5e0597007d0f1add7bb5c96 (i54=1, image=alpine:3.20, name=i54ev)
+[exit 0]
+
+$ docker events --since 1797597358 --until 1797597359 --filter label=i54 --filter event=start
+2026-12-18T19:35:58.841854373+07:00 container start ada0bdd42f758914b0b48884cb382b6fcff3d821f5e0597007d0f1add7bb5c96 (i54=1, image=alpine:3.20, name=i54ev)
+[exit 0]
+
+$ docker events --since 1797597358 --until 1797597359 --filter label=i54 --format {{.Type}} {{.Action}} {{.Actor.Attributes.name}} {{.Status}} {{.ID}} {{.From}} {{.Scope}} {{.TimeNano}}
+Error parsing format: template: :1:51: executing "" at <.Status>: can't evaluate field Status in type *events.Message
+[exit 64]
+
+$ docker events --since 1797597358 --until 1797597359 --filter label=i54 --format json
+{"Type":"container","Action":"create","Actor":{"ID":"ada0bdd42f758914b0b48884cb382b6fcff3d821f5e0597007d0f1add7bb5c96","Attributes":{"i54":"1","image":"alpine:3.20","name":"i54ev"}},"scope":"local","time":1797597358,"timeNano":1797597358574044463}
+{"Type":"container","Action":"start","Actor":{"ID":"ada0bdd42f758914b0b48884cb382b6fcff3d821f5e0597007d0f1add7bb5c96","Attributes":{"i54":"1","image":"alpine:3.20","name":"i54ev"}},"scope":"local","time":1797597358,"timeNano":1797597358841854373}
+[exit 0]
+
+$ docker events --since 1797597358 --until 1797597359 --filter bogus=1
+2026-12-18T19:35:58.574044463+07:00 container create ada0bdd42f758914b0b48884cb382b6fcff3d821f5e0597007d0f1add7bb5c96 (i54=1, image=alpine:3.20, name=i54ev)
+2026-12-18T19:35:58.819881593+07:00 network connect d01ff9a4d7ca3f2b94d480ecd91fd4fb465342fdea6de4408bb600655f178e02 (container=ada0bdd42f758914b0b48884cb382b6fcff3d821f5e0597007d0f1add7bb5c96, name=bridge, type=bridge)
+2026-12-18T19:35:58.841854373+07:00 container start ada0bdd42f758914b0b48884cb382b6fcff3d821f5e0597007d0f1add7bb5c96 (i54=1, image=alpine:3.20, name=i54ev)
+[exit 0]
+
+$ docker system events --since 1797597358 --until 1797597359 --filter label=i54 --filter type=container --format {{.Action}}
+create
+start
+[exit 0]
+

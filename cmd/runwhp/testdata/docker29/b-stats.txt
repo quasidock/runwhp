@@ -1,0 +1,45 @@
+$ docker stats --no-stream i54db i54app
+CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O         BLOCK I/O    PIDS
+8d5fc5f355ed   i54db     0.00%     352KiB / 7.426GiB   0.00%     2.52kB / 308B   0B / 0B      1
+c6c7c6b82eef   i54app    0.00%     540KiB / 7.426GiB   0.01%     2.25kB / 126B   221kB / 0B   1
+[exit 0]
+
+$ docker stats --no-stream --format json i54db
+{"BlockIO":"0B / 0B","CPUPerc":"0.00%","Container":"i54db","ID":"8d5fc5f355ed","MemPerc":"0.00%","MemUsage":"352KiB / 7.426GiB","Name":"i54db","NetIO":"2.52kB / 308B","PIDs":"1"}
+[exit 0]
+
+$ docker stats --no-stream --format table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}\t{{.ID}}\t{{.Container}} i54db
+NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O         BLOCK I/O   PIDS      CONTAINER ID   CONTAINER
+i54db     0.00%     352KiB / 7.426GiB   0.00%     2.52kB / 308B   0B / 0B     1         8d5fc5f355ed   i54db
+[exit 0]
+
+$ docker stats --no-stream -a --filter label=i54
+unknown flag: --filter
+
+Usage:  docker stats [OPTIONS] [CONTAINER...]
+
+Run 'docker stats --help' for more information
+[exit 125]
+
+$ docker system df
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          8         6         3.303GB   892.1MB (27%)
+Containers      18        10        337MB     337MB (100%)
+Local Volumes   29        7         7.315GB   7.262GB (99%)
+Build Cache     8         0         1.935GB   0B
+[exit 0]
+
+$ docker system df --format json
+{"Active":"6","Reclaimable":"892.1MB (27%)","Size":"3.303GB","TotalCount":"8","Type":"Images"}
+{"Active":"10","Reclaimable":"337MB (100%)","Size":"337MB","TotalCount":"18","Type":"Containers"}
+{"Active":"7","Reclaimable":"7.262GB (99%)","Size":"7.315GB","TotalCount":"29","Type":"Local Volumes"}
+{"Active":"0","Reclaimable":"0B","Size":"1.935GB","TotalCount":"8","Type":"Build Cache"}
+[exit 0]
+
+$ docker system df --format {{.Type}} {{.TotalCount}} {{.Active}} {{.Size}} {{.Reclaimable}}
+Images 8 6 3.303GB 892.1MB (27%)
+Containers 18 10 337MB 337MB (100%)
+Local Volumes 29 7 7.315GB 7.262GB (99%)
+Build Cache 8 0 1.935GB 0B
+[exit 0]
+

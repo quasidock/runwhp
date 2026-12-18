@@ -358,8 +358,11 @@ func (s *apiServer) getImages(w http.ResponseWriter, r *http.Request) error {
 	if err := dockerapi.CheckFilterKeys(m, "reference", "dangling", "label", "before", "since", "until"); err != nil {
 		return badRequest("%v", err)
 	}
-	if len(m["until"]) > 0 {
-		return badRequest("runwhp's image list takes no until filter yet")
+	var until time.Time
+	if v := m["until"]; len(v) > 0 {
+		if until, err = untilTime(v[0], time.Now()); err != nil {
+			return badRequest("invalid value for 'until' filter: %v", err)
+		}
 	}
 	// A legacy client's filter parameter is a reference.
 	if v := r.URL.Query().Get("filter"); v != "" {
@@ -400,6 +403,8 @@ func (s *apiServer) getImages(w http.ResponseWriter, r *http.Request) error {
 		case !before.IsZero() && !t.Before(before):
 			continue
 		case !since.IsZero() && !t.After(since):
+			continue
+		case !until.IsZero() && t.After(until):
 			continue
 		}
 		if d := m["dangling"]; len(d) > 0 {
@@ -626,15 +631,13 @@ func (s *apiServer) postImagesPrune(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return badRequest("%v", err)
 	}
-	if err := dockerapi.CheckFilterKeys(m, "dangling", "label", "label!", "until"); err != nil {
+	f, err := pruneFilters(m, kindImages, time.Now())
+	if err != nil {
 		return badRequest("%v", err)
 	}
-	if len(m["until"]) > 0 || len(m["label"]) > 0 || len(m["label!"]) > 0 {
-		return badRequest("runwhp's image prune takes only the dangling filter yet")
-	}
-	all := false
-	if d := m["dangling"]; len(d) > 0 && (d[0] == "false" || d[0] == "0") {
-		all = true
+	all, err := danglingFilter(m["dangling"])
+	if err != nil {
+		return badRequest("%v", err)
 	}
 	release, err := gc.Exclusive(s.root, func() {})
 	if err != nil {
@@ -645,11 +648,7 @@ func (s *apiServer) postImagesPrune(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	p := u.Dangling()
-	if all {
-		p = u.Unused()
-	}
-	rep := u.Apply(p)
+	rep := u.Apply(u.ImagePrune(all, f))
 	out := dimage.PruneReport{ImagesDeleted: []dimage.DeleteResponse{}, SpaceReclaimed: uint64(max(rep.Freed, 0))}
 	for _, t := range rep.Untagged {
 		out.ImagesDeleted = append(out.ImagesDeleted, dimage.DeleteResponse{Untagged: t})

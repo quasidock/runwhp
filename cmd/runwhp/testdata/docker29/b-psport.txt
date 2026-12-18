@@ -1,0 +1,59 @@
+$ docker ps --filter label=i54 --filter publish=18083 --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter publish=18083/tcp --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter publish=18083/udp --format {{.Names}}
+[exit 0]
+
+$ docker ps --filter label=i54 --filter publish=18084/udp --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter publish=18000-18090 --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter publish=18000-18090/udp --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter publish=8080 --format {{.Names}}
+[exit 0]
+
+$ docker ps --filter label=i54 --filter expose=8080 --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter expose=8080/tcp --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter expose=53/udp --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter expose=53 --format {{.Names}}
+[exit 0]
+
+$ docker ps --filter label=i54 --filter expose=9001/udp --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter expose=9000-9005/udp --format {{.Names}}
+i54p
+[exit 0]
+
+$ docker ps --filter label=i54 --filter expose=9000-9005 --format {{.Names}}
+[exit 0]
+
+$ docker ps --filter label=i54 --filter expose=18083 --format {{.Names}}
+[exit 0]
+
+$ docker ps --filter label=i54 --format {{.Ports}}
+9000-9002/udp, 127.0.0.1:18084->53/udp, 127.0.0.1:18083->8080/tcp
+[exit 0]
+

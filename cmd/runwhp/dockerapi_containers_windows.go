@@ -1169,23 +1169,11 @@ func (s *apiServer) postContainersPrune(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return badRequest("%v", err)
 	}
-	if err := dockerapi.CheckFilterKeys(m, "label", "label!", "until"); err != nil {
+	f, err := pruneFilters(m, kindContainers, time.Now())
+	if err != nil {
 		return badRequest("%v", err)
 	}
-	if len(m["until"]) > 0 {
-		return badRequest("runwhp's prunes take no until filter yet")
-	}
-	cs, err := s.containers.List()
-	if err != nil {
-		return err
-	}
-	keep := map[string]bool{}
-	for _, c := range cs {
-		if !labelFilters(m).matchContainerLabels(c.Config.Labels) {
-			keep[c.ID] = true
-		}
-	}
-	ids, freed, errs := pruneContainersExcept(s.root, keep)
+	ids, freed, errs := pruneContainersWhere(s.root, f)
 	if len(errs) > 0 {
 		s.logf("container prune: %v", errors.Join(errs...))
 	}
@@ -1194,25 +1182,6 @@ func (s *apiServer) postContainersPrune(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, dcontainer.PruneReport{ContainersDeleted: ids, SpaceReclaimed: uint64(max(freed, 0))})
 	return nil
-}
-
-// labelFilters are a prune's label and label! filters.
-type labelFilters map[string][]string
-
-func (f labelFilters) matchContainerLabels(labels map[string]string) bool {
-	return filters{"label": f["label"]}.matchLabels(labels) && notLabels(f["label!"], labels)
-}
-
-// notLabels reports whether labels has none of the KEY or KEY=VALUE given.
-func notLabels(not []string, labels map[string]string) bool {
-	for _, l := range not {
-		k, v, hasValue := strings.Cut(l, "=")
-		got, ok := labels[k]
-		if ok && (!hasValue || got == v) {
-			return false
-		}
-	}
-	return true
 }
 
 // The files of a container: in this process, through the runwhp running

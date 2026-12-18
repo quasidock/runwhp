@@ -1,0 +1,100 @@
+$ docker ps --filter label=i54
+CONTAINER ID   IMAGE         COMMAND       CREATED        STATUS        PORTS                       NAMES
+1276bbdcfd94   alpine:3.20   "sleep 600"   1 second ago   Up 1 second   127.0.0.1:18082->8080/tcp   i54c
+[exit 0]
+
+$ docker ps -a --filter label=i54
+CONTAINER ID   IMAGE         COMMAND       CREATED         STATUS        PORTS                       NAMES
+1276bbdcfd94   alpine:3.20   "sleep 600"   1 second ago    Up 1 second   127.0.0.1:18082->8080/tcp   i54c
+2d84753b2a48   alpine:3.20   "true"        3 seconds ago   Created                                   i54b
+a64e793f6c2a   alpine:3.20   "true"        6 seconds ago   Created                                   i54a
+[exit 0]
+
+$ docker ps -a -s --filter label=i54
+CONTAINER ID   IMAGE         COMMAND       CREATED         STATUS        PORTS                       NAMES     SIZE
+1276bbdcfd94   alpine:3.20   "sleep 600"   1 second ago    Up 1 second   127.0.0.1:18082->8080/tcp   i54c      0B (virtual 7.81MB)
+2d84753b2a48   alpine:3.20   "true"        3 seconds ago   Created                                   i54b      0B (virtual 7.81MB)
+a64e793f6c2a   alpine:3.20   "true"        6 seconds ago   Created                                   i54a      0B (virtual 7.81MB)
+[exit 0]
+
+$ docker ps -a --no-trunc --filter label=i54
+CONTAINER ID                                                       IMAGE         COMMAND       CREATED         STATUS        PORTS                       NAMES
+1276bbdcfd94e07b819d628c631ec506cdb9a91dd6d8f1222dbef8ce254496b5   alpine:3.20   "sleep 600"   1 second ago    Up 1 second   127.0.0.1:18082->8080/tcp   i54c
+2d84753b2a48f84d74a237d1a305b840cc6326f3876ac5ba781345a9143a1495   alpine:3.20   "true"        3 seconds ago   Created                                   i54b
+a64e793f6c2ab2f92cb06fe7a3893e6c97b2a981a48d5f8329da46f32a2ca14d   alpine:3.20   "true"        6 seconds ago   Created                                   i54a
+[exit 0]
+
+$ docker ps -n 2 --filter label=i54
+CONTAINER ID   IMAGE         COMMAND       CREATED         STATUS        PORTS                       NAMES
+1276bbdcfd94   alpine:3.20   "sleep 600"   1 second ago    Up 1 second   127.0.0.1:18082->8080/tcp   i54c
+2d84753b2a48   alpine:3.20   "true"        3 seconds ago   Created                                   i54b
+[exit 0]
+
+$ docker ps -l --filter label=i54
+CONTAINER ID   IMAGE         COMMAND       CREATED        STATUS        PORTS                       NAMES
+1276bbdcfd94   alpine:3.20   "sleep 600"   1 second ago   Up 1 second   127.0.0.1:18082->8080/tcp   i54c
+[exit 0]
+
+$ docker ps -a -q --filter label=i54
+1276bbdcfd94
+2d84753b2a48
+a64e793f6c2a
+[exit 0]
+
+$ docker ps -a --filter label=i54 --format json
+{"Command":"\"sleep 600\"","CreatedAt":"2026-12-18 19:31:36 +0700 +07","HealthStatus":"none","ID":"1276bbdcfd94","Image":"alpine:3.20","Labels":"i54=1","LocalVolumes":"0","Mounts":"","Names":"i54c","Networks":"bridge","Platform":null,"Ports":"127.0.0.1:18082-\u003e8080/tcp","RunningFor":"1 second ago","Size":"0B","State":"running","Status":"Up 1 second"}
+{"Command":"\"true\"","CreatedAt":"2026-12-18 19:31:34 +0700 +07","HealthStatus":"none","ID":"2d84753b2a48","Image":"alpine:3.20","Labels":"i54=1,tier=b","LocalVolumes":"0","Mounts":"","Names":"i54b","Networks":"bridge","Platform":null,"Ports":"","RunningFor":"3 seconds ago","Size":"0B","State":"created","Status":"Created"}
+{"Command":"\"true\"","CreatedAt":"2026-12-18 19:31:31 +0700 +07","HealthStatus":"none","ID":"a64e793f6c2a","Image":"alpine:3.20","Labels":"i54=1,tier=a","LocalVolumes":"0","Mounts":"","Names":"i54a","Networks":"bridge","Platform":null,"Ports":"","RunningFor":"6 seconds ago","Size":"0B","State":"created","Status":"Created"}
+[exit 0]
+
+$ docker ps -a -s --filter label=i54 --format json
+{"Command":"\"sleep 600\"","CreatedAt":"2026-12-18 19:31:36 +0700 +07","HealthStatus":"none","ID":"1276bbdcfd94","Image":"alpine:3.20","Labels":"i54=1","LocalVolumes":"0","Mounts":"","Names":"i54c","Networks":"bridge","Platform":null,"Ports":"127.0.0.1:18082-\u003e8080/tcp","RunningFor":"1 second ago","Size":"0B (virtual 7.81MB)","State":"running","Status":"Up 1 second"}
+{"Command":"\"true\"","CreatedAt":"2026-12-18 19:31:34 +0700 +07","HealthStatus":"none","ID":"2d84753b2a48","Image":"alpine:3.20","Labels":"i54=1,tier=b","LocalVolumes":"0","Mounts":"","Names":"i54b","Networks":"bridge","Platform":null,"Ports":"","RunningFor":"3 seconds ago","Size":"0B (virtual 7.81MB)","State":"created","Status":"Created"}
+{"Command":"\"true\"","CreatedAt":"2026-12-18 19:31:31 +0700 +07","HealthStatus":"none","ID":"a64e793f6c2a","Image":"alpine:3.20","Labels":"i54=1,tier=a","LocalVolumes":"0","Mounts":"","Names":"i54a","Networks":"bridge","Platform":null,"Ports":"","RunningFor":"6 seconds ago","Size":"0B (virtual 7.81MB)","State":"created","Status":"Created"}
+[exit 0]
+
+$ docker ps -a --filter label=i54 --format table {{.Names}}\t{{.Status}}\t{{.Label "tier"}}
+NAMES     STATUS        tier
+i54c      Up 1 second   
+i54b      Created       b
+i54a      Created       a
+[exit 0]
+
+$ docker ps -a --filter label=i54 --format {{json .Labels}} {{.Networks}} {{.Mounts}} {{.LocalVolumes}} {{.Size}} {{.RunningFor}} {{.CreatedAt}} {{.State}}
+"i54=1" bridge  0 0B (virtual 7.81MB) 1 second ago 2026-12-18 19:31:36 +0700 +07 running
+"i54=1,tier=b" bridge  0 0B (virtual 7.81MB) 3 seconds ago 2026-12-18 19:31:34 +0700 +07 created
+"i54=1,tier=a" bridge  0 0B (virtual 7.81MB) 6 seconds ago 2026-12-18 19:31:31 +0700 +07 created
+[exit 0]
+
+$ docker ps -a --filter label=i54 --format {{.ID}} {{.Image}} {{.Command}} {{.Ports}}
+1276bbdcfd94 alpine:3.20 "sleep 600" 127.0.0.1:18082->8080/tcp
+2d84753b2a48 alpine:3.20 "true" 
+a64e793f6c2a alpine:3.20 "true" 
+[exit 0]
+
+$ docker ps -a --filter label=i54 --format {{upper .Names}} {{lower .State}} {{title .State}} {{truncate .Names 2}} {{pad .Names 1 1}}|{{split .Names "5"}} {{join (split .Names "5") "-"}}
+I54C running Running i5  i54c |[i 4c] i-4c
+I54B created Created i5  i54b |[i 4b] i-4b
+I54A created Created i5  i54a |[i 4a] i-4a
+[exit 0]
+
+$ docker ps -a --filter label=i54 --format {{.Nope}}
+failed to execute template: template: :1:2: executing "" at <.Nope>: can't evaluate field Nope in type *formatter.ContainerContext
+[exit 1]
+
+$ docker ps -a --filter label=i54 --format {{
+failed to parse template: template: :1: unclosed action
+[exit 1]
+
+$ docker container ls -a --filter label=i54 --format {{.Names}}
+i54c
+i54b
+i54a
+[exit 0]
+
+$ docker container list -a --filter label=i54 --format {{.Names}}
+i54c
+i54b
+i54a
+[exit 0]
+

@@ -1,0 +1,60 @@
+$ docker images i54img
+IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA
+i54img:lab   a4484b1bbd17       7.81MB             0B        
+i54img:new   a4484b1bbd17       7.81MB             0B        
+[exit 0]
+
+$ docker images --filter reference=i54img --format json
+{"Containers":"0","CreatedAt":"2026-12-18 19:31:42 +0700 +07","CreatedSince":"Less than a second ago","Digest":"\u003cnone\u003e","ID":"a4484b1bbd17","Repository":"i54img","SharedSize":"N/A","Size":"7.81MB","Tag":"lab","UniqueSize":"N/A"}
+{"Containers":"0","CreatedAt":"2026-12-18 19:31:42 +0700 +07","CreatedSince":"Less than a second ago","Digest":"\u003cnone\u003e","ID":"a4484b1bbd17","Repository":"i54img","SharedSize":"N/A","Size":"7.81MB","Tag":"new","UniqueSize":"N/A"}
+[exit 0]
+
+$ docker images --filter reference=i54img --format {{.ID}} {{.Repository}} {{.Tag}} {{.Digest}} {{.CreatedSince}} {{.CreatedAt}} {{.Size}} {{.Containers}} {{.VirtualSize}} {{.SharedSize}} {{.UniqueSize}}
+template parsing error: template: :1:106: executing "" at <.VirtualSize>: can't evaluate field VirtualSize in type *formatter.imageContext
+[exit 1]
+
+$ docker images --filter reference=i54img --filter until=1h
+IMAGE   ID             DISK USAGE   CONTENT SIZE   EXTRA
+[exit 0]
+
+$ docker images --filter reference=i54img --filter until=1s
+IMAGE   ID             DISK USAGE   CONTENT SIZE   EXTRA
+[exit 0]
+
+$ docker images --filter reference=i54img --filter until=junk
+Error response from daemon: invalid value for 'until' filter: failed to parse value as time or duration: invalid seconds "junk": invalid syntax
+[exit 1]
+
+$ docker images --filter reference=i54img --filter label=tier=a -q
+a4484b1bbd17
+a4484b1bbd17
+[exit 0]
+
+$ docker images --digests i54img
+REPOSITORY   TAG       DIGEST    IMAGE ID       CREATED        SIZE
+i54img       lab       <none>    a4484b1bbd17   1 second ago   7.81MB
+i54img       new       <none>    a4484b1bbd17   1 second ago   7.81MB
+[exit 0]
+
+$ docker images -a --filter reference=i54img
+IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA
+i54img:lab   a4484b1bbd17       7.81MB             0B        
+i54img:new   a4484b1bbd17       7.81MB             0B        
+[exit 0]
+
+$ docker image ls --filter reference=i54img --no-trunc
+REPOSITORY   TAG       IMAGE ID                                                                  CREATED        SIZE
+i54img       lab       sha256:a4484b1bbd17a8bc6f310ef35413cd2dd146460eadbeb939170202a861c2cdb4   1 second ago   7.81MB
+i54img       new       sha256:a4484b1bbd17a8bc6f310ef35413cd2dd146460eadbeb939170202a861c2cdb4   1 second ago   7.81MB
+[exit 0]
+
+$ docker images --filter bogus=1
+Error response from daemon: invalid filter 'bogus'
+[exit 1]
+
+$ docker images --tree i54img
+IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA
+i54img:lab
+i54img:new   a4484b1bbd17       7.81MB             0B        
+[exit 0]
+

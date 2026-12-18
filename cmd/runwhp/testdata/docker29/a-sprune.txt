@@ -1,0 +1,64 @@
+$ docker system prune -f --filter label=i54
+Deleted Containers:
+6c5a33206242265eb3d7db60ec6998668ccf86c318b0bbbdba9eaeb918936f65
+
+Deleted Networks:
+i54n3
+
+Deleted build cache objects:
+03mrfsp6ratp0cqb3cfhe73dd
+...
+
+Total reclaimed space: 9.587GB
+[exit 0]
+
+$ docker system prune -f --filter label=i54 --filter until=1h
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker system prune -f --volumes --filter label=i54 --filter until=1h
+ERROR: The "until" filter is not supported with "--volumes"
+[exit 1]
+
+$ docker system prune --help
+Usage:  docker system prune [OPTIONS]
+
+Remove unused data
+
+Options:
+  -a, --all             Remove all unused images not just dangling ones
+      --filter filter   Provide filter values (e.g. "label=<key>=<value>")
+  -f, --force           Do not prompt for confirmation
+      --volumes         Prune anonymous volumes
+[exit 0]
+
+$ docker builder prune --help
+Usage:  docker buildx prune
+
+Remove build cache
+
+Options:
+  -a, --all                    Include internal/frontend images
+      --builder string         Override the configured builder instance
+                               (default "default")
+  -D, --debug                  Enable debug logging
+      --filter filter          Provide filter values
+  -f, --force                  Do not prompt for confirmation
+      --max-used-space bytes   Maximum amount of disk space allowed to
+                               keep for cache
+      --min-free-space bytes   Target amount of free disk space after pruning
+      --reserved-space bytes   Amount of disk space always allowed to
+                               keep for cache
+      --timeout duration       Override the default timeout for loading
+                               builder status (default 20s)
+      --verbose                Provide a more verbose output
+[exit 0]
+
+$ docker builder prune -f --filter id=nosuchid0000
+Total:	0B
+[exit 0]
+
+$ docker builder prune -f --filter bogus=1
+Total:	0B
+[exit 0]
+

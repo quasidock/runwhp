@@ -1,0 +1,95 @@
+$ docker inspect i54nosuch
+[]
+error: no such object: i54nosuch
+[exit 1]
+
+$ docker inspect -f {{.Name}} i54db i54nosuch
+/i54db
+error: no such object: i54nosuch
+[exit 1]
+
+$ docker inspect --type image -f {{.Id}} i54db
+
+Error response from daemon: No such image: i54db:latest
+[exit 1]
+
+$ docker inspect --type container -f {{.Name}} i54db
+/i54db
+[exit 0]
+
+$ docker inspect --type volume -f {{.Name}} i54vol
+i54vol
+[exit 0]
+
+$ docker inspect --type network -f {{.Name}} i54net
+i54net
+[exit 0]
+
+$ docker inspect --type bogus i54db
+unknown type: "bogus": must be one of "config", "container", "image", "network", "node", "plugin", "secret", "service", "task", "volume"
+[exit 1]
+
+$ docker inspect -f {{.Name}} i54vol i54net alpine:3.20
+i54vol
+i54net
+template parsing error: template: :1:2: executing "" at <.Name>: map has no entry for key "Name"
+[exit 1]
+
+$ docker inspect -f {{json .Config.Labels}} alpine:3.20
+null
+[exit 0]
+
+$ docker inspect -s -f {{.SizeRw}} {{.SizeRootFs}} i54db
+0 7807582
+[exit 0]
+
+$ docker inspect -f {{.State.Status}} {{.State.Running}} {{index .Config.Labels "i54"}} {{range .Config.Env}}{{.}},{{end}} i54db
+running true 1 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin,
+[exit 0]
+
+$ docker container inspect -f {{.Name}} i54db
+/i54db
+[exit 0]
+
+$ docker container inspect -f {{.Name}} alpine:3.20
+
+Error response from daemon: No such container: alpine:3.20
+[exit 1]
+
+$ docker image inspect -f {{.Id}} i54db
+
+Error response from daemon: No such image: i54db:latest
+[exit 1]
+
+$ docker volume inspect i54vol
+[
+    {
+        "CreatedAt": "2026-12-18T19:35:22+07:00",
+        "Driver": "local",
+        "Labels": {
+            "i54": "1"
+        },
+        "Mountpoint": "/var/lib/docker/volumes/i54vol/_data",
+        "Name": "i54vol",
+        "Options": null,
+        "Scope": "local"
+    }
+]
+[exit 0]
+
+$ docker network inspect -f {{.Name}} {{.Driver}} i54net
+i54net bridge
+[exit 0]
+
+$ docker inspect -f {{json .}} i54vol
+{"CreatedAt":"2026-12-18T19:35:22+07:00","Driver":"local","Labels":{"i54":"1"},"Mountpoint":"/var/lib/docker/volumes/i54vol/_data","Name":"i54vol","Options":null,"Scope":"local"}
+[exit 0]
+
+$ docker inspect -f {{.Name}} {{.Id}} i54db
+/i54db 8d5fc5f355ed2dee8323e204c83a4e0217f00cebd48bbe68e9459a1c17871e74
+[exit 0]
+
+$ docker inspect i54db --format {{.Name}} --type network
+i54db
+[exit 0]
+

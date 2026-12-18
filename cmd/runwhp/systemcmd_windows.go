@@ -328,7 +328,7 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	// Containers first, so that what they used can go too.
 	ids, freed, errs := pruneContainers(root)
-	nets, nerr := pruneNetworks(network.Open(root))
+	nets, nerr := pruneNetworks(network.Open(root), gc.Filter{})
 	if nerr != nil {
 		errs = append(errs, nerr)
 	}

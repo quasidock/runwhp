@@ -1,0 +1,33 @@
+$ docker image prune -f -a --filter label=i54 --filter until=1h
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker image prune -f -a --filter label=i54 --filter until=junk
+Error response from daemon: invalid value for 'until' filter: failed to parse value as time or duration: invalid seconds "junk": invalid syntax
+[exit 1]
+
+$ docker image prune -f -a --filter label=i54 --filter label!=tier
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker image prune -f -a --filter label=i54 --filter dangling=true
+Error response from daemon: invalid filter 'dangling=[false true]'
+[exit 1]
+
+$ docker image prune -f -a --filter label=i54 --filter bogus=1
+Error response from daemon: invalid filter 'bogus'
+[exit 1]
+
+$ docker image prune -f -a --filter label=i54=1 --filter label=tier=a
+Deleted Images:
+untagged: i54img:lab
+untagged: i54img:new
+deleted: sha256:a4484b1bbd17a8bc6f310ef35413cd2dd146460eadbeb939170202a861c2cdb4
+
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker images i54img
+IMAGE   ID             DISK USAGE   CONTENT SIZE   EXTRA
+[exit 0]
+

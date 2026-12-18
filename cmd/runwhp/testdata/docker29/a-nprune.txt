@@ -1,0 +1,41 @@
+$ docker network ls --filter label=i54
+NETWORK ID     NAME      DRIVER    SCOPE
+1181a2f1a585   i54n1     bridge    local
+c8fed261a47f   i54n2     bridge    local
+[exit 0]
+
+$ docker network ls --filter label=i54 --format json
+{"CreatedAt":"2026-12-18 19:31:38.807554994 +0700 +07","Driver":"bridge","ID":"1181a2f1a585","IPv4":"true","IPv6":"false","Internal":"false","Labels":"i54=1,tier=a","Name":"i54n1","Scope":"local"}
+{"CreatedAt":"2026-12-18 19:31:40.893193922 +0700 +07","Driver":"bridge","ID":"c8fed261a47f","IPv4":"true","IPv6":"false","Internal":"false","Labels":"i54=1","Name":"i54n2","Scope":"local"}
+[exit 0]
+
+$ docker network ls --filter label=i54 --no-trunc
+NETWORK ID                                                         NAME      DRIVER    SCOPE
+1181a2f1a585e98d7ad8e5a5a5907ca89367d19ddd93f5458c7bf2decb67e904   i54n1     bridge    local
+c8fed261a47f0734d818e23171cc97386caac4b56cdb388a8936ca3e89874a26   i54n2     bridge    local
+[exit 0]
+
+$ docker network ls --filter label=i54 --format {{.ID}} {{.Name}} {{.Driver}} {{.Scope}} {{.IPv6}} {{.IPv4}} {{.Internal}} {{.Labels}} {{.CreatedAt}}
+1181a2f1a585 i54n1 bridge local false true false i54=1,tier=a 2026-12-18 19:31:38.807554994 +0700 +07
+c8fed261a47f i54n2 bridge local false true false i54=1 2026-12-18 19:31:40.893193922 +0700 +07
+[exit 0]
+
+$ docker network prune -f --filter label=i54 --filter until=1h
+[exit 0]
+
+$ docker network prune -f --filter label=i54 --filter label!=tier
+Deleted Networks:
+i54n2
+
+[exit 0]
+
+$ docker network prune -f --filter label=i54 --filter until=1s
+Deleted Networks:
+i54n1
+
+[exit 0]
+
+$ docker network prune -f --filter label=i54 --filter dangling=true
+Error response from daemon: invalid filter 'dangling'
+[exit 1]
+

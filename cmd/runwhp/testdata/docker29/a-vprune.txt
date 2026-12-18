@@ -1,0 +1,38 @@
+$ docker volume ls --filter label=i54
+DRIVER    VOLUME NAME
+local     i54v1
+local     i54v2
+[exit 0]
+
+$ docker volume ls --filter label=i54 --format json
+{"Availability":"N/A","Driver":"local","Group":"N/A","Labels":"i54=1,tier=a","Links":"N/A","Mountpoint":"/var/lib/docker/volumes/i54v1/_data","Name":"i54v1","Scope":"local","Size":"N/A","Status":"N/A"}
+{"Availability":"N/A","Driver":"local","Group":"N/A","Labels":"i54=1","Links":"N/A","Mountpoint":"/var/lib/docker/volumes/i54v2/_data","Name":"i54v2","Scope":"local","Size":"N/A","Status":"N/A"}
+[exit 0]
+
+$ docker volume ls --filter label=i54 --format {{.Name}} {{.Driver}} {{.Scope}} {{.Mountpoint}} {{.Labels}} {{.Links}} {{.Size}} {{.Availability}} {{.Group}} {{.Status}}
+i54v1 local local /var/lib/docker/volumes/i54v1/_data i54=1,tier=a N/A N/A N/A N/A N/A
+i54v2 local local /var/lib/docker/volumes/i54v2/_data i54=1 N/A N/A N/A N/A N/A
+[exit 0]
+
+$ docker volume prune -f --filter label=i54 --filter until=1h
+Error response from daemon: invalid filter 'until'
+[exit 1]
+
+$ docker volume prune -f --filter label=i54 --filter label!=tier
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker volume prune -f -a --filter label=i54 --filter label!=tier
+Deleted Volumes:
+i54v2
+
+Total reclaimed space: 0B
+[exit 0]
+
+$ docker volume prune -f -a --filter label=i54
+Deleted Volumes:
+i54v1
+
+Total reclaimed space: 0B
+[exit 0]
+

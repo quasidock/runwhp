@@ -1,0 +1,41 @@
+$ docker run --rm --label i54=1 --domainname example.com --hostname web alpine:3.20 sh -c hostname; hostname -d; hostname -f; domainname 2>&1; cat /etc/hosts /etc/hostname; uname -n
+web
+example.com
+web.example.com
+sh: domainname: not found
+127.0.0.1	localhost
+::1	localhost ip6-localhost ip6-loopback
+fe00::	ip6-localnet
+ff00::	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+172.17.0.7	web.example.com web
+web
+web
+[exit 0]
+
+$ docker run --rm --label i54=1 --domainname example.com alpine:3.20 sh -c hostname; cat /etc/hosts
+14e8ce4ccbdb
+127.0.0.1	localhost
+::1	localhost ip6-localhost ip6-loopback
+fe00::	ip6-localnet
+ff00::	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+172.17.0.7	14e8ce4ccbdb.example.com 14e8ce4ccbdb
+[exit 0]
+
+$ docker run --rm --label i54=1 --network i54net --domainname example.com --hostname web alpine:3.20 cat /etc/hosts
+127.0.0.1	localhost
+::1	localhost ip6-localhost ip6-loopback
+fe00::	ip6-localnet
+ff00::	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+172.22.0.6	web.example.com web
+[exit 0]
+
+$ docker inspect -f {{.Config.Domainname}} {{.Config.Hostname}} i54dom
+ex.org 55f9914a677a
+[exit 0]
+

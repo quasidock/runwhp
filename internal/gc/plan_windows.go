@@ -1,10 +1,12 @@
 package gc
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/container"
@@ -42,28 +44,39 @@ type Report struct {
 // records that cannot be read or have lost layers, which Get treats as
 // absent, and untagged images no container uses: those loaded or imported
 // without a reference, as Docker's image prune removes them.
-func (u *Usage) Dangling() *Plan {
-	p := &Plan{Records: append([]*image.Record(nil), u.Junk...)}
+func (u *Usage) Dangling() *Plan { return u.ImagePrune(false, Filter{}) }
+
+// Unused plans the removal of every image no container uses, and of every
+// layer that leaves unlisted, besides what Dangling removes.
+func (u *Usage) Unused() *Plan { return u.ImagePrune(true, Filter{}) }
+
+// ImagePrune plans what Dangling removes, or with all what Unused does,
+// of the images f passes: by when they were made, as their configuration
+// says, and by their configuration's labels. Records that cannot be read
+// have neither, and go only when f is empty.
+func (u *Usage) ImagePrune(all bool, f Filter) *Plan {
+	p := &Plan{}
+	if f.Empty() {
+		p.Records = append(p.Records, u.Junk...)
+	}
 	for _, img := range u.Images {
-		if !img.Complete || image.Untagged(img.Ref) && len(img.Containers) == 0 {
-			p.Records = append(p.Records, img.Record)
+		unused := len(img.Containers) == 0 && (all || image.Untagged(img.Ref))
+		if !img.Complete || unused {
+			if f.Empty() || f.Match(img.Created(), imageLabels(img.Record)) {
+				p.Records = append(p.Records, img.Record)
+			}
 		}
 	}
 	p.Layers = u.unrooted(p.Records, nil)
 	return p
 }
 
-// Unused plans the removal of every image no container uses, and of every
-// layer that leaves unlisted, besides what Dangling removes.
-func (u *Usage) Unused() *Plan {
-	p := &Plan{Records: append([]*image.Record(nil), u.Junk...)}
-	for _, img := range u.Images {
-		if !img.Complete || len(img.Containers) == 0 {
-			p.Records = append(p.Records, img.Record)
-		}
+// imageLabels are the labels of rec's image configuration.
+func imageLabels(rec *image.Record) map[string]string {
+	if cf, err := rec.ConfigFile(); err == nil {
+		return cf.Config.Labels
 	}
-	p.Layers = u.unrooted(p.Records, nil)
-	return p
+	return nil
 }
 
 // Unlisted plans the removal of the layers of diffIDs that nothing lists
@@ -149,10 +162,15 @@ func (u *Usage) OldKernels() *Plan {
 
 // UnusedVolumes plans the removal of the anonymous volumes no container
 // mounts, running or not; with all, of every volume none mounts.
-func (u *Usage) UnusedVolumes(all bool) *Plan {
+func (u *Usage) UnusedVolumes(all bool) *Plan { return u.VolumePrune(all, Filter{}) }
+
+// VolumePrune is UnusedVolumes, of the volumes whose labels f passes. Docker's
+// volume prune takes no until, nor does this: f.Until is not looked at.
+func (u *Usage) VolumePrune(all bool, f Filter) *Plan {
+	f.Until = time.Time{}
 	p := &Plan{}
 	for _, v := range u.Volumes {
-		if len(v.Users) == 0 && (all || volume.Anonymous(v.Labels)) {
+		if len(v.Users) == 0 && (all || volume.Anonymous(v.Labels)) && f.Match(time.Time{}, v.Labels) {
 			p.Volumes = append(p.Volumes, v)
 		}
 	}
@@ -163,14 +181,36 @@ func (u *Usage) UnusedVolumes(all bool) *Plan {
 // cache mount and base record, as docker builder prune -a; without, the
 // entries whose layer no image or container uses. Their layers that
 // nothing else lists go with them.
-func (u *Usage) BuildCache(all bool) *Plan {
+func (u *Usage) BuildCache(all bool) *Plan { return u.CachePrune(all, Filter{}, CacheSpace{}) }
+
+// CacheSpace are a build cache prune's limits, as BuildKit's: the entries
+// to go go least recently used first, only until the cache takes no more
+// than MaxUsed, if it is set, and the disk has MinFree free, if it is set,
+// Free being free now; and never below Reserved. Reserved alone is Docker's
+// keep-storage: the cache is pruned down to it. With none set, every entry
+// the filters pass goes.
+type CacheSpace struct {
+	Reserved, MaxUsed, MinFree int64
+	Free                       int64
+}
+
+func (s CacheSpace) none() bool { return s.Reserved == 0 && s.MaxUsed == 0 && s.MinFree == 0 }
+
+// CachePrune is BuildCache, of the entries f passes, as limited by space.
+// An entry was made when a build last used it; it has no labels, so a
+// label filter passes none and a label! filter all. With a filter or a
+// limit, only entries go: cache mounts and base records stay.
+func (u *Usage) CachePrune(all bool, f Filter, space CacheSpace) *Plan {
 	p := &Plan{}
 	for _, e := range u.Cache {
-		if all || e.Dangling() {
+		if (all || e.Dangling()) && (f.Empty() || f.Match(cmp.Or(e.Used, e.Created), nil)) {
 			p.Cache = append(p.Cache, e)
 		}
 	}
-	if all {
+	if !space.none() {
+		p.Cache = u.withinSpace(p.Cache, space)
+	}
+	if all && f.Empty() && space.none() {
 		p.CacheVolumes, p.Bases = u.CacheVolumes, u.Bases
 	}
 	only := map[string]bool{}
@@ -189,6 +229,52 @@ func (u *Usage) BuildCache(all bool) *Plan {
 	}
 	p.Layers = u.unrootedWith(p.Bases, p.Cache, only)
 	return p
+}
+
+// withinSpace returns the entries of candidates that go for the cache to
+// keep within space: least recently used first, while it takes more than
+// the limits allow. What the cache takes is what its entries alone keep,
+// and its cache mounts.
+func (u *Usage) withinSpace(candidates []*CacheEntry, space CacheSpace) []*CacheEntry {
+	var total int64
+	for _, e := range u.Cache {
+		total += e.keeps()
+	}
+	for _, v := range u.CacheVolumes {
+		total += v.Size
+	}
+	target := total
+	if space.MaxUsed > 0 {
+		target = min(target, space.MaxUsed)
+	}
+	if space.MinFree > 0 && space.Free < space.MinFree {
+		target = min(target, total-(space.MinFree-space.Free))
+	}
+	if space.MaxUsed == 0 && space.MinFree == 0 {
+		target = space.Reserved
+	}
+	target = max(target, space.Reserved)
+	lru := slices.Clone(candidates)
+	sort.SliceStable(lru, func(i, j int) bool {
+		return cmp.Or(lru[i].Used, lru[i].Created).Before(cmp.Or(lru[j].Used, lru[j].Created))
+	})
+	var out []*CacheEntry
+	for _, e := range lru {
+		if total <= target {
+			break
+		}
+		out = append(out, e)
+		total -= e.keeps()
+	}
+	return out
+}
+
+// keeps is what the entry alone keeps: its layer, if nothing else lists it.
+func (e *CacheEntry) keeps() int64 {
+	if e.Layer == nil || e.Layer.Used() || len(e.Layer.Bases) > 0 || len(e.Layer.Cache) > 1 {
+		return 0
+	}
+	return e.Layer.Size
 }
 
 // unrooted returns the layers that nothing lists once the given records are

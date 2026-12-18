@@ -1,0 +1,71 @@
+$ docker run --rm --label i54=1 --cpuset-cpus 2,5 alpine:3.20 sh -c nproc; cat /sys/fs/cgroup/cpuset.cpus.effective; cat /sys/fs/cgroup/cpuset.cpus; grep -c ^processor /proc/cpuinfo
+2
+2,5
+2,5
+16
+[exit 0]
+
+$ docker run --rm --label i54=1 --cpuset-cpus 0-3 --cpus 1.5 alpine:3.20 sh -c nproc; cat /sys/fs/cgroup/cpu.max
+4
+150000 100000
+[exit 0]
+
+$ docker run --rm --label i54=1 --cpuset-cpus 0-99 alpine:3.20 true
+docker: Error response from daemon: Requested CPUs are not available - requested 0-99, available: 0-15
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --cpuset-cpus 16 alpine:3.20 true
+docker: Error response from daemon: Requested CPUs are not available - requested 16, available: 0-15
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --cpuset-cpus x alpine:3.20 true
+docker: Error response from daemon: Invalid value x for cpuset cpus: invalid format: x
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --cpuset-cpus 3-1 alpine:3.20 true
+docker: Error response from daemon: Invalid value 3-1 for cpuset cpus: invalid format: 3-1
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --cpuset-mems 0 alpine:3.20 cat /sys/fs/cgroup/cpuset.mems.effective
+0
+[exit 0]
+
+$ docker run --rm --label i54=1 --cpuset-mems 1 alpine:3.20 true
+docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: error setting cgroup config for procHooks process: failed to write "1": write /sys/fs/cgroup/system.slice/docker-54cc09225fe73c062792072ae003f9a01f07590a0038cf72d61ac6e637880a2a.scope/cpuset.mems: invalid argument
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --cpuset-cpus 2 --cpus 4 alpine:3.20 nproc
+1
+[exit 0]
+
+$ docker update --cpuset-cpus 1 i54cpu
+i54cpu
+[exit 0]
+
+$ docker exec i54cpu sh -c nproc; cat /sys/fs/cgroup/cpuset.cpus.effective
+1
+1
+[exit 0]
+
+$ docker update --cpuset-cpus 0-7 i54cpu
+i54cpu
+[exit 0]
+
+$ docker exec i54cpu nproc
+8
+[exit 0]
+
+$ docker inspect -f {{.HostConfig.CpusetCpus}} {{.HostConfig.CpusetMems}} {{.HostConfig.NanoCpus}} i54cpu
+0-7  0
+[exit 0]
+

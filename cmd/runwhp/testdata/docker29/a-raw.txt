@@ -1,0 +1,32 @@
+$ curl -s --unix-socket /var/run/docker.sock -X POST http://x/containers/prune?filters=%7B%22bogus%22%3A%7B%221%22%3Atrue%7D%7D
+{"message":"invalid filter 'bogus'"}
+[exit 0]
+
+$ curl -s --unix-socket /var/run/docker.sock -X POST http://x/images/prune?filters=%7B%22until%22%3A%7B%22junk%22%3Atrue%7D%7D
+{"message":"invalid value for 'until' filter: failed to parse value as time or duration: invalid seconds \"junk\": invalid syntax"}
+[exit 0]
+
+$ curl -s --unix-socket /var/run/docker.sock -X POST http://x/networks/prune?filters=%7B%22bogus%22%3A%7B%221%22%3Atrue%7D%7D
+{"message":"invalid filter 'bogus'"}
+[exit 0]
+
+$ curl -s --unix-socket /var/run/docker.sock -X POST http://x/volumes/prune?filters=%7B%22until%22%3A%7B%221h%22%3Atrue%7D%7D
+{"message":"invalid filter 'until'"}
+[exit 0]
+
+$ curl -s --unix-socket /var/run/docker.sock -X POST http://x/build/prune?filters=%7B%22bogus%22%3A%7B%221%22%3Atrue%7D%7D
+{"message":"failed to prune build cache: invalid filter 'bogus'"}
+[exit 0]
+
+$ curl -s --unix-socket /var/run/docker.sock http://x/containers/json?filters=%7B%22before%22%3A%7B%22nosuch%22%3Atrue%7D%7D
+{"message":"No such container: nosuch"}
+[exit 0]
+
+$ curl -s --unix-socket /var/run/docker.sock http://x/containers/json?filters=%7B%22publish%22%3A%7B%22x%22%3Atrue%7D%7D
+{"message":"error while looking up for publish x: invalid start port 'x': invalid syntax"}
+[exit 0]
+
+$ curl -s --unix-socket /var/run/docker.sock http://x/images/json?filters=%7B%22until%22%3A%7B%22junk%22%3Atrue%7D%7D
+{"message":"invalid value for 'until' filter: failed to parse value as time or duration: invalid seconds \"junk\": invalid syntax"}
+[exit 0]
+

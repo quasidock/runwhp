@@ -1,0 +1,104 @@
+$ docker exec i54app getent hosts dbal
+172.22.0.2        dbal  dbal
+[exit 0]
+
+$ docker exec i54app nslookup dbal 127.0.0.11
+Server:		127.0.0.11
+Address:	127.0.0.11:53
+
+Non-authoritative answer:
+
+Non-authoritative answer:
+Name:	dbal
+Address: 172.22.0.2
+
+[exit 0]
+
+$ docker exec i54other getent hosts dbal
+[exit 2]
+
+$ docker exec i54app getent hosts i54db
+172.22.0.2        i54db  i54db
+[exit 0]
+
+$ docker exec i54app cat /etc/hosts
+127.0.0.1	localhost
+::1	localhost ip6-localhost ip6-loopback
+fe00::	ip6-localnet
+ff00::	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+172.22.0.3	c6c7c6b82eef
+[exit 0]
+
+$ docker exec i54app sh -c env | grep -i dbal
+[exit 1]
+
+$ docker inspect -f {{json .HostConfig.Links}} {{json .NetworkSettings.Networks.i54net.Links}} {{json .NetworkSettings.Networks.i54net.Aliases}} {{json .NetworkSettings.Networks.i54net.DNSNames}} i54app
+null ["i54db:dbal"] null ["i54app","c6c7c6b82eef"]
+[exit 0]
+
+$ docker inspect -f {{json .HostConfig.Links}} i54db
+null
+[exit 0]
+
+$ docker run --rm --label i54=1 --network i54net --link i54db alpine:3.20 getent hosts i54db
+172.22.0.2        i54db  i54db
+[exit 0]
+
+$ docker run --rm --label i54=1 --network i54net --link nosuch:x alpine:3.20 true
+[exit 0]
+
+$ docker run --rm --label i54=1 --network i54net --link i54stopped:s alpine:3.20 true
+[exit 0]
+
+$ docker run --rm --label i54=1 --network i54net --link i54far:far alpine:3.20 getent hosts far
+[exit 2]
+
+$ docker run --rm --label i54=1 --link i54db:dbal alpine:3.20 true
+WARNING: Links on the default bridge network are deprecated and will be removed in a future release. Use a custom network instead.
+docker: Error response from daemon: container 8d5fc5f355ed2dee8323e204c83a4e0217f00cebd48bbe68e9459a1c17871e74 not attached to default bridge network
+
+Run 'docker run --help' for more information
+[exit 125]
+
+$ docker run --rm --label i54=1 --link i54db:dbal --network none alpine:3.20 true
+[exit 0]
+
+$ docker rm --link i54app/dbal
+Error response from daemon: No such container: i54app/dbal
+[exit 1]
+
+$ docker inspect -f {{json .HostConfig.Links}} i54app
+null
+[exit 0]
+
+$ docker exec i54app getent hosts dbal
+172.22.0.2        dbal  dbal
+[exit 0]
+
+$ docker rm --link i54app/nosuch
+Error response from daemon: No such container: i54app/nosuch
+[exit 1]
+
+$ docker rm --link i54app
+Error response from daemon: Conflict, cannot remove the default link name of the container
+[exit 1]
+
+$ docker run --rm --label i54=1 --link i54bdb:pg alpine:3.20 sh -c cat /etc/hosts; env | grep -i pg | sort
+WARNING: Links on the default bridge network are deprecated and will be removed in a future release. Use a custom network instead.
+127.0.0.1	localhost
+::1	localhost ip6-localhost ip6-loopback
+fe00::	ip6-localnet
+ff00::	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+172.17.0.2	pg ed452d1a919b i54bdb
+172.17.0.3	cd5c80eb9767
+[exit 0]
+
+$ docker run --rm --label i54=1 --link i54bdb:pg alpine:3.20 sh -c echo $PG_NAME
+WARNING: Links on the default bridge network are deprecated and will be removed in a future release. Use a custom network instead.
+
+[exit 0]
+
