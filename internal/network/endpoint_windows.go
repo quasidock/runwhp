@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/netswitch"
 	"github.com/quasidock/runwhp/internal/storefile"
 )
 
@@ -28,6 +29,8 @@ type Request struct {
 	// Addr means any, on a network of that family.
 	IP, IP6 netip.Addr
 	Aliases []string
+	// MAC is the MAC asked for; the zero MAC means one from the address.
+	MAC [6]byte
 }
 
 // Lease is a container's endpoint on a network, held while its VM runs.
@@ -73,6 +76,7 @@ func (s *Store) join(cid, hostname, pipe string, r Request) (*Lease, error) {
 		return nil, err
 	}
 	used := map[netip.Addr]bool{}
+	usedMAC := map[[6]byte]bool{}
 	for _, e := range entries {
 		p := filepath.Join(dir, e.Name())
 		if !strings.HasSuffix(e.Name(), ".json") {
@@ -88,9 +92,20 @@ func (s *Store) join(cid, hostname, pipe string, r Request) (*Lease, error) {
 		}
 		if ep, err := readEndpoint(p); err == nil {
 			used[ep.IP], used[ep.IPv6] = true, true
+			usedMAC[ep.MAC()] = true
+			if ep.MACAddr != ([6]byte{}) && n.HasIPv4() {
+				// The address runwhp would make this MAC from is
+				// given no one, whose MAC would be the same.
+				if a := ep.MACAddr; a[0] == 0x02 && a[1] == 0x42 {
+					used[netip.AddrFrom4([4]byte(a[2:6]))] = true
+				}
+			}
 		}
 	}
 	delete(used, netip.Addr{})
+	if r.MAC != ([6]byte{}) && usedMAC[r.MAC] {
+		return nil, fmt.Errorf("invalid config for network %s: MAC address %s is another container's on the network", n.Name, netswitch.MACString(r.MAC))
+	}
 	// An address asked for of a family the network has not is in no
 	// subnet it has, in Docker's words.
 	pick := func(has bool, asked netip.Addr, pickFn func(*Network, netip.Addr, map[netip.Addr]bool) (netip.Addr, error)) (netip.Addr, error) {
@@ -114,7 +129,10 @@ func (s *Store) join(cid, hostname, pipe string, r Request) (*Lease, error) {
 	if err != nil {
 		return nil, err
 	}
-	ep := Endpoint{Network: n.ID, Container: cid, ID: container.NewID(), IP: ip, IPv6: ip6, Hostname: hostname, Aliases: r.Aliases, Pipe: pipe}
+	ep := Endpoint{Network: n.ID, Container: cid, ID: container.NewID(), IP: ip, IPv6: ip6, Hostname: hostname, Aliases: r.Aliases, Pipe: pipe, MACAddr: r.MAC}
+	if r.MAC == ([6]byte{}) && usedMAC[ep.MAC()] {
+		return nil, fmt.Errorf("network %s: the MAC address of %s, %s, is one another container on the network asked for", n.Name, ep.Addr(), netswitch.MACString(ep.MAC()))
+	}
 	path := filepath.Join(dir, cid+".json")
 	h, err := createHeld(path)
 	if err != nil {

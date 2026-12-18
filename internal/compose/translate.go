@@ -61,6 +61,9 @@ type Container struct {
 	// --dns, --dns-search and --dns-option take them.
 	DNS, DNSSearch, DNSOptions []string
 	Mounts                     []Mount
+	// MacAddress is the service's mac_address, for a container on runwhp's
+	// default network; on user-defined ones it is the first's Attachment's.
+	MacAddress string
 	// VolumesFrom are volumes_from's, as --volumes-from takes them: a
 	// service's first container, or an external one, NAME[:ro|:rw].
 	VolumesFrom []string
@@ -99,6 +102,9 @@ type Attachment struct {
 	Name       string
 	Aliases    []string
 	IPv4, IPv6 string
+	// MAC is the network's mac_address, or the service's on its first
+	// network.
+	MAC string
 	// Links are the service's links and external links, NAME:ALIAS, which
 	// only its containers resolve: NAME a service, by the alias each of
 	// its containers has, or an external container.
@@ -197,7 +203,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 	case m == "none":
 		c.NoNetwork = true
 	case m == "bridge":
-		c.DefaultNetwork = true
+		c.DefaultNetwork, c.MacAddress = true, s.MacAddress
 	case strings.HasPrefix(m, types.ContainerPrefix) || strings.HasPrefix(m, types.ServicePrefix):
 		c.SharedNetwork = m
 	case m == "host":
@@ -258,7 +264,7 @@ func Translate(p *types.Project, s types.ServiceConfig, pr *Problems) Container 
 		{"blkio_config", s.BlkioConfig != nil}, {"mem_reservation", s.MemReservation != 0}, {"memswap_limit", s.MemSwapLimit != 0},
 		{"mem_swappiness", s.MemSwappiness != 0}, {"cgroup_parent", s.CgroupParent != ""}, {"cgroup", s.Cgroup != ""},
 		{"isolation", s.Isolation != ""},
-		{"domainname", s.DomainName != ""}, {"mac_address", s.MacAddress != ""},
+		{"domainname", s.DomainName != ""},
 		{"credential_spec", s.CredentialSpec != nil}, {"runtime", s.Runtime != ""}, {"umask", s.Umask != nil},
 	} {
 		if f.set {
@@ -478,12 +484,16 @@ func networks(p *types.Project, s types.ServiceConfig, c *Container, pr *Problem
 			if len(sn.LinkLocalIPs) > 0 {
 				pr.refuse("service %q: network %s: link_local_ips are not supported: a container's link-local addresses follow from its MAC", s.Name, key)
 			}
-			if sn.MacAddress != "" || len(sn.DriverOpts) > 0 || sn.InterfaceName != "" || sn.Priority != 0 || sn.GatewayPriority != 0 {
-				pr.warn("service %q: network %s: mac_address, driver_opts, interface_name and priorities are ignored", s.Name, key)
+			a.MAC = sn.MacAddress
+			if len(sn.DriverOpts) > 0 || sn.InterfaceName != "" || sn.Priority != 0 || sn.GatewayPriority != 0 {
+				pr.warn("service %q: network %s: driver_opts, interface_name and priorities are ignored", s.Name, key)
 			}
 		}
 		a.Links = links
 		c.Networks = append(c.Networks, a)
+	}
+	if s.MacAddress != "" && len(c.Networks) > 0 && c.Networks[0].MAC == "" {
+		c.Networks[0].MAC = s.MacAddress
 	}
 }
 

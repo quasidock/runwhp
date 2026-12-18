@@ -192,6 +192,49 @@ func TestLeases(t *testing.T) {
 	}
 }
 
+// A MAC asked for is the endpoint's, the directory's and its peer's; a
+// second container may not take it, nor the address whose MAC it is.
+func TestLeasesMAC(t *testing.T) {
+	s := testStore(t)
+	n, err := s.Create("net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chosen := [6]byte{0x02, 0, 0, 0xaa, 0xbb, 0xcc}
+	a := container.NewID()
+	ls, err := s.Join(a, "", "p", []Request{{Network: n.ID, Name: "net", MAC: chosen}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls[0].Release()
+	if ls[0].MAC() != chosen || ls[0].Peer().MAC != chosen {
+		t.Errorf("lease MAC %x", ls[0].MAC())
+	}
+	if _, err := s.Join(container.NewID(), "", "p", []Request{{Network: n.ID, Name: "net", MAC: chosen}}); err == nil ||
+		err.Error() != "invalid config for network net: MAC address 02:00:00:aa:bb:cc is another container's on the network" {
+		t.Errorf("duplicate MAC: %v", err)
+	}
+	// 02:42:ac:12:00:03 is 172.18.0.3's: asked for, that address goes to
+	// no one else.
+	b := container.NewID()
+	lb, err := s.Join(b, "", "p", []Request{{Network: n.ID, Name: "net", MAC: [6]byte{0x02, 0x42, 172, 18, 0, 3}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lb[0].Release()
+	if lc := join(t, s, n, container.NewID(), ""); lc.IP.String() != "172.18.0.4" {
+		t.Errorf("next address %v, want 172.18.0.4", lc.IP)
+	} else {
+		lc.Release()
+	}
+	d := s.Directory(n, b)
+	defer d.Close()
+	d.Refresh()
+	if p, ok := d.LookupMAC(chosen); !ok || p.Container != a || !d.ForeignMACs() {
+		t.Errorf("directory: %+v %v %v", p, ok, d.ForeignMACs())
+	}
+}
+
 func TestLeasesAtOnce(t *testing.T) {
 	s := testStore(t)
 	n, err := s.Create("busy")

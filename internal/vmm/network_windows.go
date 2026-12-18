@@ -168,7 +168,8 @@ func openNetwork(root string, cfg *container.Config, devices, deferPorts bool, l
 	if !devices {
 		return n, nil
 	}
-	dev := &virtio.Net{MAC: netstack.GuestMAC, MTU: netstack.MTU, Timed: nettrace.On}
+	mac := cfg.DefaultNetworkMAC()
+	dev := &virtio.Net{MAC: mac, MTU: netstack.MTU, Timed: nettrace.On}
 	sc := netstack.Config{
 		Output:         dev.Deliver,
 		GuestChecksums: dev.GuestChecksums,
@@ -203,7 +204,7 @@ func openNetwork(root string, cfg *container.Config, devices, deferPorts bool, l
 	dev.RecvParts = func(parts [][]byte, _ virtio.Offload) { stack.InjectParts(parts) }
 	n.nics = append(n.nics, &guestNIC{dev: dev, stack: stack})
 	n.specs = append(n.specs, guestspec.Network{
-		MAC:     net.HardwareAddr(netstack.GuestMAC[:]).String(),
+		MAC:     net.HardwareAddr(mac[:]).String(),
 		Address: netip.PrefixFrom(netstack.Guest, netstack.Subnet.Bits()).String(),
 		Gateway: netstack.Gateway.String(),
 		MTU:     netstack.MTU,
@@ -434,6 +435,13 @@ func (n *guestNetwork) join(root string, cfg *container.Config, deferPorts bool,
 // request is what the guest asks of a network for attachment a.
 func request(a container.Attachment) (network.Request, error) {
 	r := network.Request{Network: a.Network, Name: a.Name, Aliases: a.Aliases}
+	if a.MAC != "" {
+		hw, err := net.ParseMAC(a.MAC)
+		if err != nil || len(hw) != 6 {
+			return r, fmt.Errorf("network %s: bad MAC address %q", a.Name, a.MAC)
+		}
+		r.MAC = [6]byte(hw)
+	}
 	if a.IPv4 != "" {
 		ip, err := netip.ParseAddr(a.IPv4)
 		if err != nil || !ip.Is4() {

@@ -60,6 +60,7 @@ type runOptions struct {
 	aliases     listFlag
 	links       listFlag
 	ip, ip6     string
+	macAddress  string
 	publish     listFlag
 	publishAll  bool
 	expose      listFlag
@@ -138,6 +139,7 @@ func runFlags(o *runOptions) *flag.FlagSet {
 	fs.Var(&o.networks, "net", "")
 	fs.Var(&o.aliases, "network-alias", "")
 	fs.Var(&o.links, "link", "")
+	fs.StringVar(&o.macAddress, "mac-address", "", "")
 	fs.StringVar(&o.ip, "ip", "", "")
 	fs.StringVar(&o.ip6, "ip6", "", "")
 	fs.Var(&o.publish, "p", "")
@@ -255,6 +257,8 @@ Flags:
       --network-alias NAME  another name for the container on its first network (repeatable)
       --link NAME[:ALIAS]  ALIAS, for this container alone, names the container NAME names on
                          its first network, which runwhp network create made (repeatable)
+      --mac-address MAC  the container's MAC address on its first network, as 02:00:00:aa:bb:cc
+                         (NAME=N,mac-address=MAC for another)
       --ip ADDRESS       the container's address on its first network
       --ip6 ADDRESS      the container's IPv6 address on its first network, made with --ipv6
   -p, --publish [IP:][HOSTPORT:]PORT[/tcp|/udp]  forward a host port to a container port
@@ -594,7 +598,7 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 		return s, err
 	}
 	s.pidsLimit = max(o.pidsLimit, 0)
-	if s.network, err = parseNetworkRequest(networkFlags{modes: o.networks, aliases: o.aliases, links: o.links, ip: o.ip, ip6: o.ip6, publish: o.publish, addHosts: o.addHosts, expose: o.expose, publishAll: o.publishAll,
+	if s.network, err = parseNetworkRequest(networkFlags{modes: o.networks, aliases: o.aliases, links: o.links, ip: o.ip, ip6: o.ip6, mac: o.macAddress, publish: o.publish, addHosts: o.addHosts, expose: o.expose, publishAll: o.publishAll,
 		dns: o.dns, dnsSearch: o.dnsSearch, dnsOptions: o.dnsOptions}); err != nil {
 		return s, err
 	}
@@ -711,7 +715,8 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		Version: container.ConfigVersion, ID: container.NewID(), Created: time.Now().UTC(),
 		Stdin: s.interactive, TTY: s.tty,
 		Hosts: network.hosts, Network: network.enabled, NetworkMode: network.mode, Networks: network.networks, Publish: network.publish, HostGateway: network.hostGateway,
-		DNS: network.dns.servers, DNSSearch: network.dns.search, DNSOptions: network.dns.options,
+		MacAddress: network.mac,
+		DNS:        network.dns.servers, DNSSearch: network.dns.search, DNSOptions: network.dns.options,
 		Shares: plan.shares, VolumesFrom: volumesFrom,
 		Memory: s.memory, StorageSize: s.storageSize, Debug: s.debug,
 		LogDriver: s.logs.driver, LogMaxSize: s.logs.maxSize, LogMaxFiles: s.logs.maxFiles,

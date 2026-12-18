@@ -6,6 +6,7 @@ package container
 import (
 	"errors"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -125,6 +126,10 @@ type Config struct {
 	Expose []string `json:"expose,omitempty"`
 	// PublishAll says -P published the exposed ports, among Publish.
 	PublishAll bool `json:"publishAll,omitempty"`
+	// MacAddress is the MAC --mac-address asked for on runwhp's default
+	// network; empty is netstack.GuestMAC. A user-defined network's is its
+	// Attachment's.
+	MacAddress string `json:"macAddress,omitempty"`
 
 	// Shares are the host directories and files bound into the container,
 	// numbered as Mounts number them; Volumes the named volumes, one disk
@@ -231,10 +236,21 @@ type Attachment struct {
 	// for; empty means any.
 	IPv4 string `json:"ipv4,omitempty"`
 	IPv6 string `json:"ipv6,omitempty"`
+	// MAC is the MAC address --mac-address asked for on the network, as
+	// 02:00:00:aa:bb:cc; empty is runwhp's, from the container's address.
+	MAC string `json:"mac,omitempty"`
 	// Links are --link's on the network, NAME:ALIAS: ALIAS names, for this
 	// container alone, whichever container on the network NAME names then,
 	// as Docker's links on a user-defined network. Nothing checks NAME.
 	Links []string `json:"links,omitempty"`
+}
+
+// DefaultNetworkMAC is the container's MAC on runwhp's default network.
+func (c *Config) DefaultNetworkMAC() [6]byte {
+	if hw, err := net.ParseMAC(c.MacAddress); err == nil && len(hw) == 6 {
+		return [6]byte(hw)
+	}
+	return netstack.GuestMAC
 }
 
 // Confine gives the container Docker's default confinement, as one that

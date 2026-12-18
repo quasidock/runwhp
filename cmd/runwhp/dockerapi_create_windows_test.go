@@ -379,6 +379,35 @@ func TestSpecFromCreateRefusals(t *testing.T) {
 	}
 }
 
+// TestSpecFromCreateMAC reads an endpoint's MacAddress as the container's
+// MAC on that network, and on runwhp's default network.
+func TestSpecFromCreateMAC(t *testing.T) {
+	root := t.TempDir()
+	st := network.Open(root)
+	st.HostPrefixes = func() []netip.Prefix { return nil }
+	if _, err := st.Create("front"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ mode, want string }{{"front", "front"}, {"bridge", ""}} {
+		req := createRun(t)
+		req.HostConfig.NetworkMode = dcontainer.NetworkMode(c.mode)
+		req.NetworkingConfig = &dnetwork.NetworkingConfig{EndpointsConfig: map[string]*dnetwork.EndpointSettings{
+			c.mode: {MacAddress: dnetwork.HardwareAddr{2, 0, 0, 0xaa, 0xbb, 0xcc}},
+		}}
+		s, _, err := specFromCreate(req)
+		if err != nil {
+			t.Fatalf("%s: %v", c.mode, err)
+		}
+		n, err := planNetwork(root, s.network)
+		if err != nil {
+			t.Fatalf("%s: %v", c.mode, err)
+		}
+		if c.want != "" && (len(n.networks) != 1 || n.networks[0].MAC != "02:00:00:aa:bb:cc") || c.want == "" && n.mac != "02:00:00:aa:bb:cc" {
+			t.Errorf("%s: %+v", c.mode, n)
+		}
+	}
+}
+
 // TestSpecFromCreateSharedNetwork reads a create request for a container in
 // another's network as Docker's daemon does: the endpoint named as the mode
 // alone counts, and what conflicts with sharing is refused in Docker's words.

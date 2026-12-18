@@ -80,6 +80,17 @@ func (d *fakeDir) Await(ip netip.Addr) (Peer, bool)   { return d.await(byAddr(ip
 func (d *fakeDir) LookupMAC(mac [6]byte) (Peer, bool) { return d.lookup(byMAC(mac)) }
 func (d *fakeDir) AwaitMAC(mac [6]byte) (Peer, bool)  { return d.await(byMAC(mac)) }
 
+func (d *fakeDir) ForeignMACs() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, p := range d.peers {
+		if !ours(p.MAC) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *fakeDir) counts() (misses, awaits int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -401,6 +412,76 @@ func TestRouterFromPeer(t *testing.T) {
 	tr.FromPeer(from, []byte{1}, virtio.Offload{})
 	if len(tr.delivered) != 0 || tr.refused.Load() != 4 {
 		t.Errorf("delivered %d, refused %d", len(tr.delivered), tr.refused.Load())
+	}
+}
+
+// A peer with a MAC it asked for, not one its address makes: ARP answers
+// with it, frames to it reach it, and a frame to a MAC no guest has is
+// still dropped, once looked for.
+func TestRouterForeignMAC(t *testing.T) {
+	tr := newTestRouter(t, peerIP)
+	self := tr.Self.MAC
+	chosen := [6]byte{0x02, 0, 0, 0xaa, 0xbb, 0xcc}
+	tr.dir.mu.Lock()
+	tr.dir.peers[peer2] = Peer{Container: "c-chosen", IP: peer2, MAC: chosen}
+	tr.dir.mu.Unlock()
+
+	tr.fromGuest(ether(broadcast, self, etherARP, arpPacket(1, self, selfIP, [6]byte{}, peer2)), virtio.Offload{})
+	select {
+	case f := <-tr.delivered:
+		<-tr.offs
+		if a := f[14:]; [6]byte(a[8:14]) != chosen || netip.AddrFrom4([4]byte(a[14:18])) != peer2 {
+			t.Errorf("ARP reply % x", f)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no ARP reply")
+	}
+
+	tr.fromGuest(ether(chosen, self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	if s := tr.links.take(); len(s) != 1 || s[0].to.Container != "c-chosen" {
+		t.Errorf("to the chosen MAC: %+v", s)
+	}
+	tr.fromGuest(ether([6]byte{0x0e, 1, 2, 3, 4, 5}, self, etherIPv4, ipv4Packet(60)), virtio.Offload{})
+	for deadline := time.Now().Add(5 * time.Second); tr.dropped.Load() < 1 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if s := tr.links.take(); len(s) != 0 || tr.dropped.Load() != 1 {
+		t.Errorf("unknown MAC: sent %d, dropped %d", len(s), tr.dropped.Load())
+	}
+	if m, a := tr.dir.counts(); m != 1 || a != 1 {
+		t.Errorf("misses %d awaits %d, want the unknown MAC looked for", m, a)
+	}
+}
+
+// A frame for a MAC no guest has, to a peer's address, as a neighbour
+// cache keeps for an address given a guest with another MAC since: to
+// that peer, its MAC put right. Not to the stack, not for itself.
+func TestRouterStaleMAC(t *testing.T) {
+	tr := newTestRouter(t, peerIP)
+	self := tr.Self.MAC
+	to := func(ip netip.Addr) []byte {
+		p := ipv4Packet(60)
+		copy(p[16:20], ip.AsSlice())
+		return p
+	}
+	for _, stale := range [][6]byte{{0x02, 0, 0, 0x11, 0x22, 0x33}, MAC(peer2)} {
+		tr.fromGuest(ether(stale, self, etherIPv4, to(peerIP)), virtio.Offload{})
+		var s []sent
+		for deadline := time.Now().Add(5 * time.Second); len(s) == 0 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+			s = tr.links.take()
+		}
+		if len(s) != 1 || s[0].to.IP != peerIP || [6]byte(s[0].frame[0:6]) != MAC(peerIP) {
+			t.Errorf("stale %x: %+v", stale, s)
+		}
+	}
+	tr.fromGuest(ether([6]byte{0x02, 0, 0, 0x11, 0x22, 0x33}, self, etherIPv4, to(selfIP)), virtio.Offload{})
+	tr.fromGuest(ether([6]byte{0x02, 0, 0, 0x11, 0x22, 0x33}, self, etherIPv4, to(netip.MustParseAddr("172.18.0.9"))), virtio.Offload{})
+	for deadline := time.Now().Add(5 * time.Second); tr.dropped.Load() < 2 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if s := tr.links.take(); len(s) != 0 || tr.dropped.Load() != 2 {
+		t.Errorf("sent %+v, dropped %d", s, tr.dropped.Load())
 	}
 }
 

@@ -389,7 +389,7 @@ func inspectNetwork(root string, store *network.Store, n *network.Network) netwo
 				e.EndpointID = endpointID(c.ID)
 			}
 			if n.Name == network.User {
-				e.MacAddress = netswitch.MACString(netstack.GuestMAC)
+				e.MacAddress = netswitch.MACString(c.Config.DefaultNetworkMAC())
 				e.IPv4Address = netip.PrefixFrom(netstack.Guest, netstack.Subnet.Bits()).String()
 			}
 			j.Containers[c.ID] = e

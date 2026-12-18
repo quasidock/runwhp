@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"slices"
@@ -28,6 +29,8 @@ type networkOptions struct {
 	dns         dnsOptions
 	// publishAddrs are where ports published without an address listen.
 	publishAddrs []netip.Addr
+	// mac is --mac-address on runwhp's default network.
+	mac string
 	// hostname, for a container that shares another's network, is that
 	// one's, and for one on the host's network the host's.
 	hostname string
@@ -53,7 +56,7 @@ func (d dnsOptions) given() bool {
 type networkFlags struct {
 	modes, aliases, links, publish, addHosts, expose []string
 	dns, dnsSearch, dnsOptions                       []string
-	ip, ip6                                          string
+	ip, ip6, mac                                     string
 	publishAll                                       bool
 }
 
@@ -92,6 +95,7 @@ type networkWant struct {
 	name, ip, ip6 string
 	aliases       []string
 	links         []string // NAME:ALIAS
+	mac           string   // as parseMACAddress gives it
 }
 
 // address reports whether the container asks for an address of its own on
@@ -114,6 +118,7 @@ func parseNetworkFlags(root string, f networkFlags) (networkOptions, error) {
 // must exist yet.
 func parseNetworkRequest(f networkFlags) (networkRequest, error) {
 	var r networkRequest
+	var err error
 	for i, m := range f.modes {
 		w := networkWant{name: m}
 		if strings.Contains(m, "=") {
@@ -137,7 +142,11 @@ func parseNetworkRequest(f networkFlags) (networkRequest, error) {
 					if !slices.Contains(w.links, l) {
 						w.links = append(w.links, l)
 					}
-				case "mac-address", "driver-opt", "link-local-ip", "gw-priority":
+				case "mac-address":
+					if w.mac, err = parseMACAddress(v); err != nil {
+						return r, err
+					}
+				case "driver-opt", "link-local-ip", "gw-priority":
 					return r, fmt.Errorf("--network %s: %s is not supported", m, k)
 				default:
 					return r, fmt.Errorf("--network %s: unknown option %q", m, k)
@@ -153,6 +162,14 @@ func parseNetworkRequest(f networkFlags) (networkRequest, error) {
 			}
 			if f.ip6 != "" && w.ip6 != "" {
 				return r, errors.New("conflicting options: cannot specify both --ip6 and per-network IPv6 address")
+			}
+			if f.mac != "" {
+				if w.mac != "" {
+					return r, errors.New("conflicting options: cannot specify both --mac-address and per-network MAC address")
+				}
+				if w.mac, err = parseMACAddress(f.mac); err != nil {
+					return r, err
+				}
 			}
 			w.aliases = append(w.aliases, f.aliases...)
 			for _, v := range f.links {
@@ -173,9 +190,16 @@ func parseNetworkRequest(f networkFlags) (networkRequest, error) {
 		}
 		r.attach = append(r.attach, w)
 	}
-	if len(f.modes) == 0 && (len(f.aliases) > 0 || len(f.links) > 0 || f.ip != "" || f.ip6 != "") {
-		// They go with the default network, which refuses them below.
-		r.attach = []networkWant{{name: network.User, aliases: f.aliases, links: f.links, ip: f.ip, ip6: f.ip6}}
+	if len(f.modes) == 0 && (len(f.aliases) > 0 || len(f.links) > 0 || f.ip != "" || f.ip6 != "" || f.mac != "") {
+		// They go with the default network, which refuses all but a MAC
+		// below.
+		w := networkWant{name: network.User, aliases: f.aliases, links: f.links, ip: f.ip, ip6: f.ip6}
+		if f.mac != "" {
+			if w.mac, err = parseMACAddress(f.mac); err != nil {
+				return r, err
+			}
+		}
+		r.attach = []networkWant{w}
 	}
 	for _, s := range f.publish {
 		p, err := parsePublish(s)
@@ -200,7 +224,6 @@ func parseNetworkRequest(f networkFlags) (networkRequest, error) {
 		r.hosts = append(r.hosts, line)
 		r.hostGateway = r.hostGateway || gateway
 	}
-	var err error
 	r.dns, err = parseDNS(f.dns, f.dnsSearch, f.dnsOptions)
 	return r, err
 }
@@ -225,6 +248,19 @@ func parseLink(v string) (string, error) {
 		return "", fmt.Errorf("bad format for links: %s", v)
 	}
 	return name + ":" + alias, nil
+}
+
+// parseMACAddress checks a --mac-address, and gives it as Docker shows
+// MACs: 02:00:00:aa:bb:cc.
+func parseMACAddress(v string) (string, error) {
+	hw, err := net.ParseMAC(v)
+	if err != nil || len(hw) != 6 {
+		return "", fmt.Errorf("%s is not a valid mac address", v)
+	}
+	if hw[0]&1 != 0 {
+		return "", fmt.Errorf("%s is a multicast address, which cannot be a container's MAC address", v)
+	}
+	return hw.String(), nil
 }
 
 // errDefaultNetworkLinks refuses --link on runwhp's default network, where
@@ -299,6 +335,9 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 				return n, fmt.Errorf("invalid config for network %s: invalid endpoint settings:\nuser-specified IP address is supported on user-defined networks only", w.name)
 			}
 			n.mode, n.enabled = nw.Name, nw.Name == network.User
+			if n.enabled {
+				n.mac = w.mac
+			}
 			break
 		}
 		if seen[nw.ID] {
@@ -306,7 +345,7 @@ func planNetwork(root string, r networkRequest) (networkOptions, error) {
 		}
 		seen[nw.ID] = true
 		records[nw.ID] = nw
-		a := container.Attachment{Network: nw.ID, Name: nw.Name, Aliases: w.aliases, Links: w.links}
+		a := container.Attachment{Network: nw.ID, Name: nw.Name, Aliases: w.aliases, Links: w.links, MAC: w.mac}
 		if w.ip != "" {
 			ip, err := netip.ParseAddr(w.ip)
 			if err != nil || !ip.Is4() {

@@ -122,6 +122,9 @@ type Directory interface {
 	// LookupMAC and AwaitMAC are Lookup and Await by the guest's MAC.
 	LookupMAC(mac [6]byte) (Peer, bool)
 	AwaitMAC(mac [6]byte) (Peer, bool)
+	// ForeignMACs reports whether a guest on the network has a MAC that
+	// MAC did not make, one it asked for; it must not block.
+	ForeignMACs() bool
 	// Peers are every live guest other than this one; it must not block.
 	Peers() []Peer
 }
@@ -296,10 +299,14 @@ func (r *Router) FromGuest(frame []byte, off virtio.Offload) {
 			r.Links.Send(p, f, off)
 		}
 		r.flooded.Add(1)
-	case !ours(dst):
-		r.dropped.Add(1)
 	default:
-		p, ok := r.Dir.LookupMAC(dst)
+		// Only a guest that asked for one has a MAC its address did not
+		// make.
+		var p Peer
+		ok := false
+		if ours(dst) || r.Dir.ForeignMACs() {
+			p, ok = r.Dir.LookupMAC(dst)
+		}
 		if !ok {
 			select {
 			case r.pending <- pendingFrame{dst, frame, off}:
@@ -489,7 +496,16 @@ func (r *Router) slow() {
 			}
 			r.answered.Add(1)
 		case f := <-r.pending:
-			p, ok := r.await(absentKey{mac: f.mac})
+			var p Peer
+			ok := false
+			if ours(f.mac) || r.Dir.ForeignMACs() {
+				p, ok = r.await(absentKey{mac: f.mac})
+			}
+			if !ok {
+				if p, ok = r.dstPeer(f.frame); ok {
+					copy(f.frame[0:6], p.MAC[:])
+				}
+			}
 			if !ok {
 				r.dropped.Add(1)
 				continue
@@ -500,6 +516,40 @@ func (r *Router) slow() {
 			return
 		}
 	}
+}
+
+// dstPeer is the peer at the destination address of an IP frame for a MAC
+// no guest has. Once guests may ask for MACs, an address given another
+// guest may have a MAC other than the one a peer's neighbour cache keeps
+// for it, until the peer asks again; its frames go to the address.
+// Link-local addresses are left: their MACs make them.
+func (r *Router) dstPeer(frame []byte) (Peer, bool) {
+	var dst netip.Addr
+	switch binary.BigEndian.Uint16(frame[12:14]) {
+	case etherIPv4:
+		if len(frame) < 14+20 {
+			return Peer{}, false
+		}
+		dst = netip.AddrFrom4([4]byte(frame[14+16 : 14+20]))
+	case etherIPv6:
+		if len(frame) < 14+ipv6Header {
+			return Peer{}, false
+		}
+		dst = netip.AddrFrom16([16]byte(frame[14+24 : 14+40]))
+	default:
+		return Peer{}, false
+	}
+	if !dst.IsGlobalUnicast() || dst == r.Self.IP || dst == r.Self.IPv6 {
+		return Peer{}, false
+	}
+	p, ok := r.Dir.Lookup(dst)
+	if !ok {
+		p, ok = r.await(absentKey{ip: dst})
+	}
+	if !ok || p.IP != dst && p.IPv6 != dst {
+		return Peer{}, false
+	}
+	return p, true
 }
 
 // await is Dir.Await or Dir.AwaitMAC, but for a peer it found no one at

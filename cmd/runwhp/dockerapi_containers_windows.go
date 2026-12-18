@@ -386,7 +386,8 @@ func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.End
 		e := &dnetwork.EndpointSettings{NetworkID: network.Builtin(network.User).ID}
 		if c.State.Active() {
 			e.Gateway, e.IPAddress, e.IPPrefixLen = netstack.Gateway, netstack.Guest, netstack.Subnet.Bits()
-			e.MacAddress = dnetwork.HardwareAddr(netstack.GuestMAC[:])
+			mac := cfg.DefaultNetworkMAC()
+			e.MacAddress = dnetwork.HardwareAddr(mac[:])
 			e.EndpointID = endpointID(c.ID)
 		}
 		out["bridge"] = e

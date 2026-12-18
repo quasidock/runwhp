@@ -322,11 +322,19 @@ type Endpoint struct {
 	Aliases   []string   `json:"aliases,omitempty"`
 	// Pipe is where the runwhp running the container takes links.
 	Pipe string `json:"pipe"`
+	// MACAddr is the MAC the container asked for, with --mac-address; the
+	// zero MAC means runwhp's, from its address.
+	MACAddr [6]byte `json:"mac,omitzero"`
 }
 
-// MAC is the endpoint's MAC address, from its IPv4 address, or on a
-// network without IPv4 its IPv6 one.
-func (e Endpoint) MAC() [6]byte { return netswitch.MAC(e.Addr()) }
+// MAC is the endpoint's MAC address: the one it asked for, or one from its
+// IPv4 address, or on a network without IPv4 its IPv6 one.
+func (e Endpoint) MAC() [6]byte {
+	if e.MACAddr != ([6]byte{}) {
+		return e.MACAddr
+	}
+	return netswitch.MAC(e.Addr())
+}
 
 // Addr is the endpoint's IPv4 address, or on a network without IPv4 its
 // IPv6 one: the address its MAC comes from.

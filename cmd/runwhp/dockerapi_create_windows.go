@@ -282,8 +282,8 @@ func networkFromCreate(cfg *dcontainer.Config, hc *dcontainer.HostConfig, nc *dn
 			for _, l := range e.Links {
 				want = append(want, "link="+l)
 			}
-			if e.MacAddress.String() != "" {
-				return networkRequest{}, badRequest("--mac-address is not supported")
+			if mac := e.MacAddress.String(); mac != "" {
+				want = append(want, "mac-address="+mac)
 			}
 			if e.IPAMConfig != nil {
 				if len(e.IPAMConfig.LinkLocalIPs) > 0 {

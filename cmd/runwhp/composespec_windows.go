@@ -114,9 +114,23 @@ func networkOf(c compose.Container) (networkRequest, error) {
 	case c.HostNetwork:
 		r.attach = []networkWant{{name: network.Host}}
 	case c.DefaultNetwork:
+		if c.MacAddress != "" {
+			mac, err := parseMACAddress(c.MacAddress)
+			if err != nil {
+				return r, fmt.Errorf("mac_address: %w", err)
+			}
+			r.attach = []networkWant{{name: network.User, mac: mac}}
+		}
 	default:
 		for _, a := range c.Networks {
-			r.attach = append(r.attach, networkWant{name: a.Name, ip: a.IPv4, ip6: a.IPv6, aliases: a.Aliases, links: a.Links})
+			w := networkWant{name: a.Name, ip: a.IPv4, ip6: a.IPv6, aliases: a.Aliases, links: a.Links}
+			if a.MAC != "" {
+				var err error
+				if w.mac, err = parseMACAddress(a.MAC); err != nil {
+					return r, fmt.Errorf("network %s: mac_address: %w", a.Name, err)
+				}
+			}
+			r.attach = append(r.attach, w)
 		}
 	}
 	for _, p := range c.Ports {

@@ -235,5 +235,20 @@ func TestPeerFromHello(t *testing.T) {
 			t.Errorf("%q accepted", ip)
 		}
 	}
+	// A MAC the sender asked for comes in the Hello; one its address
+	// makes does not.
+	chosen := Peer{Container: "c", IP: peerIP, MAC: [6]byte{2, 0, 0, 0xaa, 0xbb, 0xcc}}
+	h := HelloFrom("n", chosen, "d")
+	if got, err := PeerFromHello(h); err != nil || got != chosen || h.FromMAC != "02:00:00:aa:bb:cc" {
+		t.Errorf("chosen MAC: %+v %v", got, err)
+	}
+	if h := HelloFrom("n", p, "d"); h.FromMAC != "" {
+		t.Errorf("FromMAC %q for a MAC the address makes", h.FromMAC)
+	}
+	for _, m := range []string{"x", "01:00:5e:00:00:01"} {
+		if _, err := PeerFromHello(Hello{FromIP: "172.18.0.3", FromMAC: m}); err == nil {
+			t.Errorf("MAC %q accepted", m)
+		}
+	}
 	_ = netip.Addr{}
 }

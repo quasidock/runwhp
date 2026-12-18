@@ -462,6 +462,9 @@ services:
   envsecret: {image: a, secrets: [es]}
   ipv6: {image: a, networks: {n: {ipv6_address: "fd00::9", link_local_ips: ["fe80::9"]}}}
   six: {image: a, networks: {n6: {ipv6_address: "fd00:6::9"}}}
+  mac: {image: a, mac_address: "02:00:00:00:00:0a", networks: {n: {}, n6: {mac_address: "02:00:00:00:00:0b"}}}
+  macdef: {image: a, mac_address: "02:00:00:00:00:0c", network_mode: bridge}
+  macproj: {image: a, mac_address: "02:00:00:00:00:0d"}
 volumes:
   v: {}
   dv: {driver: nfs}
@@ -510,6 +513,17 @@ secrets:
 	}
 	if c := Translate(p, p.Services["six"], &Problems{}); len(c.Networks) != 1 || c.Networks[0].IPv6 != "fd00:6::9" {
 		t.Errorf("ipv6_address: %+v", c.Networks)
+	}
+	// mac_address: the service's on its first network, a network's own on
+	// that network, and on runwhp's default network the service's.
+	if c := Translate(p, p.Services["mac"], &Problems{}); len(c.Networks) != 2 || c.Networks[0].MAC != "02:00:00:00:00:0a" || c.Networks[1].MAC != "02:00:00:00:00:0b" || c.MacAddress != "" {
+		t.Errorf("mac_address: %+v %q", c.Networks, c.MacAddress)
+	}
+	if c := Translate(p, p.Services["macdef"], &Problems{}); !c.DefaultNetwork || c.MacAddress != "02:00:00:00:00:0c" {
+		t.Errorf("mac_address on the default network: %+v", c)
+	}
+	if c := Translate(p, p.Services["macproj"], &Problems{}); len(c.Networks) != 1 || c.Networks[0].MAC != "02:00:00:00:00:0d" {
+		t.Errorf("mac_address on the project's network: %+v", c.Networks)
 	}
 	if c := Translate(p, p.Services["vf"], &Problems{}); !reflect.DeepEqual(c.VolumesFrom, []string{"myapp_x-dev-1", "myapp_x-pid-1:ro", "outside", "other:rw"}) {
 		t.Errorf("volumes_from: %q", c.VolumesFrom)

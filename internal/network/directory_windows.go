@@ -49,6 +49,8 @@ type snapshot struct {
 	byName map[string][]netip.Addr // lower-case names
 	nameOf map[netip.Addr]string
 	peers  []netswitch.Peer // every one but this
+	// foreign says an endpoint has a MAC it asked for.
+	foreign bool
 }
 
 // Directory is the directory of network n, for container cid.
@@ -83,6 +85,7 @@ func (d *Directory) refreshLocked() {
 			}
 		}
 		sn.byMAC[e.MAC()] = e
+		sn.foreign = sn.foreign || e.MACAddr != ([6]byte{})
 		if e.Container != d.self {
 			sn.peers = append(sn.peers, e.Peer())
 		}
@@ -192,6 +195,9 @@ func (d *Directory) LookupMAC(mac [6]byte) (netswitch.Peer, bool) {
 	}
 	return e.Peer(), true
 }
+
+// ForeignMACs implements netswitch.Directory.
+func (d *Directory) ForeignMACs() bool { return d.current().foreign }
 
 // AwaitMAC implements netswitch.Directory, as Await does.
 func (d *Directory) AwaitMAC(mac [6]byte) (netswitch.Peer, bool) {

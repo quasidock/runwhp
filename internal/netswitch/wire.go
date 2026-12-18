@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -42,9 +43,11 @@ type Hello struct {
 	From    string `json:"from"`
 	To      string `json:"to"`
 	// FromIP and FromIP6 are the sender's addresses on the network, IPv4
-	// and IPv6, as it has them; its MAC follows from the first.
+	// and IPv6, as it has them; its MAC follows from the first, unless
+	// FromMAC gives the one it asked for.
 	FromIP  string `json:"fromIP,omitempty"`
 	FromIP6 string `json:"fromIP6,omitempty"`
+	FromMAC string `json:"fromMAC,omitempty"`
 }
 
 // HelloReply answers a Hello: OK, or why not.
@@ -487,6 +490,13 @@ func PeerFromHello(h Hello) (Peer, error) {
 		return Peer{}, errors.New("no address")
 	}
 	p.MAC = MAC(p.Addr())
+	if h.FromMAC != "" {
+		hw, err := net.ParseMAC(h.FromMAC)
+		if err != nil || len(hw) != 6 || hw[0]&1 != 0 {
+			return Peer{}, fmt.Errorf("bad MAC %q", h.FromMAC)
+		}
+		p.MAC = [6]byte(hw)
+	}
 	return p, nil
 }
 
@@ -499,6 +509,9 @@ func HelloFrom(network string, p Peer, to string) Hello {
 	}
 	if p.IPv6.IsValid() {
 		h.FromIP6 = p.IPv6.String()
+	}
+	if p.MAC != MAC(p.Addr()) {
+		h.FromMAC = MACString(p.MAC)
 	}
 	return h
 }

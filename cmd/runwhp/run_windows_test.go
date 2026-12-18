@@ -326,6 +326,16 @@ func TestParseNetworkFlags(t *testing.T) {
 		}
 	}
 
+	// --mac-address goes on the first network given, mac-address= on its
+	// own; on the default network it is the guest's NIC's.
+	n, err = parseNetworkFlags(root, networkFlags{modes: []string{"front", "name=back,mac-address=02-00-00-AA-BB-01"}, mac: "02:00:00:aa:bb:02"})
+	if err != nil || n.networks[0].MAC != "02:00:00:aa:bb:01" || n.networks[1].MAC != "02:00:00:aa:bb:02" {
+		t.Errorf("--mac-address: %+v, %v", n, err)
+	}
+	if n, err := parseNetworkFlags(root, networkFlags{mac: "02:00:00:aa:bb:03"}); err != nil || n.mac != "02:00:00:aa:bb:03" {
+		t.Errorf("--mac-address on the default network: %+v, %v", n, err)
+	}
+
 	// A container not found is looked for again as the container starts,
 	// as Docker does; --dns-search and --dns-option pass.
 	n, err = parseNetworkFlags(root, networkFlags{modes: []string{"container:x"}, dnsSearch: []string{"example.com"}, dnsOptions: []string{"ndots:2"}})
@@ -382,7 +392,10 @@ func TestParseNetworkFlags(t *testing.T) {
 		{networkFlags{modes: []string{"name=six,ip6=fd51:7::2"}, ip6: "fd51:7::3"}, "conflicting options: cannot specify both --ip6 and per-network IPv6 address"},
 		{networkFlags{ip6: "fd51:7::9"}, "user-specified IP address is supported on user-defined networks only"},
 		{networkFlags{modes: []string{"container:x"}, ip6: "fd51:7::9"}, "user-specified IP address is supported on user-defined networks only"},
-		{networkFlags{modes: []string{"name=front,mac-address=02:00:00:00:00:01"}}, "mac-address is not supported"},
+		{networkFlags{modes: []string{"name=front,mac-address=02:00:00:00:00:01"}, mac: "02:00:00:00:00:02"}, "conflicting options: cannot specify both --mac-address and per-network MAC address"},
+		{networkFlags{modes: []string{"name=front,mac-address=zz"}}, "zz is not a valid mac address"},
+		{networkFlags{mac: "01:00:5e:00:00:01"}, "01:00:5e:00:00:01 is a multicast address"},
+		{networkFlags{mac: "02:00:00:00:00:01:02:03"}, "is not a valid mac address"},
 		{networkFlags{modes: []string{"name=front,alias=a"}, aliases: []string{"b"}}, "conflicting options"},
 		{networkFlags{modes: []string{"none"}, publish: []string{"8080:80"}}, "--network none"},
 		{networkFlags{modes: []string{"none"}, addHosts: []string{"h:host-gateway"}}, "--network none"},
