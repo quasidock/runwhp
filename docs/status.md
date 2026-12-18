@@ -1,5 +1,28 @@
 # Status
 
+- **Iteration 53** (2026-12-18): Kubernetes in containers. kind 0.33.0
+  makes clusters of one node or several through the docker CLI on
+  runwhp's API, as on Docker: nodes turn Ready, `kind load docker-image`
+  puts runwhp's images in, `extraPortMappings` and `kubectl port-forward`
+  reach Services from the host, pods reach each other across nodes, and
+  kindnet enforces NetworkPolicies. Testcontainers' k3s module, Java's
+  `K3sContainer` and Go's `k3s.Run`, starts a server a client reads and
+  writes. A single-node kind cluster is Ready in about 30 s, as on WSL's
+  Docker. For it, a container's process is now PID 1 of a PID and mount
+  namespace of its own, as Docker's is: `ps` sees only the container's
+  processes, a PID 1 with no handler ignores signals, and `stop` of one
+  that does not handle SIGTERM waits out the timeout. `--init`, the API's
+  `HostConfig.Init` and compose's `init: true` give Docker's docker-init,
+  for 2.4 ms. systemd and s6-overlay boot as PID 1; `/dev/console` is a
+  terminal container's tty; `--cap-add SYS_BOOT` and `--privileged` give
+  CAP_SYS_BOOT, with which a reboot ends the container, with Docker's
+  status, not its VM. A bind of `/lib/modules` gives the guest kernel's,
+  and one of `/sys/fs/cgroup` the container's own cgroup. Kernel
+  `6.18.64-5` has the netfilter, ipset and VXLAN pieces Kubernetes uses.
+  A privileged container's guest boots with all its memory, as kubelet
+  sizes its node at start, and a guest whose page cache thrashes now
+  grows. `run` costs 0.8 ms more, `exec` what it did.
+  See [Iteration 53 results](#iteration-53-results).
 - **Iteration 52** (2026-12-17): host networking. `--network host`,
   through runwhp's CLI, the Engine API and runwhp's compose, puts a
   container on the host's network as Docker Desktop's host networking
@@ -5469,3 +5492,126 @@ run failed, for causes found and fixed:
   deletes, which fails such a rename too while the file is open. It
   shares them now, leaves out a file gone since it was listed, and keeps
   the sync whole for a file cut short as it is read.
+
+## Iteration 53 results
+
+Iteration 53 took on Kubernetes in containers, as the user chose, over a
+PID 1 iteration of its own, daemon and Windows loose ends, and CLI and API
+parity. The user chose kind and Testcontainers' k3s module, Java's and
+Go's, a PID namespace for every container, as Docker gives one, and
+`--init` besides; `--pid host`, a `runwhp kubernetes` command and
+LoadBalancer services were left out. As the iteration went, the user
+chose that privileged containers' guests boot with all their memory, and
+that memplug's blindness to a thrashing page cache be fixed now.
+
+- **Docker as the reference.** Docker 29.10.2 in WSL set PID 1's answers,
+  `--init`'s, `reboot`'s statuses and `/dev/console`'s, and kind 0.33.0
+  on it the timings. See [findings](findings.md).
+- **PID 1.** Init clones the container's process into a PID and a mount
+  namespace of its own; the child makes `/` a slave, mounts the
+  namespace's procfs, and replays Docker's `/proc` masks over it. An
+  `exec` joins the PID namespace on a locked thread and the mount
+  namespace in its fork child, as its first step. A member's process is
+  PID 1 of its own namespace too. `top` still lists the guest's PIDs.
+- **`--init`.** runwhp-init answers to `docker-init` and is bound
+  read-only at `/sbin/docker-init`; it runs the command in a process
+  group of its own, passes it every signal tini passes, reaps, and exits
+  as the command does. The CLI's `--init`, the API's `HostConfig.Init`,
+  given back by inspect as Docker gives it, and compose's `init: true`
+  take it; runwhp's hidden guest-init flag is now `--guest-init`.
+- **CAP_SYS_BOOT.** A reboot from a PID namespace below init's ends that
+  namespace's PID 1, so init no longer drops CAP_SYS_BOOT: `--cap-add
+  SYS_BOOT`, `ALL` and `--privileged` give it, and `reboot -f` ends the
+  container with 129, `halt -f` and `poweroff -f` with 130.
+- **systemd's needs.** `/dev/console` is the pty's slave with `-t`. A
+  container with CAP_SYS_ADMIN may remount `/sys` read-only, as kind's
+  entrypoint does: init writes the guest's sysfs through one of its own.
+  Init keeps a slave of the pty open until the process ends, so output
+  goes on while the process has none open, as systemd's console lines do.
+- **Kubernetes' needs.** Binds of `/lib/modules` give the guest kernel's,
+  an empty directory, and of `/sys/fs/cgroup` the container's own cgroup,
+  as K3sContainer binds it. Kernel `6.18.64-5` adds iptables' matches and
+  targets kube-proxy and kindnet use, conntrack labels and netlink,
+  nftables' reject, numgen, fib and queue, ipsets and VXLAN; CI's build
+  is byte for byte the local one.
+- **Memory.** A privileged container's guest boots with all its memory:
+  kubelet sized kind's node at the 745 MiB a growing guest had at start,
+  and it stayed NotReady. An idle privileged alpine holds 239 MiB rather
+  than 89, and runs in about 172 ms rather than 140. Init also reports the
+  container's page cache refaults, and at 4 MiB a second a crossing of
+  `memory.high` grows the guest whatever is available, and the guest is
+  not counted idle; a 600 MiB file re-read in a 2 GiB guest made it grow
+  in 0.6 s, where it stayed on 233 MiB.
+- **Found, and fixed:**
+  - kindnet's network policies failed with EOPNOTSUPP: they set a
+    conntrack label, and the kernel had no `NF_CONNTRACK_LABELS`.
+  - systemd's console lines stopped reaching the log once journald had
+    its output: a pty master reads EIO whenever no slave is open.
+  - kind's entrypoint could not remount `/sys` read-only: init held files
+    of the guest's sysfs open for writing.
+  - `run --init` cost 7 ms: docker-init's subscription to every signal
+    made 64 round trips to a thread of Go's own, each waking another
+    vCPU. docker-init holds its threads on one CPU while it subscribes.
+  - Testcontainers' K3sContainer was refused its bind of `/sys/fs/cgroup`.
+- **e2e.** `test/e2e/pid1_windows_test.go` has `TestPID1`, `TestInit`,
+  `TestInitClients`, `TestSystemdBoot` (kind's node image to
+  `multi-user.target`) and `TestS6Overlay`; `TestSysBoot`,
+  `TestPrivilegedSysReadOnly`, `TestMemoryPrivileged` and
+  `TestMemoryThrash` are new, and `TestConsoleTTY` and `TestBindSources`
+  grew. `test/e2e/kube_windows_test.go` has `TestKind`, of two nodes;
+  the Java and Go client suites have k3s tests. The tests that stop,
+  signal or kill a PID 1, in 14 e2e files and both client suites, were
+  changed to Docker's answers: a trap, `--init`, or the timeout.
+
+| | Iteration 52 | Iteration 53 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 153.3 ms | 154.1 ms |
+| `exec` of `true` | 69.2 ms | 68.2 ms |
+| `run --rm --init -m 512m alpine:3.20 true`, beyond `run` | | 2.4 ms |
+| kind, one node: create / nodes Ready / delete, runwhp | | 13.5-13.8 / 28.6-30.2 / 0.7-0.8 s |
+| The same on WSL's Docker | | 14.6-15.9 / 30.6-31.5 / 1.3 s |
+| kind, two nodes: create / nodes Ready | | 21.0-25.7 / 32.3-38.2 s |
+| `kind load docker-image` of two images into two nodes | | 2.9 s |
+| Testcontainers' K3sContainer test, Java / k3s test, Go | | 15.3 / 21 s |
+
+These are medians (`out/bench/i53.sh`, results in `out/bench/i53/`), of
+100 `run`s interleaved with iteration 52's build and of 100 with and
+without `--init`, and of 40 `exec`s interleaved; kind's are each run of
+`out/_spike/i53/kindtime.sh`, after a first cold one, and on WSL's Docker
+of `kindwsl.sh`.
+
+The targets were met:
+- `run` within 1.5 ms of iteration 52's, at 0.8 ms;
+- `exec` within 0.5 ms, at -1.0 ms;
+- `--init` within 3 ms, at 2.4 ms;
+- kind's single-node create within 1.5 times WSL's Docker's, at 0.9.
+
+The matrix ran eight times, and its last three passed whole: 373 tests in
+each configuration on runwhp's kernel besides nerdctl's seven, with 2
+skipped, and 363 on WSL's kernel, with 12 skipped. The kind, k3s, PID 1,
+`--init`, systemd and s6-overlay tests ran in each configuration on
+runwhp's kernel; on WSL's, kind, the k3s tests and `TestMemoryThrash`
+skip, as its netfilter pieces are modules. A configuration took 372 to 452 s on runwhp's kernel and 408 to 416 on
+WSL's, against 329 to 427 in iteration 52's last runs: kind and the k3s
+tests take most of the tests' memory budget for a minute or so, and the
+tests that need it wait. The first two runs passed as well; the three
+between them and the last three failed, for causes found and fixed:
+
+- `TestS6Overlay` on 16 vCPUs (m53-3): stop took 5.2 s, beyond the
+  test's 5. s6-overlay's shutdown takes some 3 s of its own, 3.4 s on
+  Docker 29 and 3.2 on runwhp; the test now checks that s6 ends the
+  container with 0 before stop's timeout. The plan's target, a stop
+  within a second or two, holds for systemd, which halts in 0.85 to
+  0.89 s, and not for s6-overlay, on Docker either.
+- `TestSharedVolumeSQLite` on 16 vCPUs (m53-4): a volume's server was not
+  ready after 30 s, while the host's processors ran at 96 to 100 % and it
+  paged, with no log left to say why. This iteration's runs had under
+  2 GB of the host's memory free a tenth of the time, where iteration
+  51's had 1.3 %: a privileged container's guest keeps its page cache
+  while it works, and kind and k3s are new. Docker in Docker and
+  BuildKit's container driver now take 1 GiB of the tests' memory budget,
+  and a failed test of a shared volume logs its server's log.
+- The default configuration hung for its 2.5 hours (m53-5): `TestKind`
+  took 5 GiB of the budget before it took its place among the parallel
+  tests, and waited for a place that tests waiting for memory held. It
+  now takes its place first.

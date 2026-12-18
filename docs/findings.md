@@ -2044,3 +2044,65 @@
   opens and 1,878 renames failed on ReFS; opened sharing deletes, none
   did. A rename over a file some program has open fails whatever its
   sharing.
+- **Docker 29's PID 1, as runwhp follows it** (Docker 29.10.2 in WSL).
+  `echo $$` prints 1, and an exec's shell is in the same namespace; `kill
+  -9 1` from an exec, and `kill -9 $$` or `kill -TERM $$` from PID 1
+  itself, do nothing. `stop` of `sleep 600` takes 10.35 s and ends 137,
+  with `-t 2` 2.29 s, and of a shell that traps TERM 0.32 s, with its own
+  code. SIGINT from a foreground `run` without a terminal is ignored.
+  `--init` binds tini read-only at `/sbin/docker-init` and runs
+  `/sbin/docker-init -- CMD`: the command is PID 7, its parent 1; HUP,
+  USR1, INT, QUIT and TERM are passed on, orphans reaped, and the exit is
+  the command's, 137 for `kill -9 $$` and 143 for TERM; `stop` of `sleep`
+  takes 0.29 s and ends 143. Inspect gives `HostConfig.Init` true with
+  it, null without. With `--cap-add SYS_BOOT`, `reboot -f` ends the
+  container with 129 (128 and SIGHUP), `halt -f` and `poweroff -f` with
+  130 (SIGINT), from a child too; without it, "reboot: Operation not
+  permitted", exit 1. With `-t`, `/dev/console` is a bind of the pty
+  (devpts, 136:0); without, there is none. `RUN echo $$` prints 1 under
+  the classic builder and BuildKit.
+- **A pty master reads EIO whenever no slave is open**, not only once the
+  last has closed for good. systemd opens `/dev/console` for each status
+  line and closes it again, and once journald had its stdout, kind's
+  node's console lines stopped reaching `docker logs`: init read EIO
+  between two lines and took the terminal for closed. Init now keeps a
+  slave of its own open until the process ends.
+- **kind's node entrypoint remounts `/sys` read-only**, and stops if it
+  cannot. The kernel has a sysfs for each network namespace, the
+  container's being the guest's own, and refused the remount with EBUSY
+  while init held files of it open for writing: `rcu_expedited`,
+  conntrack's `hashsize`, the PCI bus's rescan. A sysfs mounted through
+  `fsopen` from a thread that has unshared its network namespace is
+  another superblock, so init writes through one of those, mounted
+  nowhere, at some 0.5 ms of such a boot.
+- **kubelet sizes its node by `MemTotal` as it starts.** In a guest that
+  boots on 256 MiB and grows, kind's node had a capacity of 745 MiB, which
+  never followed the guest's growth, and stayed NotReady. A privileged
+  container's guest now boots with all its memory.
+- **Page cache counts as available, so a thrashing guest did not grow.**
+  kind's node read its files back some 3,500 pages a second as each
+  crossing of `memory.high` dropped them, and memplug, seeing more than
+  twice its headroom available, declined to grow. The pod cgroup's
+  `workingset_refault_file` and `workingset_refault_anon` count it.
+  `workingset_activate` would not: without swap it counts only refaults
+  the active list takes back, which misses a working set larger than the
+  guest. runwhp's kernel has no multi-gen LRU. A container re-reading a
+  600 MiB file in a guest of `-m 2g` stayed on 233 MiB, reading the file
+  from disk on every pass; with refaults read as a rate over 0.5 s, it
+  grew in 0.6 s, and read the file from cache in 0.01 s rather than 0.47.
+- **kindnet's network policies set a conntrack label** on the connections
+  a policy allows, and its nftables rule failed with EOPNOTSUPP without
+  `NF_CONNTRACK_LABELS`; kube-proxy counts the invalid packets it drops in
+  an nfacct object. WSL's 6.6.114.1 has kube-proxy's matches, ipsets and
+  VXLAN as modules, which a runwhp guest cannot load.
+- **What Testcontainers' k3s modules send.** Java's `K3sContainer` asks for
+  a privileged container with `CgroupnsMode: host`, a read-write bind of
+  `/sys/fs/cgroup`, and tmpfs on `/run` and `/var/run`; Go's for the same
+  without the bind or the cgroup mode. k3s then pulls its packaged
+  components, and the pause image, `rancher/mirrored-pause`, from Docker
+  Hub.
+- **kind on runwhp and on WSL's Docker**, one node, on the test machine:
+  create 13.7 to 15.5 s against 14.6 to 15.9 s, Ready 28.8 to 30.6 s
+  against 30.6 to 31.5 s, and delete 0.7 s against 1.3 s. Loading
+  kindest/node into WSL's Docker grew its virtual disk by 2.4 GB, which
+  WSL does not give back.

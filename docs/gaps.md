@@ -404,12 +404,6 @@
     free: two for its image and its writable layer, and one for each
     bind-mount share and volume. A container that would need more than
     are free is refused, naming NAME.
-  - NAME's processes are hidden from it, in a PID namespace of its own,
-    but its processes show in NAME's `ps`, as NAME has none of its own,
-    and a root `kill -9 -1` in NAME ends them too; NAME's `kill -a` and
-    `top` leave them out.
-  - Its PID 1 is runwhp's member init, which starts the container's
-    process, rather than that process itself.
   - Without `-m` it shares NAME's memory limit rather than having none, and
     in a guest that does not grow, as on another kernel, `-m` limits it
     within NAME's memory rather than adding to it.
@@ -501,6 +495,31 @@
   `host-gateway` is: a container reaches the host's port directly, and
   the sshd container forwards nothing. A port the host serves on another
   address alone is not reached.
+- Kubernetes in containers is tested with kind 0.33 and Testcontainers' k3s
+  module, Java's 2.0.5 and Go's 0.45, alone. k3d, minikube, LoadBalancer
+  services, as cloud-provider-kind gives them, and an IPv6 or dual-stack
+  kind cluster are untried.
+- Kubernetes needs runwhp's own kernel, from 6.18.64-5: a kernel that has
+  the netfilter matches, conntrack labels, ipsets and VXLAN kube-proxy,
+  kindnet, flannel and k3s use as modules, as WSL's has them, cannot load
+  them, since the guest has no module files, so the e2e tests of kind and
+  k3s skip on it.
+- k3s pulls its packaged components, CoreDNS, Traefik, metrics-server,
+  local-path and the helm controller's images, and the pause image, from
+  Docker Hub as it starts. The e2e tests turn them off and load the pause
+  image from runwhp's store, so as not to run into Docker Hub's pull limit;
+  a mirror in k3s's `registries.yaml` is untried.
+- Each node of a cluster is a privileged container, whose guest boots with
+  all its memory, half this machine's unless `-m` says, rather than growing
+  to it, as kubelet sizes its node by what it finds at start: an idle
+  privileged alpine holds about 239 MiB of the host's rather than 89, and
+  takes some 30 ms longer to run. What the guest frees still goes back,
+  but nothing makes it free its page cache while it works: after reading
+  1.5 GB, a privileged container held 1.76 GiB of the host's memory,
+  where one that grows held 245 MiB, until it had been idle 30 s and init
+  reclaimed the cache. So Docker in Docker, BuildKit's own builders and
+  Kubernetes' nodes hold what they read on top of the host's own cache of
+  the same files. `-m` bounds it.
 - `/version` and `/info` give the engine's version as Docker 29.9.0's,
   whose API runwhp serves, for clients that check it; runwhp's own is a
   component in `/version`.
@@ -811,10 +830,13 @@
 - Nothing is pruned on its own: the store grows until a prune or `rmi`.
 - Interrupts are edge-triggered only; level-triggered lines and EOI tracking
   are not implemented.
-- The container cannot reboot, halt or power off its VM: it lacks
-  CAP_SYS_BOOT, as Docker containers do, and `reboot -f` fails with EPERM.
-  `--cap-add SYS_BOOT` is refused. It shares init's PID namespace,
-  so it can see init and signal it, though init ignores the signals.
+- `top` lists a container's processes with the guest's PIDs, as `docker
+  top` lists them with the host's, from runwhp's init, which a container's
+  PID namespace does not see.
+- `--cgroupns host`, the Engine API's `CgroupnsMode: host`, is warned of:
+  the container's cgroup namespace is always its own, rooted at its own
+  cgroup, as runwhp's init holds the guest's root. kind and Testcontainers'
+  k3s module work with that.
 - There is no `--cpuset-cpus`.
 - The network, the console and the vsock device have one virtqueue, or
   one each way, which every vCPU shares, and whose interrupt comes to one

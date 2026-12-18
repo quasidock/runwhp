@@ -43,7 +43,9 @@ Docker's Engine API, so that the docker CLI runs containers, builds and
 pushes images, with BuildKit when buildx is installed, and manages
 networks and volumes through runwhp, as do Docker Compose, Testcontainers,
 Traefik, Docker's SDKs and Dev Containers; privileged containers run
-Docker in Docker and BuildKit's own builders; a
+Docker in Docker, BuildKit's own builders, systemd and Kubernetes, as kind
+and Testcontainers' k3s run it; a container's process is PID 1, as on
+Docker, and `--init` gives it Docker's docker-init; a
 container can drive it too, through Docker's socket, as any named pipe of
 the host can be bound into a container as a Unix socket. Stock
 nerdctl runs Linux containers on it too, through a containerd of the
@@ -200,16 +202,17 @@ A container's files:
 | `--no-healthcheck` | off | Run no healthcheck, though the image has one |
 | `--stop-signal` | the image's, else SIGTERM | The signal `stop` sends first |
 | `--stop-timeout` | `10` | Seconds `stop` and `restart` wait before SIGKILL, unless `-t` says |
-| `--privileged` | off | What Docker's `--privileged` gives that a guest of the container's own can: its cgroup at `/sys/fs/cgroup` read-write, with the cpu, cpuset, io, memory and pids controllers to delegate, as docker:dind and BuildKit use them; `/sys` read-write; and `/dev/fuse`, `/dev/net/tun` and `/dev/kmsg`. Not the guest's other devices, which are runwhp's, nor CAP_SYS_BOOT: a reboot would end the VM. See **Cgroups** under [Containers](#containers) |
+| `--privileged` | off | What Docker's `--privileged` gives that a guest of the container's own can: its cgroup at `/sys/fs/cgroup` read-write, with the cpu, cpuset, io, memory and pids controllers to delegate, as docker:dind and BuildKit use them; `/sys` read-write; and `/dev/fuse`, `/dev/net/tun` and `/dev/kmsg`; and every capability, CAP_SYS_BOOT too, with which a reboot ends the container, as in Docker. Not the guest's other devices, which are runwhp's. The guest boots with all its memory rather than growing to it, as kubelet sizes its node by the memory it finds at start; see [Memory](#memory). See **Cgroups** under [Containers](#containers) |
 | `--cap-add`, `--cap-drop` | Docker's 14 capabilities | Add a capability to the container's, or take one away: `NET_ADMIN` or `ALL`, say; repeatable. See [Capabilities and limits](#capabilities-and-limits) |
 | `--security-opt` | Docker's seccomp profile | `no-new-privileges[:true\|false]` keeps setuid programs from giving privileges; `seccomp=FILE` gives a seccomp profile of Docker's format, `seccomp=unconfined` none; `systempaths=unconfined` leaves `/proc` and `/sys` unmasked and writable; repeatable |
 | `--device-cgroup-rule` | Docker's devices | `TYPE MAJOR:MINOR ACCESS`, `"c 10:229 rwm"` or `"b 7:* rw"` say: let the container make and open the devices it names; repeatable |
 | `--read-only` | off | Make the container's root file system read-only, but for what is mounted in it |
+| `--init` | off | Run Docker's docker-init as PID 1, at `/sbin/docker-init`, which runs the command, passes it the signals it gets and reaps what is left to it; see **PID 1** under [Containers](#containers) |
 | `--shm-size` | `64m` | `/dev/shm`'s size |
 | `--sysctl` | | `NAME=VALUE`: set a kernel parameter, any one; repeatable |
 | `--ulimit` | | `NAME=SOFT[:HARD]`: a resource limit of the container's process and every `exec`, `nofile` say; `-1` is none; repeatable |
 | `-i`, `--interactive` | off | Pass stdin to the container. Without it, the container reads `/dev/null`. In the background, without a file or pipe for stdin, the container's input is open to `attach` |
-| `-t`, `--tty` | off | Run the container on a pseudo-terminal of the console's size, with stderr merged into stdout. With `-i`, stdin must be a console, and keys go to the container raw. `-it` works as a shorthand |
+| `-t`, `--tty` | off | Run the container on a pseudo-terminal of the console's size, with stderr merged into stdout, which is the container's `/dev/console` too, as with runc. With `-i`, stdin must be a console, and keys go to the container raw. `-it` works as a shorthand |
 | `--entrypoint` | image's | Replace the entrypoint; `""` removes it. Also drops the image's command, as in Docker |
 | `-e`, `--env` | | `KEY=VALUE`, or `KEY` to copy it from the host; repeatable |
 | `-w`, `--workdir` | image's, else `/` | Working directory; created if missing |
@@ -245,8 +248,11 @@ exist, and 130 if runwhp stopped the VM after Ctrl+C. When runwhp fails after
 the guest booted, it prints the last kernel console lines.
 
 Ctrl+C and Ctrl+Break send SIGINT to the container's process group, as a
-terminal would. A container that does not handle it exits with 130; one that
-traps it decides for itself. A second Ctrl+C stops the VM at once. With
+terminal would. The container's process is PID 1, which the kernel spares
+any signal it does not handle, so one that does not trap SIGINT goes on, as
+with Docker, while a shell's commands in its group take it. With `--init`,
+docker-init passes SIGINT on, and a command that does not handle it exits
+with 130. A second Ctrl+C stops the VM at once. With
 `-it`, Ctrl+C is a key like any other, and the container's terminal turns it
 into SIGINT. Closing the console window, logging off or shutting down sends
 SIGTERM to the container's main process and stops the VM 10 seconds later.
@@ -290,7 +296,7 @@ its ID, its name, or any unique prefix of its ID.
 | `restart [-t SECONDS] CONTAINER...` | `stop`, then `start` |
 | `pause CONTAINER...`, `unpause CONTAINER...` | Freeze every process in a running container, and thaw them; see **Pausing** below |
 | `kill [-a] CONTAINER [SIGNAL]` | Send a signal, by name or number, to the container's process, or with `-a` to every process in it. The default is SIGTERM, as with runc; Docker's `kill` sends SIGKILL. A created container ends without starting |
-| `exec [-i] [-t] [-d] [-e] [-w] [-u] [--privileged] CONTAINER COMMAND...` | Run another command in a running container, held to the container's capabilities and limits; `--privileged` gives it every capability but SYS_BOOT |
+| `exec [-i] [-t] [-d] [-e] [-w] [-u] [--privileged] CONTAINER COMMAND...` | Run another command in a running container, in its PID and mount namespaces, held to the container's capabilities and limits; `--privileged` gives it every capability |
 | `logs [-f] [-t] [-n N] [--since TIME] [--until TIME] CONTAINER` | Print a container's output as its log holds it: `-t` with the time each line was written, `-n` the last N lines, `--since` and `--until` the lines written in a window, given as a date and time, Unix seconds, or a duration before now such as `10m` |
 | `list [-q] [-f FILTER]... [--format table\|json]` | List containers, newest first, or those that match Docker's filters; see **Labels and filters** below |
 | `state CONTAINER` | Describe a container as JSON: runc's fields (`ociVersion`, `id`, `status`, `pid`, `bundle`), then runwhp's own |
@@ -340,6 +346,51 @@ their own below it, as on Docker; `pause` freezes those too. Once a
 container has moved its processes into cgroups below its own, as those
 tools do, an `exec`'s process starts in the container process's, as runc
 starts one.
+
+**PID 1.** The container's process is PID 1 of a PID namespace of its own,
+in a mount namespace of its own whose `/proc` is that namespace's, with
+Docker's masks: `echo $$` prints 1, and `ps` in the container, or in an
+`exec`, shows only the container's processes. An `exec`, a healthcheck and
+`cp`'s helpers join both namespaces, and a build step's shell is PID 1 too.
+A container sharing another's network has a PID namespace of its own, and
+the other does not see its processes. PID 1 keeps the kernel's rules, as
+with Docker: a signal it has no handler for does nothing, `kill -9 $$` from
+it included, so `stop` of a process that does not handle SIGTERM waits out
+the timeout, 10 s unless `-t` says, and ends it with SIGKILL, 137. Orphans
+go to PID 1, which reaps them or leaves them as zombies.
+
+`--init`, as Docker's, makes PID 1 a docker-init: runwhp's guest init,
+bound read-only at `/sbin/docker-init`, which runs `/sbin/docker-init --
+COMMAND...` as tini does. It runs the command in a process group of its
+own, the terminal's foreground one with `-t`, passes it the signals it gets,
+reaps what is left to it, and exits as the command does, 128 and the
+signal's number for a signal. A `stop` then ends a command that handles no
+SIGTERM at once, with 143. It costs some 2.4 ms of a run. The Engine API's
+`HostConfig.Init` and compose's `init: true` give it too.
+
+Images that bring an init of their own boot as on Docker. systemd, as kind's
+node image runs it privileged with `-t`, boots to `multi-user.target`,
+writing its status to `/dev/console`, which with `-t` is the container's
+terminal, as runc binds it; `stop` sends the image's stop signal,
+SIGRTMIN+3, and systemd halts in under a second (0.85-0.89 s), ending the
+container with 130. s6-overlay's `/init`, as linuxserver's images run it,
+starts its services and stops them in some 3 s of its own, as on Docker.
+A container with CAP_SYS_BOOT, given by `--cap-add SYS_BOOT`, `ALL` or
+`--privileged`, ends as Docker's does on a reboot: `reboot -f` ends it
+with 129, `halt -f` and `poweroff -f` with 130. Its VM is not rebooted, and
+a container sharing its guest goes on.
+
+**What changed in iteration 53.** A container's process shared the guest's
+PID namespace and was never PID 1. As it is PID 1 now, these act as they do
+with Docker:
+
+| What changed | What gives the old behaviour back |
+| --- | --- |
+| `stop` of a process with no SIGTERM handler, `sleep` say, takes the timeout, 10 s, and ends 137 | `--init`, or a `trap` of TERM in a shell, or `--stop-timeout`, or `-t` on `stop` |
+| `kill -9 $$`, or `kill` of PID 1 from an `exec`, does nothing | `--init` |
+| Ctrl+C on a foreground run does nothing to a process with no SIGINT handler | `--init`, or Ctrl+C twice |
+| `ps` in the container, or an `exec`'s, shows neither runwhp's init nor the processes of a container sharing its network | none, as with Docker |
+| an orphan's zombie stays until PID 1 reaps it | `--init` |
 
 **Who runs a container.** A container has a VM only while a runwhp process
 runs it, holding the record's `lock` file exclusively; whether that file is
@@ -555,9 +606,13 @@ MKNOD, AUDIT_WRITE and SETFCAP. `--cap-add` and `--cap-drop` combine as
 Docker's do: an added one wins over a dropped one, `--cap-add ALL` gives all but
 those dropped, and `--cap-drop ALL` leaves those added. A user other than root
 has none, but can use those of setuid programs and files, unless
-`--security-opt no-new-privileges`. SYS_BOOT, with which a container could end
-its VM under runwhp, is refused, and not in `ALL`. A privileged container has
-every other one, whatever these flags say.
+`--security-opt no-new-privileges`. A privileged container has every one,
+whatever these flags say. SYS_BOOT, given so, lets the container reboot, which
+ends it, as in Docker, and not its VM; see **PID 1** under
+[Containers](#containers). Without it, `reboot` fails with EPERM, from the
+capability and from Docker's seccomp profile, which lets `reboot(2)` through
+only for a container that has it, so an `exec --privileged` in one that does
+not cannot reboot either.
 
 **Masked paths.** `/proc/kcore`, `/proc/keys`, `/sys/firmware` and the others
 Docker hides are hidden, and `/proc/sys`, `/proc/sysrq-trigger` and the others
@@ -605,9 +660,11 @@ their cgroup. `--pids-limit` is `pids.max` there. A kernel of yours without the
 cgroup controller for one fails the start.
 
 **Changing them.** `update --cpus` and `update --pids-limit` change a running or
-paused container at once. `update --memory`, and more CPUs than its VM has,
-change a stopped or a created one, and are refused for one that runs; then
-nothing changes, the restart policy included.
+paused container at once, and `update --memory` one whose guest grows, on
+runwhp's own kernel and not privileged; see [Memory](#memory). More CPUs
+than its VM has, and the memory of another container, change a stopped or a
+created one, and are refused for one that runs; then nothing changes, the
+restart policy included.
 
 ```powershell
 .\out\runwhp.exe run -d --name web --cap-drop ALL --cap-add NET_BIND_SERVICE `
@@ -1078,6 +1135,13 @@ container. Changes either side makes show on the other.
   `\\server\share\dir`), a path starting with a dot (`.`, `.\src`), which is
   relative to the current directory, or Git Bash's `/c/src`. A name without
   a path, such as `data`, names a volume; see [Volumes](#volumes).
+- Two Linux paths name what the guest has, as kind and Testcontainers' k3s
+  bind them from a Linux host: `/lib/modules`, or a path below it, is the
+  guest kernel's modules, read-only, which runwhp's kernel builds in, so it
+  is an empty directory named after the kernel's release; `/sys/fs/cgroup`
+  is the container's own cgroup, as `--privileged` gives it, read-write
+  unless `:ro`, and only it may be bound over `/sys/fs/cgroup`. Other Linux
+  paths are refused.
 - `-v` makes a missing `HOSTPATH` as a directory, as Docker does; `--mount`
   requires it to exist.
 - `PATH` must be absolute, and cannot be `/` or lie under `/proc` or `/sys`.
@@ -1298,14 +1362,25 @@ for the container's `runwhp.exe` shows what it has taken.
   `memory.max` at `-m`, as Docker does, and its `memory.high` a little
   under what the guest has: as the container crosses it, the kernel
   throttles it for a moment and runwhp plugs a quarter more, 256 MiB at
-  least. Once the guest has had more than half its memory available for
+  least. Linux counts page cache as available, so a container that reads
+  back more files than its guest holds would cross `memory.high` again and
+  again without growing; init therefore reports how fast the container
+  refaults pages it has just lost, and at 4 MiB a second or more the guest
+  grows on a crossing whatever is available, and is not counted idle.
+  Once the guest has had more than half its memory available for
   30 s, runwhp unplugs all but what it uses and a quarter more. Inside the
   container, `/proc/meminfo` shows what the guest has now, not `-m`.
   With this machine's default of 7852 MiB, an idle alpine holds 88 MiB
   rather than 284, an idle postgres 160 rather than 437, and ten idle
-  services of a compose project 1235 MiB rather than 3317. A guest on
-  another kernel, a volume server's and a helper's boot with all their
-  memory, as does every guest with `RUNWHP_VIRTIO_MEM=0`;
+  services of a compose project 1235 MiB rather than 3317. A privileged
+  container's guest, a guest on another kernel, a volume server's and a
+  helper's boot with all their memory, as does every guest with
+  `RUNWHP_VIRTIO_MEM=0`. A privileged container is the kind that runs
+  Kubernetes, whose kubelet sizes its node by the memory it finds as it
+  starts, and an idle privileged alpine holds about 239 MiB rather than 89.
+  While it works, such a guest keeps the files it reads cached, up to all
+  its memory, until it is idle: 1.76 GiB of the host's after reading
+  1.5 GB, where a guest that grows held 245 MiB; `-m` bounds it.
   `RUNWHP_VIRTIO_MEM=1` lets a guest on another kernel that has virtio-mem
   grow. `update -m` changes the memory of a running container whose guest
   grows.
@@ -2126,9 +2201,9 @@ which Docker Compose's do not.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add` (but for `SYS_BOOT`, warned of), `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add`, `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `init`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
 | Refused, before anything is made | `network_mode` other than `none`, `bridge`, `host`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
-| Ignored, with a warning | AppArmor profiles in `security_opt`, `init`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
+| Ignored, with a warning | AppArmor profiles in `security_opt`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
 `--module`, and with half this machine's memory and up to 4 vCPUs unless a
@@ -2197,8 +2272,8 @@ prints a create's warnings:
 | | |
 | --- | --- |
 | Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network, and `host` the [host network](#host-network)) with `--network-alias`, `--ip` and `--ip6`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--cap-add SYS_BOOT`, `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, `--link-local-ip`, relative bind paths |
-| Warned of | `--init` (runwhp's init is always there), `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
+| Refused | `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, `--link-local-ip`, relative bind paths |
+| Warned of | `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI
 pulls it and asks again, so `docker run` pulls as it does against Docker. A
@@ -2320,6 +2395,30 @@ context, or, with `docker-api start --docker-engine`, Docker's own pipe:
 
 Testcontainers for .NET and Python, and Docker's other SDKs, are untried.
 
+#### Kubernetes
+
+Kubernetes runs in containers on runwhp as it does on Docker, each node a
+privileged container, through the API:
+
+| Tool | Tested | What to know |
+| --- | --- | --- |
+| kind | 0.33.0, with its default node image, `kindest/node:v1.37.0`, and kubectl 1.37.4 | `kind.exe` drives the docker CLI, which must be on `PATH` and reach runwhp's API, through `DOCKER_HOST` or its context. A cluster of one node or of several is made, its nodes turn Ready, and CoreDNS answers Service names and outside ones. `kind load docker-image` puts an image of runwhp's store into the nodes, for pods with `imagePullPolicy: Never`; `extraPortMappings` reach a NodePort from the host, and `kubectl port-forward` works; pods reach each other and a ClusterIP Service across nodes, and kindnet enforces NetworkPolicies. `kind delete cluster` leaves no container or volume, but the `kind` network, as on Docker |
+| Testcontainers' k3s module | Java's `K3sContainer`, of Testcontainers 2.0.5, with fabric8's client 7.9.1; Go's `modules/k3s`, of testcontainers-go 0.45.0; `rancher/k3s:v1.37.4-k3s1` | The server starts, its node turns Ready, and a client from the kubeconfig it gives reads and writes the API. Go's `LoadImages` puts an image of runwhp's store into the node, and a pod runs it. k3s pulls its packaged components and the pause image from Docker Hub as it starts: the tests turn them off with `--disable=traefik,coredns,metrics-server,local-storage --disable-helm-controller`, and load the pause image, so as not to run into its pull limit |
+
+A single-node kind cluster is made in about 15 s and Ready in about 30,
+as on WSL's Docker on this machine (15 and 31 s), and deleted in 0.7 s
+rather than 1.3; two nodes take about 20 s and 32 s. Each node's guest
+boots with all its memory, half the machine's unless `-m` says (see
+[Memory](#memory)), and takes only what it touches; the e2e tests ask for
+5 GiB free for two nodes.
+
+kube-proxy, kindnet, flannel and k3s's network policies need netfilter
+matches and targets, conntrack labels, ipsets and VXLAN, which runwhp's
+kernel has built in since 6.18.64-5. A kernel that has them as modules,
+such as WSL's, cannot load them, since the guest has no module files.
+k3d, minikube and LoadBalancer services, as cloud-provider-kind gives them,
+are untried.
+
 ### nerdctl and containerd
 
 runwhp is also a containerd runtime: stock nerdctl, through a containerd of
@@ -2416,13 +2515,14 @@ with `runwhp containerd`; the shims leave it.
 runwhp boots unmodified upstream Linux, currently 6.18.64 (a longterm
 release), built for it with everything built in and no modules. The
 configuration, [`kernel/runwhp.config`](kernel/runwhp.config), applies over
-`allnoconfig`, so anything it does not name stays off, and has four groups:
+`allnoconfig`, so anything it does not name stays off, and has five groups:
 
 | Group | What |
 | --- | --- |
 | Booting on runwhp's VMM | Hyper-V clock and APIC enlightenments without VMBus, ACPI, PCI with MSI-X and its configuration space in memory, virtio over PCI (and over mmio, for runwhps of before iteration 31), the COM1 console, an uncompressed initramfs |
 | runwhp-init | ext4, overlayfs, tmpfs with xattrs, devtmpfs, virtio block, console and network devices, IPv4, IPv6 and Unix sockets |
 | Containers | Namespaces, cgroup v2 controllers, seccomp, BPF, IPv6, 32-bit binaries, `binfmt_misc`, FUSE, TUN, veth, bridges, nftables and iptables (both over nftables and legacy) |
+| Kubernetes in containers | What kube-proxy, kindnet, flannel and k3s use, since 6.18.64-5: the iptables matches and targets they add rules with (comment, statistic, multiport, physdev, limit, pkttype, connmark, connlabel, nfacct, REDIRECT, REJECT, NFLOG, NFQUEUE, the raw table), conntrack's netlink and labels, nftables' reject, numgen, fib, queue and limit, ipsets of the hash types and their match, and VXLAN |
 | Later work | Host file sharing: virtio-fs, which bind mounts now use, and 9p, which nothing uses yet; vsock, which `runwhp exec` uses; the virtio balloon with free page reporting, which gives back the memory a guest frees; virtio-mem, memory hot-plug and compaction, for guests that boot small and grow |
 
 CPU vulnerability mitigations stay at upstream's defaults. The kernel is
@@ -2606,7 +2706,10 @@ bzImage.
    the initramfs as the root, as `switch_root` does, which leaves the
    virtio-fs root and the volumes' file systems out of the container's
    reach. For `create` it then says it is ready and waits to be started.
-   It runs the process in the root, and starts serving `runwhp exec`. The process's stdin, stdout and stderr are
+   It clones the process into PID and mount namespaces of its own, where
+   the process mounts that PID namespace's `/proc`, with Docker's masks
+   over it, and runs it in the root, and starts serving `runwhp exec`, whose
+   processes join both namespaces. The process's stdin, stdout and stderr are
    pipes, or with `-t` a pseudo-terminal from the container's own devpts,
    and init relays them to and from the ports. A port can be open only once
    at a time, so handing the process the ports themselves would break
@@ -2622,9 +2725,10 @@ bzImage.
    which then takes about 0.3 ms to arrive. Init steps the guest's clock
    by more than 20 ms off, slews it within that, and leaves it within
    1 ms, and starts the container's process only once the first time has
-   come, waiting up to 500 ms for it. Init drops CAP_SYS_BOOT from everything it starts, and ignores
-   the signals that `reboot` and `halt` send it, so only init resets the
-   machine; the ACPI tables also offer a power-off, which stops the VM
+   come, waiting up to 500 ms for it. A container's `reboot`, from a PID
+   namespace below init's, ends that namespace's PID 1 and never reaches
+   init, which takes and drops any signal sent to it, so only init resets
+   the machine; the ACPI tables also offer a power-off, which stops the VM
    as a reset does. While the process
    runs, init gives page cache back once the guest is idle, and the
    balloon hands the guest's free page reports to runwhp, which gives
