@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -131,5 +132,48 @@ echo "pid1 $(cat /proc/1/comm) zombies $(cat /proc/[0-9]*/stat | awk '$3 == "Z"'
 	out, err := cmd.CombinedOutput()
 	if err != nil || string(out) != "pid1 "+dockerInitName+" zombies 0\n" {
 		t.Errorf("%v: %q", err, out)
+	}
+}
+
+// cpusAllowed is the Cpus_allowed_list line of a /proc status file.
+func cpusAllowed(t *testing.T, status string) string {
+	t.Helper()
+	data, err := os.ReadFile(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if strings.HasPrefix(line, "Cpus_allowed_list:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "Cpus_allowed_list:"))
+		}
+	}
+	t.Fatalf("%s has no Cpus_allowed_list", status)
+	return ""
+}
+
+// TestDockerInitCPUs checks that docker-init's threads, which it holds on
+// one CPU while it takes every signal, get their CPUs back, and that the
+// command runs on all of them.
+func TestDockerInitCPUs(t *testing.T) {
+	want := cpusAllowed(t, "/proc/self/status")
+	out, err := dockerInitCmd(t, "grep Cpus_allowed_list /proc/self/status").Output()
+	if err != nil || strings.Fields(string(out))[1] != want {
+		t.Errorf("the command's CPUs: %v, %q, want %s", err, out, want)
+	}
+
+	c := make(chan os.Signal, 64)
+	cpus := notifyAll(c)
+	signal.Stop(c)
+	if cpus == nil || cpus.Count() == 0 {
+		t.Fatalf("notifyAll's CPUs: %v", cpus)
+	}
+	tasks, err := os.ReadDir("/proc/self/task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range tasks {
+		if got := cpusAllowed(t, "/proc/self/task/"+task.Name()+"/status"); got != want {
+			t.Errorf("thread %s runs on %s, want %s", task.Name(), got, want)
+		}
 	}
 }
