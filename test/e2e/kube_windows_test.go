@@ -100,8 +100,11 @@ func TestKind(t *testing.T) {
 	if otherKernel() {
 		t.Skip("WSL's kernel has kube-proxy's and kindnetd's netfilter pieces as modules, which this configuration does not load")
 	}
-	bigMemory(t, 5)
+	// The memory after the place among the parallel tests: a test holding
+	// memory while it waits for a place, which tests waiting for memory
+	// hold, would wait for ever (m53-5).
 	parallel(t)
+	bigMemory(t, 5)
 	d := newDockerAPI(t)
 	k := newKind(t, d, "e2e")
 	node, whoami, client := d.image(kindNode), d.image("traefik/whoami:v1.12.0"), d.image(busybox)

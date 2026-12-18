@@ -83,7 +83,10 @@ func parallel(t *testing.T) {
 var memoryBudget = semaphore.NewWeighted(6)
 
 // bigMemory has a parallel test that takes gib GiB of the host's memory
-// wait for its share of memoryBudget, until it ends.
+// wait for its share of memoryBudget, until it ends. Call it after
+// parallel: a test that holds memory while it waits for a place among the
+// parallel tests, every place held by tests waiting for memory, waits for
+// ever.
 func bigMemory(t *testing.T, gib int64) {
 	t.Helper()
 	if err := memoryBudget.Acquire(context.Background(), gib); err != nil {
