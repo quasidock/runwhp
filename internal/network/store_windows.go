@@ -42,10 +42,14 @@ func (s *Store) nameFile(name string) string {
 }
 func (s *Store) endpointsDir(id string) string { return filepath.Join(s.netDir(id), "endpoints") }
 
-// CheckName checks a network name, as container names are checked.
+// CheckName checks a network name as a volume's, but for one letter or
+// digit alone, which Docker takes for a network.
 func CheckName(name string) error {
+	if len(name) == 1 && volume.CheckName(name+name) == nil {
+		return nil
+	}
 	if err := volume.CheckName(name); err != nil {
-		return fmt.Errorf("invalid network name %q: use two or more letters, digits, _ . or -, starting with a letter or digit", name)
+		return invalid{fmt.Errorf("invalid network name %q: use letters, digits, _ . or -, starting with a letter or digit", name)}
 	}
 	return nil
 }

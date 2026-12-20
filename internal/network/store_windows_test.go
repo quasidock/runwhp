@@ -58,12 +58,20 @@ func TestCreate(t *testing.T) {
 		"front": "network with name front already exists",
 		"FRONT": "network with name front already exists",
 		"host":  "operation is not permitted on predefined host network",
-		"x":     "invalid network name",
+		"_x":    "invalid network name",
 		"a b":   "invalid network name",
 	} {
 		if _, err := s.Create(name); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", name, err, want)
 		}
+	}
+	// One letter is a name, as Docker takes it for a network; a bad one
+	// is ErrInvalid's, which the Engine API answers 400 for.
+	if err := CheckName("x"); err != nil {
+		t.Errorf("x: %v", err)
+	}
+	if err := CheckName("-"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("-: %v", err)
 	}
 
 	for ref, want := range map[string]*Network{"front": a, "Front": a, a.ID: a, a.ID[:5]: a, b.ID[:12]: b} {
