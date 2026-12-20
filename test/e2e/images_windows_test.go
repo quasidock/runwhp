@@ -335,11 +335,11 @@ func TestSaveLoad(t *testing.T) {
 	if r := other.ok("load", "-i", byID); r.stdout != "Loaded image ID: "+ids[alpine]+"\n" {
 		t.Errorf("load of an image saved by ID: %q", r.stdout)
 	}
-	if r := other.ok("images"); !strings.Contains(r.stdout, "<none>") {
-		t.Errorf("images:\n%s", r.stdout)
+	if r := other.ok("images", "-a"); !strings.Contains(r.stdout, "<untagged>") {
+		t.Errorf("images -a:\n%s", r.stdout)
 	}
 	other.ok("image", "prune", "-f")
-	if r := other.ok("images", "-q"); r.stdout != "" {
+	if r := other.ok("images", "-a", "-q"); r.stdout != "" {
 		t.Errorf("image prune left %q", r.stdout)
 	}
 

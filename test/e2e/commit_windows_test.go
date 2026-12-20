@@ -55,7 +55,7 @@ func TestCommit(t *testing.T) {
 
 	// Without pausing, and untagged.
 	untagged := strings.TrimSpace(s.ok("commit", "--pause=false", "src").stdout)
-	if r := s.ok("images"); !strings.Contains(r.stdout, "<none>") || !strings.HasPrefix(untagged, "sha256:") {
+	if r := s.ok("images", "-a"); !strings.Contains(r.stdout, "<untagged>") || !strings.HasPrefix(untagged, "sha256:") {
 		t.Errorf("an untagged commit: %q\n%s", untagged, r.stdout)
 	}
 

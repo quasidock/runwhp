@@ -192,8 +192,8 @@ func TestVolumeInUse(t *testing.T) {
 	if r := volumeCmd(t, nil, "", "rm", v); r.code != 1 || !strings.Contains(r.stderr, "in use") {
 		t.Errorf("volume rm of a volume in use: exit %d, stderr %q", r.code, r.stderr)
 	}
-	var info []struct{ InUse bool }
-	if r := volumeCmd(t, nil, "", "inspect", v); json.Unmarshal([]byte(r.stdout), &info) != nil || len(info) != 1 || !info[0].InUse {
+	var info []struct{ Status struct{ InUse bool } }
+	if r := volumeCmd(t, nil, "", "inspect", v); json.Unmarshal([]byte(r.stdout), &info) != nil || len(info) != 1 || !info[0].Status.InUse {
 		t.Errorf("volume inspect of a volume in use: %q", r.stdout)
 	}
 	interrupt()
@@ -377,19 +377,28 @@ func TestVolumeCommands(t *testing.T) {
 	}
 	small := newVolume(t)
 	expect(t, volumeCmd(t, nil, "", "create", "--opt", "size=2g", small), small+"\n", 0)
-	if r := volumeCmd(t, nil, "", "ls"); !strings.HasPrefix(r.stdout, "NAME") || !strings.Contains(r.stdout, small) || r.code != 0 {
+	if r := volumeCmd(t, nil, "", "ls"); !strings.HasPrefix(r.stdout, "DRIVER    VOLUME NAME") || !strings.Contains(r.stdout, "local     "+small) || r.code != 0 {
 		t.Errorf("volume ls: exit %d, stdout %q", r.code, r.stdout)
 	}
-	var info []struct {
-		Name   string
+	if r := volumeCmd(t, nil, "", "ls", "--format", "{{.Name}} {{.Driver}}", "-f", "name="+small); r.stdout != small+" local\n" {
+		t.Errorf("volume ls with a template: %q", r.stdout)
+	}
+	type status struct {
 		Size   int64
 		OnDisk int64
 		InUse  bool
 	}
+	var info []struct {
+		Name   string
+		Status status
+	}
 	r := volumeCmd(t, nil, "", "inspect", v, small)
-	if err := json.Unmarshal([]byte(r.stdout), &info); err != nil || len(info) != 2 || info[0].Size != 64<<30 || info[1].Size != 2<<30 ||
-		info[0].InUse || info[0].OnDisk > 8<<20 { // NTFS allocates sparse files 64 KiB at a time
+	if err := json.Unmarshal([]byte(r.stdout), &info); err != nil || len(info) != 2 || info[0].Status.Size != 64<<30 || info[1].Status.Size != 2<<30 ||
+		info[0].Status.InUse || info[0].Status.OnDisk > 8<<20 { // NTFS allocates sparse files 64 KiB at a time
 		t.Errorf("volume inspect: %+v, %v", info, err)
+	}
+	if r := volumeCmd(t, nil, "", "inspect", "-f", "{{.Name}} {{.Status.Shared}}", small); r.stdout != small+" false\n" {
+		t.Errorf("volume inspect -f: %q", r.stdout)
 	}
 	expect(t, volumeCmd(t, nil, "", "rm", v, small), v+"\n"+small+"\n", 0)
 	if r := volumeCmd(t, nil, "", "inspect", v); r.code != 1 || !strings.Contains(r.stderr, "no such volume") {

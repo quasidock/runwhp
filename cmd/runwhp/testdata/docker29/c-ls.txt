@@ -1,0 +1,29 @@
+$ docker compose ls --filter name=i54cf
+NAME                STATUS              CONFIG FILES
+i54cf               running(3)          /mnt/e/runwhp/out/_spike/i54/s1c/compose.yaml
+[exit 0]
+
+$ docker compose ls --filter name=i54cf --format json
+[{"Name":"i54cf","Status":"running(3)","ConfigFiles":"/mnt/e/runwhp/out/_spike/i54/s1c/compose.yaml"}]
+[exit 0]
+
+$ docker compose ls --filter name=i54cf -q
+i54cf
+[exit 0]
+
+$ docker compose ls --filter name=i54cf --format {{.Name}}
+format value "{{.Name}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose ls --filter name=i54cf --format {{.Status}}
+format value "{{.Status}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose ls --filter name=i54cf --format {{.ConfigFiles}}
+format value "{{.ConfigFiles}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose ls --filter name=i54cf --format table {{.Name}}\t{{.Status}}
+format value "table {{.Name}}\\t{{.Status}}" could not be parsed: parsing failed
+[exit 1]
+

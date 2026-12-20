@@ -79,7 +79,14 @@ func TestImagesList(t *testing.T) {
 	imageStore(t)
 	oneID, twoID := strings.TrimPrefix(sha("one"), "sha256:")[:12], strings.TrimPrefix(sha("two"), "sha256:")[:12]
 
+	// Docker 29's default view: one line per tag, by name, U for in use.
 	out, code := imageCmd("", "ls")
+	if lines := strings.Split(strings.TrimSpace(out), "\n"); code != 0 || len(lines) != 4 || !strings.HasPrefix(lines[0], "IMAGE") ||
+		!strings.HasPrefix(lines[3], "other:1 ") || !strings.Contains(lines[3], twoID) || !strings.HasPrefix(lines[1], "app:1 ") || !strings.Contains(lines[1], " U ") {
+		t.Fatalf("tree: exit %d:\n%s", code, out)
+	}
+
+	out, code = imageCmd("", "ls", "--format", "table")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if code != 0 || len(lines) != 4 || !strings.HasPrefix(lines[0], "REPOSITORY") {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -90,18 +97,19 @@ func TestImagesList(t *testing.T) {
 			t.Errorf("line %d: %q, want %q...", i+1, got, want)
 		}
 	}
-	if !strings.Contains(lines[1], "128KiB") {
+	if !strings.Contains(lines[1], "131kB") {
 		t.Errorf("other:1's size: %q", lines[1])
 	}
 
-	if out, _ := imageCmd("", "ls", "-q"); out != twoID+"\n"+oneID+"\n" {
+	if out, _ := imageCmd("", "ls", "-q"); out != twoID+"\n"+oneID+"\n"+oneID+"\n" {
 		t.Errorf("-q: %q", out)
 	}
-	for arg, want := range map[string]int{"app": 2, "library/app": 2, "docker.io/library/app:latest": 1, "app:1": 1, "other": 1, "nothere": 0} {
-		if out, _ := imageCmd("", "ls", "-q", arg); strings.Count(out, "\n") != min(want, 1) {
+	// As Docker's reference filter, only familiar names match.
+	for arg, want := range map[string]int{"app": 2, "library/app": 0, "docker.io/library/app:latest": 0, "app:1": 1, "app:*": 2, "other": 1, "nothere": 0} {
+		if out, _ := imageCmd("", "ls", "-q", arg); strings.Count(out, "\n") != want {
 			t.Errorf("ls -q %s: %q", arg, out)
 		}
-		out, _ := imageCmd("", "ls", arg)
+		out, _ := imageCmd("", "ls", "--format", "table", arg)
 		if n := strings.Count(out, "\n") - 1; n != want {
 			t.Errorf("ls %s: %d images, want %d:\n%s", arg, n, want, out)
 		}
@@ -110,33 +118,59 @@ func TestImagesList(t *testing.T) {
 		t.Errorf("--digests:\n%s", out)
 	}
 
-	var rows []imageRow
+	// JSON lines in Docker's shape.
+	var rows []map[string]string
 	out, _ = imageCmd("", "ls", "--format", "json")
-	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 3 || rows[1].Containers != 1 || rows[2].Containers != 0 ||
-		rows[0].SharedSize != 64<<10 || rows[1].ID != sha("one") || !rows[0].Complete || rows[0].Reference != "index.docker.io/library/other:1" {
-		t.Errorf("json: %v\n%s", err, out)
+	for l := range strings.Lines(out) {
+		var r map[string]string
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			t.Fatalf("json: %v\n%s", err, out)
+		}
+		rows = append(rows, r)
 	}
-	if out, _ := imageCmd("", "ls", "--format", "json", "nothere"); strings.TrimSpace(out) != "[]" {
+	if len(rows) != 3 || rows[0]["Repository"] != "other" || rows[0]["Tag"] != "1" || rows[1]["ID"] != oneID || rows[1]["Containers"] != "1" || rows[0]["Size"] != "131kB" {
+		t.Errorf("json: %v\n%s", rows, out)
+	}
+	if out, _ := imageCmd("", "ls", "--format", "{{.Repository}}:{{.Tag}} {{.Complete}}", "other"); out != "other:1 true\n" {
+		t.Errorf("template: %q", out)
+	}
+	if out, code := imageCmd("", "ls", "--format", "json", "nothere"); code != 0 || out != "" {
 		t.Errorf("json of nothing: %q", out)
 	}
+	if out, code := imageCmd("", "ls", "-q", "-f", "reference=app:1"); code != 0 || out != oneID+"\n" {
+		t.Errorf("-f reference: exit %d, %q", code, out)
+	}
+	if _, code := imageCmd("", "ls", "-f", "nope=1"); code != 1 {
+		t.Errorf("-f nope: exit %d", code)
+	}
 
-	var infos []imageInfo
+	var infos []struct {
+		Id, Os                string
+		RepoTags, RepoDigests []string
+		Size                  int64
+		RootFS                struct{ Layers []string }
+		Metadata              struct{ LastTagTime time.Time }
+	}
 	out, code = imageCmd("", "inspect", "app:latest", oneID)
 	if err := json.Unmarshal([]byte(out), &infos); err != nil || code != 0 || len(infos) != 2 {
 		t.Fatalf("inspect: exit %d, %v\n%s", code, err, out)
 	}
 	if i := infos[1]; i.Id != sha("one") || strings.Join(i.RepoTags, " ") != "app:1 app:latest" && strings.Join(i.RepoTags, " ") != "app:latest app:1" ||
-		len(i.RootFS.Layers) != 2 || i.Os != "linux" || len(i.Containers) != 1 || i.Size != 128<<10 {
+		len(i.RootFS.Layers) != 2 || i.Os != "linux" || i.Size != 128<<10 {
 		t.Errorf("inspect by ID: %+v", i)
 	}
-	if i := infos[0]; len(i.RepoTags) != 1 || len(i.Containers) != 0 || !strings.HasPrefix(i.RepoDigests[0], "app@sha256:") {
+	// As Docker's, every name of the image.
+	if i := infos[0]; len(i.RepoTags) != 2 || !strings.HasPrefix(i.RepoDigests[0], "app@sha256:") || i.Metadata.LastTagTime.IsZero() {
 		t.Errorf("inspect app:latest: %+v", i)
+	}
+	if out, code := imageCmd("", "inspect", "-f", "{{.Os}} {{len .RootFS.Layers}}", "other:1"); code != 0 || out != "linux 2\n" {
+		t.Errorf("inspect -f: exit %d, %q", code, out)
 	}
 	if _, code := imageCmd("", "inspect", "nothere"); code != 1 {
 		t.Errorf("inspect of a missing image: exit %d", code)
 	}
 
-	for _, args := range [][]string{{}, {"frobnicate"}, {"ls", "--format", "yaml"}, {"ls", "a", "b"}, {"rm"}, {"inspect"}, {"prune", "x"}} {
+	for _, args := range [][]string{{}, {"frobnicate"}, {"ls", "a", "b"}, {"rm"}, {"inspect"}, {"prune", "x"}} {
 		if _, code := imageCmd("", args...); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args, code)
 		}

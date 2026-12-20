@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"github.com/quasidock/runwhp/internal/compose"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/dockerapi"
+	"github.com/quasidock/runwhp/internal/dockerfmt"
 	"github.com/quasidock/runwhp/internal/volume"
 )
 
@@ -180,7 +180,7 @@ one table, as ps -ef shows them.
 // one-off.
 func numberLabel(ct *container.Container) string { return ct.Config.Labels[compose.LabelNumber] }
 
-const composeStatsUsage = `Usage: runwhp compose stats [-a] [--no-stream] [--no-trunc] [--format table|json]
+const composeStatsUsage = `Usage: runwhp compose stats [-a] [--no-stream] [--no-trunc] [--format FORMAT]
                           [--all-projects] [--aggregate] [SERVICE]
 
 Show what the project's containers use, as docker stats does, refreshed
@@ -189,7 +189,9 @@ until Ctrl+C: its running ones, or all with -a.
   -a, --all          show stopped containers too, with nothing used
       --no-stream    print once and exit
       --no-trunc     print whole container IDs
-      --format FMT   table (the default), or json: an object a line
+      --format FMT   table, json (an object a line) or a Go template, as
+                     Docker's; --all-projects and --aggregate take table
+                     or json
       --all-projects the containers of every project, with their project
       --aggregate    a line for each project, adding up its containers
 `
@@ -244,8 +246,10 @@ func (c *composeCtx) cmdStats(args []string) int {
 	switch strings.ToLower(*format) {
 	case "", "table", "json":
 	default:
-		errorf("stats: --format %q: runwhp takes table or json, not templates", *format)
-		return 1
+		if byProject {
+			errorf("stats: --format %q: with --all-projects or --aggregate, runwhp takes table or json, not templates", *format)
+			return 1
+		}
 	}
 	json := strings.EqualFold(*format, "json")
 	if !*allProjects {
@@ -317,7 +321,10 @@ func (c *composeCtx) cmdStats(args []string) int {
 		case *allProjects:
 			printProjectContainerStats(c.stdout, rows, json)
 		default:
-			printComposeStats(c.stdout, rows, json, *noTrunc)
+			if err := printComposeStats(c.stdout, rows, *format, *noTrunc); err != nil {
+				errorf("%v", err)
+				return 1
+			}
 		}
 		if *noStream {
 			return 0
@@ -370,40 +377,20 @@ func ioSize(a, b uint64) string {
 	return units.HumanSizeWithPrecision(float64(a), 3) + " / " + units.HumanSizeWithPrecision(float64(b), 3)
 }
 
-// printComposeStats prints rows as the docker CLI's stats does.
-func printComposeStats(w io.Writer, rows []composeStats, asJSON, noTrunc bool) {
-	type view struct{ id, name, cpu, mem, memPct, net, block, pids string }
-	views := make([]view, len(rows))
-	for i, r := range rows {
-		id := r.ct.ID
-		if !noTrunc {
-			id = r.ct.Short()
+// printComposeStats prints rows as the docker CLI's stats does, which
+// Docker Compose uses.
+func printComposeStats(w io.Writer, rows []composeStats, format string, noTrunc bool) error {
+	var views []any
+	for _, r := range rows {
+		e := dockerfmt.StatsEntry{Container: r.ct.ID, Name: r.ct.Name, ID: r.ct.ID, IsInvalid: !r.valid}
+		if r.valid {
+			e.CPUPercentage, e.Memory, e.MemoryLimit, e.MemoryPercentage = r.cpu, float64(r.mem), float64(r.memLimit), r.memPct
+			e.NetworkRx, e.NetworkTx, e.BlockRead, e.BlockWrite = float64(r.netRx), float64(r.netTx), float64(r.blkR), float64(r.blkW)
+			e.PidsCurrent = uint64(r.pids)
 		}
-		v := view{id: id, name: r.ct.Name}
-		if !r.valid {
-			v.cpu, v.mem, v.memPct, v.net, v.block, v.pids = "--", "-- / --", "--", "--", "--", "--"
-		} else {
-			v.cpu = fmt.Sprintf("%.2f%%", r.cpu)
-			v.mem = units.BytesSize(float64(r.mem)) + " / " + units.BytesSize(float64(r.memLimit))
-			v.memPct = fmt.Sprintf("%.2f%%", r.memPct)
-			v.net, v.block, v.pids = ioSize(r.netRx, r.netTx), ioSize(r.blkR, r.blkW), fmt.Sprint(r.pids)
-		}
-		views[i] = v
+		views = append(views, &dockerfmt.StatsContext{S: e, Trunc: !noTrunc})
 	}
-	if asJSON {
-		for i, v := range views {
-			data, _ := json.Marshal(map[string]string{"BlockIO": v.block, "CPUPerc": v.cpu, "Container": rows[i].ct.ID, "ID": v.id,
-				"MemPerc": v.memPct, "MemUsage": v.mem, "Name": v.name, "NetIO": v.net, "PIDs": v.pids})
-			fmt.Fprintln(w, string(data))
-		}
-		return
-	}
-	tw := tabwriter.NewWriter(w, 10, 1, 3, ' ', 0)
-	fmt.Fprintln(tw, "CONTAINER ID\tNAME\tCPU %\tMEM USAGE / LIMIT\tMEM %\tNET I/O\tBLOCK I/O\tPIDS")
-	for _, v := range views {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.id, v.name, v.cpu, v.mem, v.memPct, v.net, v.block, v.pids)
-	}
-	tw.Flush()
+	return dockerfmt.Write(w, dockerfmt.Or(format, dockerfmt.StatsTable), dockerfmt.StatsHeader, views)
 }
 
 // byProjectAndName sorts rows as Docker Compose's --all-projects and
@@ -489,29 +476,24 @@ func printAggregateStats(w io.Writer, rows []composeStats, asJSON bool) {
 	tw.Flush()
 }
 
-const composeVolumesUsage = `Usage: runwhp compose volumes [-q] [--format table|json] [SERVICE...]
+const composeVolumesUsage = `Usage: runwhp compose volumes [-q] [--format FORMAT] [SERVICE...]
 
 List the project's volumes, or those the services' running containers
 mount.
 
   -q, --quiet        print the volume names alone
-      --format FMT   table (the default), or json: an object a line
+      --format FMT   table, json (an object a line) or a Go template, as
+                     Docker's
 `
 
 func (c *composeCtx) cmdVolumes(args []string) int {
 	fs := composeFlags("volumes", composeVolumesUsage)
 	quiet := fs.Bool("q", false, "")
 	fs.BoolVar(quiet, "quiet", false, "")
-	format := fs.String("format", "table", "")
+	format := fs.String("format", "", "")
 	services, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
-	}
-	switch strings.ToLower(*format) {
-	case "table", "json":
-	default:
-		errorf("volumes: --format %q: runwhp takes table or json, not templates", *format)
-		return 1
 	}
 	if err := c.open(context.Background(), false); err != nil {
 		errorf("%v", err)
@@ -550,39 +532,21 @@ func (c *composeCtx) cmdVolumes(args []string) int {
 	}
 	slices.SortFunc(vs, func(a, b *volume.Volume) int { return cmp.Compare(a.Name, b.Name) })
 	if *quiet {
-		for _, v := range vs {
-			fmt.Fprintln(c.stdout, v.Name)
-		}
-		return 0
+		*format = "{{.Name}}"
 	}
-	printComposeVolumes(c.stdout, vs, strings.EqualFold(*format, "json"))
+	if err := printComposeVolumes(c.stdout, vs, *format); err != nil {
+		errorf("%v", err)
+		return 1
+	}
 	return 0
 }
 
 // printComposeVolumes writes volumes as the docker CLI's volume formatter
-// writes them, which Docker Compose uses: a DRIVER and VOLUME NAME table,
-// or an object a line with what runwhp does not know as "N/A".
-func printComposeVolumes(w io.Writer, vs []*volume.Volume, asJSON bool) {
-	if asJSON {
-		for _, v := range vs {
-			var labels []string
-			for _, k := range slices.Sorted(maps.Keys(v.Labels)) {
-				labels = append(labels, k+"="+v.Labels[k])
-			}
-			data, _ := json.Marshal(map[string]string{
-				"Availability": "N/A", "Driver": "local", "Group": "N/A",
-				"Labels": strings.Join(labels, ","), "Links": "N/A",
-				"Mountpoint": v.Disk(), "Name": v.Name, "Scope": "local",
-				"Size": "N/A", "Status": "N/A",
-			})
-			fmt.Fprintln(w, string(data))
-		}
-		return
-	}
-	tw := tabwriter.NewWriter(w, 10, 1, 3, ' ', 0)
-	fmt.Fprintln(tw, "DRIVER\tVOLUME NAME")
+// writes them, which Docker Compose uses.
+func printComposeVolumes(w io.Writer, vs []*volume.Volume, format string) error {
+	var rows []any
 	for _, v := range vs {
-		fmt.Fprintf(tw, "local\t%s\n", v.Name)
+		rows = append(rows, &dockerfmt.VolumeContext{V: dockerVolume(v)})
 	}
-	tw.Flush()
+	return dockerfmt.Write(w, dockerfmt.Or(format, dockerfmt.VolumeTable), dockerfmt.VolumeHeader, rows)
 }

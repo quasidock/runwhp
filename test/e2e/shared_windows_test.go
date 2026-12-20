@@ -60,12 +60,18 @@ type volumeInfo struct {
 
 func inspectVolume(t *testing.T, v string) volumeInfo {
 	t.Helper()
-	var info []volumeInfo
+	// runwhp's own fields are in Status, where Docker's drivers put theirs.
+	var info []struct {
+		Mountpoint string
+		Status     volumeInfo
+	}
 	r := volumeCmd(t, nil, "", "inspect", v)
 	if err := json.Unmarshal([]byte(r.stdout), &info); err != nil || len(info) != 1 {
 		t.Fatalf("volume inspect %s: %+v", v, r)
 	}
-	return info[0]
+	vi := info[0].Status
+	vi.Mountpoint = info[0].Mountpoint
+	return vi
 }
 
 // TestSharedVolume has two containers use a volume at once: each sees the
@@ -317,9 +323,8 @@ volumes: {shared: {}, solo: {}}
 	waitFor(t, 15*time.Second, func() bool {
 		return strings.Count(p.run("exec", "writer", "cat", "/data/log").stdout, "\n") == 3
 	})
-	ls := s.ok("volume", "ls").stdout
-	if !regexpMatch(`e2eshare_shared\s+\S+\s+\S+\s+true`, ls) || !regexpMatch(`e2eshare_solo\s+\S+\s+\S+\s+false`, ls) {
-		t.Errorf("volume ls:\n%s", ls)
+	if got := s.ok("volume", "inspect", "-f", "{{.Name}} {{.Status.Shared}}", "e2eshare_shared", "e2eshare_solo").stdout; got != "e2eshare_shared true\ne2eshare_solo false\n" {
+		t.Errorf("volume inspect: %q", got)
 	}
 	r := p.ok("up", "-d", "--scale", "alone=2")
 	if !strings.Contains(r.stderr, "Container e2eshare-alone-1 Restarting") {

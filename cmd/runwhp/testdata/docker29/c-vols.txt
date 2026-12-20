@@ -1,0 +1,58 @@
+$ docker compose volumes
+DRIVER    VOLUME NAME
+local     i54cf_i54data
+[exit 0]
+
+$ docker compose volumes --format json
+{"Availability":"N/A","Driver":"local","Group":"N/A","Labels":"com.docker.compose.config-hash=f2993c1368c7835913fabc93f9c5a940eb8c1309b46c67e920c43ac7c20b78a0,com.docker.compose.project=i54cf,com.docker.compose.version=5.8.1,com.docker.compose.volume=i54data","Links":"N/A","Mountpoint":"/var/lib/docker/volumes/i54cf_i54data/_data","Name":"i54cf_i54data","Scope":"local","Size":"N/A","Status":"N/A"}
+[exit 0]
+
+$ docker compose volumes --format {{.Name}}
+i54cf_i54data
+[exit 0]
+
+$ docker compose volumes --format {{.Driver}}
+local
+[exit 0]
+
+$ docker compose volumes --format {{.Scope}}
+local
+[exit 0]
+
+$ docker compose volumes --format {{.Mountpoint}}
+/var/lib/docker/volumes/i54cf_i54data/_data
+[exit 0]
+
+$ docker compose volumes --format {{.Labels}}
+com.docker.compose.config-hash=f2993c1368c7835913fabc93f9c5a940eb8c1309b46c67e920c43ac7c20b78a0,com.docker.compose.project=i54cf,com.docker.compose.version=5.8.1,com.docker.compose.volume=i54data
+[exit 0]
+
+$ docker compose volumes --format {{.Links}}
+N/A
+[exit 0]
+
+$ docker compose volumes --format {{.Size}}
+N/A
+[exit 0]
+
+$ docker compose volumes --format {{.Group}}
+N/A
+[exit 0]
+
+$ docker compose volumes --format {{.Availability}}
+N/A
+[exit 0]
+
+$ docker compose volumes --format {{.Status}}
+N/A
+[exit 0]
+
+$ docker compose volumes --format {{.Label "com.docker.compose.volume"}}
+i54data
+[exit 0]
+
+$ docker compose volumes --format table {{.Name}}\t{{.Driver}}
+VOLUME NAME     DRIVER
+i54cf_i54data   local
+[exit 0]
+

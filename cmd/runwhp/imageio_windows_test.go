@@ -96,13 +96,20 @@ func TestImportAndLoad(t *testing.T) {
 	if entries, _ := os.ReadDir(filepath.Join(root, "tmp")); len(entries) != 0 {
 		t.Errorf("load left %d files in tmp", len(entries))
 	}
-	// An untagged import prints its ID and lists as <none>.
+	// An untagged import prints its ID and lists with -a, as Docker 29's
+	// untagged images do.
 	out, code = imageCmd("", "import", rootfsTar(t))
 	if code != 0 || !image.Untagged(strings.TrimSpace(out)) {
 		t.Fatalf("untagged import: exit %d, %q", code, out)
 	}
-	if ls, _ := imageCmd("", "ls"); !strings.Contains(ls, "<none>") {
-		t.Errorf("images:\n%s", ls)
+	if ls, _ := imageCmd("", "ls"); strings.Contains(ls, "<untagged>") {
+		t.Errorf("images without -a:\n%s", ls)
+	}
+	if ls, _ := imageCmd("", "ls", "-a"); !strings.Contains(ls, "<untagged>") {
+		t.Errorf("images -a:\n%s", ls)
+	}
+	if ls, _ := imageCmd("", "ls", "--format", "table", "-f", "dangling=true"); !strings.Contains(ls, "<none>") {
+		t.Errorf("images -f dangling=true:\n%s", ls)
 	}
 }
 

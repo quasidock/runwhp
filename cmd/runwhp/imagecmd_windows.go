@@ -9,18 +9,19 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
-	"github.com/google/go-containerregistry/pkg/name"
+	dimage "github.com/moby/moby/api/types/image"
 
+	"github.com/quasidock/runwhp/internal/dockerfmt"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
 )
 
 const imageUsage = `Usage:
-  runwhp image ls [-q] [--digests] [--format table|json] [REPOSITORY[:TAG]]   list images (also: runwhp images)
-  runwhp image inspect IMAGE...                                             describe images as JSON
+  runwhp image ls [-a] [-q] [--digests] [--no-trunc] [-f FILTER]... [--format FORMAT] [REPOSITORY[:TAG]]
+                                                                            list images (also: runwhp images)
+  runwhp image inspect [-f FORMAT] IMAGE...                                 describe images as JSON, as Docker's
   runwhp image rm [-f] IMAGE...                                             remove images (also: runwhp rmi)
   runwhp image prune [-a] [-f]                                              remove dangling images, or with -a unused ones
   runwhp image tag SOURCE TARGET                                            name an image anew (also: runwhp tag)
@@ -30,6 +31,15 @@ const imageUsage = `Usage:
   runwhp image save [-o FILE] IMAGE...                                       write images to an archive docker load takes (also: runwhp save)
   runwhp image build [flags] PATH|-                                         build an image from a Dockerfile (also: runwhp build)
   runwhp image push [-a] [-q] NAME[:TAG]                                    push an image to its registry (also: runwhp push)
+
+images prints as Docker's does: by default a row for each name, with its
+disk use and U for one a container uses; with --format table, -q,
+--digests or --no-trunc, Docker's older table. --format json prints each
+row as a JSON object, and any other format is a Go template, as Docker's:
+table TEMPLATE prints a table, and runwhp adds the fields .Pulled, when the
+name was pulled, and .Complete, whether every layer is in the store. -f
+takes Docker's filters: reference, dangling, label, before, since and
+until. Untagged images are listed with -a, or -f dangling=true.
 
 An image is named by its reference, as pulled, or by its ID or a unique
 prefix of it. Its layers are shared with other images and with containers
@@ -103,111 +113,88 @@ func shortID(id string) string {
 	return id[:min(12, len(id))]
 }
 
-// imageRow is an image as images --format json prints it.
-type imageRow struct {
-	ID         string    `json:"id"`
-	Repository string    `json:"repository"`
-	Tag        string    `json:"tag"`
-	Reference  string    `json:"reference"` // normalized, as pulled
-	Digest     string    `json:"digest"`
-	Created    time.Time `json:"created,omitzero"`
-	Pulled     time.Time `json:"pulled"`
-	Size       int64     `json:"size"`
-	SharedSize int64     `json:"sharedSize"`
-	Containers int       `json:"containers"`
-	Complete   bool      `json:"complete"` // every layer is in the store
-}
-
 func cmdImages(args []string, stdout io.Writer) int {
 	fs := imageFlags("images")
-	var quiet, digests bool
+	var quiet, digests, noTrunc, all bool
 	var format string
+	var filterArgs listFlag
 	fs.BoolVar(&quiet, "q", false, "")
 	fs.BoolVar(&quiet, "quiet", false, "")
+	fs.BoolVar(&all, "a", false, "")
+	fs.BoolVar(&all, "all", false, "")
 	fs.BoolVar(&digests, "digests", false, "")
-	fs.StringVar(&format, "format", "table", "")
+	fs.BoolVar(&noTrunc, "no-trunc", false, "")
+	fs.StringVar(&format, "format", "", "")
+	fs.Var(&filterArgs, "f", "")
+	fs.Var(&filterArgs, "filter", "")
 	if fs.Parse(args) != nil || fs.NArg() > 1 {
 		return 2
 	}
-	if format != "table" && format != "json" {
-		errorf("images: unknown format %q; use table or json", format)
-		return 2
-	}
-	_, u, ok := loadStore()
-	if !ok {
+	m, err := parseFilters(filterArgs, "reference", "dangling", "label", "before", "since", "until")
+	if err != nil {
+		errorf("%v", err)
 		return 1
 	}
-	var rows []imageRow
-	for _, img := range u.Images {
-		repo, tag := image.Display(img.Ref)
-		if fs.NArg() == 1 && !matchRepo(fs.Arg(0), repo, tag) {
-			continue
+	if fs.NArg() == 1 {
+		m["reference"] = append(m["reference"], fs.Arg(0))
+	}
+	root, err := storeRoot()
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	listed, err := listImages(root, m, true)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	// Untagged images only with -a or a dangling filter but false, as
+	// Docker's.
+	if d, ok := m["dangling"]; !all && (!ok || slices.Contains(d, "false")) {
+		listed = slices.DeleteFunc(listed, func(l listedImage) bool { return len(l.RepoTags) == 0 })
+	}
+	if format == "" && !quiet && !noTrunc && !digests {
+		var sums []dimage.Summary
+		for _, l := range listed {
+			sums = append(sums, l.Summary)
 		}
-		rows = append(rows, imageRow{
-			ID: img.ID(), Repository: repo, Tag: tag, Reference: img.Ref, Digest: img.Digest,
-			Created: img.Created(), Pulled: img.Pulled, Size: img.Size, SharedSize: img.Shared,
-			Containers: len(img.Containers), Complete: img.Complete,
-		})
+		if err := dockerfmt.WriteImageTree(stdout, sums); err != nil {
+			errorf("%v", err)
+			return 1
+		}
+		return 0
 	}
 	switch {
 	case quiet:
-		seen := map[string]bool{}
-		for _, r := range rows {
-			if !seen[r.ID] {
-				seen[r.ID] = true
-				fmt.Fprintln(stdout, shortID(r.ID))
-			}
-		}
-	case format == "json":
-		if rows == nil {
-			rows = []imageRow{}
-		}
-		printJSON(stdout, rows)
-	default:
-		now := time.Now()
-		tw := tabwriter.NewWriter(stdout, 0, 0, 3, ' ', 0)
+		format = "{{.ID}}"
+	case format == "" || format == "table":
+		format = dockerfmt.ImageTable
 		if digests {
-			fmt.Fprintln(tw, "REPOSITORY\tTAG\tDIGEST\tIMAGE ID\tCREATED\tSIZE")
-		} else {
-			fmt.Fprintln(tw, "REPOSITORY\tTAG\tIMAGE ID\tCREATED\tSIZE")
+			format = dockerfmt.ImageTableDigests
 		}
-		for _, r := range rows {
-			created := "N/A"
-			if !r.Created.IsZero() {
-				created = ago(now, r.Created)
-			}
-			size := humanSize(r.Size)
-			if !r.Complete {
-				size += " (layers missing)"
-			}
-			if digests {
-				// A tag, a load or an import gives no registry digest.
-				digest := r.Digest
-				if digest == "" {
-					digest = "<none>"
+	case dockerfmt.IsTable(format) && digests && !strings.Contains(format, "{{.Digest}}"):
+		format += "\t{{.Digest}}"
+	}
+	withDigests := digests || strings.Contains(format, "{{.Digest}}")
+	var rows []any
+	now := time.Now()
+	for _, l := range listed {
+		for _, r := range dockerfmt.ImageRows(l.Summary, withDigests) {
+			r.Trunc, r.Now, r.Whole = !noTrunc, now, true
+			for _, img := range l.group.imgs {
+				r.Whole = r.Whole && img.Complete
+				if image.Familiar(img.Ref) == r.Repo+":"+r.TagName {
+					r.PulledAt = img.Pulled
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Repository, r.Tag, digest, shortID(r.ID), created, size)
-			} else {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Repository, r.Tag, shortID(r.ID), created, size)
 			}
+			rows = append(rows, &r)
 		}
-		tw.Flush()
+	}
+	if err := dockerfmt.Write(stdout, format, dockerfmt.ImageHeader, rows); err != nil {
+		errorf("%v", err)
+		return 1
 	}
 	return 0
-}
-
-// matchRepo reports whether an image listed as repo and tag matches the
-// argument images was given: a repository, with a tag or without.
-func matchRepo(arg, repo, tag string) bool {
-	wantRepo, wantTag := arg, ""
-	if i := strings.LastIndex(arg, ":"); i > strings.LastIndex(arg, "/") {
-		wantRepo, wantTag = arg[:i], arg[i+1:]
-	}
-	// alpine, library/alpine and docker.io/library/alpine alike.
-	if r, err := name.NewRepository(wantRepo); err == nil {
-		wantRepo = image.Familiar(r.Name())
-	}
-	return repo == wantRepo && (wantTag == "" || tag == wantTag)
 }
 
 func cmdRmi(args []string, stdout io.Writer) int {
@@ -251,94 +238,37 @@ func cmdRmi(args []string, stdout io.Writer) int {
 	return 0
 }
 
-// imageInfo is an image as image inspect describes it, in the shape of
-// docker image inspect's.
-type imageInfo struct {
-	Id           string
-	RepoTags     []string
-	RepoDigests  []string
-	Created      time.Time `json:",omitzero"`
-	Pulled       time.Time
-	Size         int64
-	Os           string
-	Architecture string
-	Variant      string `json:",omitempty"`
-	Config       any
-	RootFS       struct {
-		Type   string
-		Layers []string
-	}
-	Containers []string // the IDs of the containers made from it
-}
-
 func cmdImageInspect(args []string, stdout io.Writer) int {
 	fs := imageFlags("image inspect")
+	var format string
+	fs.StringVar(&format, "f", "", "")
+	fs.StringVar(&format, "format", "", "")
 	if fs.Parse(args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
-	_, u, ok := loadStore()
+	root, u, ok := loadStore()
 	if !ok {
 		return 1
 	}
-	byPath := map[string]*gc.Image{}
-	for _, img := range u.Images {
-		byPath[strings.ToLower(img.Path)] = img
-	}
-	out := []imageInfo{}
+	out := []any{}
 	code := 0
 	for _, arg := range fs.Args() {
-		found, err := image.Open(u.Root).Find(arg)
-		if err != nil {
-			errorf("%v", err)
-			code = 1
-			continue
-		}
-		info := imageInfo{Id: found[0].ID()}
-		for _, rec := range found {
-			if image.Untagged(rec.Ref) {
+		found, err := findImageRecords(root, arg)
+		if err == nil {
+			var resp dimage.InspectResponse
+			if resp, err = imageInspect(root, found[0], u); err == nil {
+				out = append(out, resp)
 				continue
 			}
-			repo, _ := image.Display(rec.Ref)
-			info.RepoTags = append(info.RepoTags, image.Familiar(rec.Ref))
-			// A tag, a load or an import gives no registry digest.
-			if rec.Digest != "" {
-				info.RepoDigests = append(info.RepoDigests, repo+"@"+rec.Digest)
-			}
-			for _, d := range rec.RepoDigests {
-				if !slices.Contains(info.RepoDigests, d) {
-					info.RepoDigests = append(info.RepoDigests, d)
-				}
-			}
 		}
-		img := byPath[strings.ToLower(found[0].Path)]
-		if img == nil {
-			errorf("image %s changed while it was read", arg)
-			code = 1
-			continue
-		}
-		cf, err := img.ConfigFile()
-		if err != nil {
-			errorf("%v", err)
-			code = 1
-			continue
-		}
-		info.Created, info.Pulled, info.Size = img.Created(), img.Pulled, img.Size
-		info.Os, info.Architecture, info.Variant, info.Config = cf.OS, cf.Architecture, cf.Variant, cf.Config
-		info.RootFS.Type = cf.RootFS.Type
-		for _, h := range cf.RootFS.DiffIDs {
-			info.RootFS.Layers = append(info.RootFS.Layers, h.String())
-		}
-		for _, rec := range found {
-			if other := byPath[strings.ToLower(rec.Path)]; other != nil {
-				for _, c := range other.Containers {
-					info.Containers = append(info.Containers, c.ID)
-				}
-			}
-		}
-		out = append(out, info)
+		errorf("%v", err)
+		code = 1
 	}
-	printJSON(stdout, out)
+	if err := dockerfmt.WriteObjects(stdout, format, out); err != nil {
+		errorf("%v", err)
+		return 1
+	}
 	return code
 }
 

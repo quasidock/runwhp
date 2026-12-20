@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/dockerfmt"
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -38,21 +39,25 @@ func TestStatsRows(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	printStatsTable(&out, rows)
-	want := `CONTAINER ID   NAME   CPU %     MEM USAGE / LIMIT   MEM %    HOST MEM   NET I/O         BLOCK I/O     PIDS
-abababababab   web    150.00%   2GiB / 8GiB         25.00%   300MiB     1.5kB / 2.5MB   4.19MB / 0B   7
-cdcdcdcdcdcd          --        --                  --       --         --              --            --
+	writeStats(&out, dockerfmt.StatsTable, rows, map[string]string{web.ID: "web"}, true)
+	want := `CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O         BLOCK I/O     PIDS
+abababababab   web       150.00%   2GiB / 8GiB         25.00%    1.5kB / 2.5MB   4.19MB / 0B   7
+cdcdcdcdcdcd   --        --        -- / --             --        --              --            --
 `
 	if out.String() != want {
 		t.Errorf("table:\n%s\nwant:\n%s", out.String(), want)
 	}
 
-	// Without init's answer, the guest's numbers are unknown, not zero.
-	cur[1].stats.Guest = nil
+	// JSON as Docker's; runwhp's own numbers by template.
 	out.Reset()
-	printStatsTable(&out, statsRows(prev, cur)[:1])
-	if !strings.Contains(out.String(), "--") {
-		t.Errorf("table without the guest's numbers:\n%s", out.String())
+	writeStats(&out, "json", rows[:1], map[string]string{web.ID: "web"}, true)
+	if want := `{"BlockIO":"4.19MB / 0B","CPUPerc":"150.00%","Container":"web","ID":"abababababab","MemPerc":"25.00%","MemUsage":"2GiB / 8GiB","Name":"web","NetIO":"1.5kB / 2.5MB","PIDs":"7"}` + "\n"; out.String() != want {
+		t.Errorf("json:\n%s\nwant:\n%s", out.String(), want)
+	}
+	out.Reset()
+	writeStats(&out, "{{.Container}} {{.HostMem}} {{.Runwhp.Committed}} {{json .Runwhp.CPUs}}", rows, nil, false)
+	if want := web.ID + " 300MiB 293601280 4\n" + db.ID + " -- 0 0\n"; out.String() != want {
+		t.Errorf("template:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
 

@@ -3,17 +3,16 @@
 package main
 
 import (
-	"encoding/json"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 
+	"github.com/quasidock/runwhp/internal/dockerfmt"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/layer"
@@ -103,7 +102,8 @@ ext4 image's.
                   gives bytes and RFC 3339 times
   --no-trunc      do not cut CREATED BY short, and give full IDs
   -q, --quiet     print only the IDs: the image's, then <missing>
-  --format json   one JSON object per line, as Docker prints them
+  --format FMT    table, json (an object a line) or a Go template, as
+                  Docker's
 `
 
 // historyRow is one step of an image's history.
@@ -124,13 +124,9 @@ func cmdHistory(args []string, stdout io.Writer) int {
 	fs.BoolVar(&noTrunc, "no-trunc", false, "")
 	fs.BoolVar(&quiet, "q", false, "")
 	fs.BoolVar(&quiet, "quiet", false, "")
-	fs.StringVar(&format, "format", "table", "")
+	fs.StringVar(&format, "format", "", "")
 	if fs.Parse(args) != nil || fs.NArg() != 1 {
 		fs.Usage()
-		return 2
-	}
-	if format != "table" && format != "json" {
-		errorf("history: unknown format %q; use table or json", format)
 		return 2
 	}
 	root, err := storeRoot()
@@ -149,66 +145,24 @@ func cmdHistory(args []string, stdout io.Writer) int {
 		errorf("history: %v", err)
 		return 1
 	}
-	id := func(r historyRow) string {
-		if r.ID == "" {
-			return "<missing>"
-		}
-		if noTrunc {
-			return r.ID
-		}
-		return shortID(r.ID)
+	if quiet {
+		format = "{{.ID}}"
 	}
-	createdBy := func(r historyRow) string {
-		s := strings.ReplaceAll(r.CreatedBy, "\t", " ")
-		if !noTrunc && len([]rune(s)) > 45 {
-			s = string([]rune(s)[:44]) + "…"
+	if format == "" || format == "table" {
+		format = dockerfmt.HistoryTable
+		if !human {
+			format = dockerfmt.HistoryTableRaw
 		}
-		return s
-	}
-	size := func(r historyRow) string {
-		if human {
-			return humanSize(r.Size)
-		}
-		return fmt.Sprint(r.Size)
 	}
 	now := time.Now()
-	created := func(r historyRow) string {
-		switch {
-		case r.Created.IsZero():
-			return "N/A"
-		case human:
-			return ago(now, r.Created)
-		}
-		return r.Created.Local().Format(time.RFC3339)
+	var views []any
+	for _, r := range rows {
+		views = append(views, &dockerfmt.HistoryContext{ImageID: cmp.Or(r.ID, "<missing>"), Created: r.Created.Local(), By: r.CreatedBy,
+			Bytes: r.Size, Note: r.Comment, Trunc: !noTrunc, Human: human, Now: now})
 	}
-	switch {
-	case quiet:
-		for _, r := range rows {
-			fmt.Fprintln(stdout, id(r))
-		}
-	case format == "json":
-		enc := json.NewEncoder(stdout)
-		enc.SetEscapeHTML(false)
-		for _, r := range rows {
-			at := ""
-			if !r.Created.IsZero() {
-				at = r.Created.Local().Format(time.RFC3339)
-			}
-			enc.Encode(struct {
-				Comment, CreatedAt, CreatedBy, CreatedSince, ID, Size string
-			}{r.Comment, at, createdBy(r), created(r), id(r), size(r)})
-		}
-	default:
-		tw := tabwriter.NewWriter(stdout, 0, 0, 3, ' ', 0)
-		when := "CREATED"
-		if !human {
-			when = "CREATED AT"
-		}
-		fmt.Fprintf(tw, "IMAGE\t%s\tCREATED BY\tSIZE\tCOMMENT\n", when)
-		for _, r := range rows {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", id(r), created(r), createdBy(r), size(r), r.Comment)
-		}
-		tw.Flush()
+	if err := dockerfmt.Write(stdout, format, dockerfmt.HistoryHeader, views); err != nil {
+		errorf("%v", err)
+		return 1
 	}
 	return 0
 }

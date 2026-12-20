@@ -13,12 +13,12 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	dnetwork "github.com/moby/moby/api/types/network"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/dockerfmt"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/netstack"
 	"github.com/quasidock/runwhp/internal/netswitch"
@@ -38,10 +38,10 @@ const networkUsage = `Usage:
                                                     .bridge.host_binding_ipv4, .bridge.enable_icc,
                                                     .container_iface_prefix
       --label K=V...  --ipam-opt K=V...  --attachable
-  runwhp network ls [-q] [--no-trunc] [-f FILTER]...
+  runwhp network ls [-q] [--no-trunc] [-f FILTER]... [--format FORMAT]
                                                     list networks, or those that match name,
                                                     id, label, driver or type (custom|builtin)
-  runwhp network inspect NETWORK...                 describe networks as JSON, with the containers on them
+  runwhp network inspect [-f FORMAT] NETWORK...     describe networks as JSON, with the containers on them
   runwhp network rm NETWORK...                      remove networks no container is running on
   runwhp network prune [-f]                         remove every network no container is running on
   runwhp network connect [--alias NAME]... [--link NAME[:ALIAS]]... [--ip ADDRESS] [--ip6 ADDRESS] NETWORK CONTAINER
@@ -56,6 +56,9 @@ to the network it is connected to, and one that runs cannot; it is IPv4
 alone. none gives a container loopback only. connect and disconnect change a running
 container's networks at once, a created one's by booting it again, and a
 stopped one's for its next start.
+
+ls and inspect print as Docker's: --format table, json or a Go template,
+with Docker's fields and functions.
 `
 
 // cmdNetwork runs runwhp network. It returns 1 when a command fails and 2
@@ -79,10 +82,12 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		return networkCreate(store, fs, args, stdout)
 	case "ls", "list":
 		var quiet, noTrunc bool
+		var format string
 		var filterArgs listFlag
 		fs.BoolVar(&quiet, "q", false, "")
 		fs.BoolVar(&quiet, "quiet", false, "")
 		fs.BoolVar(&noTrunc, "no-trunc", false, "")
+		fs.StringVar(&format, "format", "", "")
 		fs.Var(&filterArgs, "f", "")
 		fs.Var(&filterArgs, "filter", "")
 		if fs.Parse(args) != nil || fs.NArg() > 0 {
@@ -98,36 +103,31 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 			errorf("%v", err)
 			return 1
 		}
-		var nets []*network.Network
+		var rows []any
 		for _, n := range all {
 			if f.matchNetwork(n) {
-				nets = append(nets, n)
+				rows = append(rows, &dockerfmt.NetworkContext{N: networkSummary(n), Trunc: !noTrunc})
 			}
 		}
-		id := func(n *network.Network) string {
-			if noTrunc {
-				return n.ID
-			}
-			return n.Short()
-		}
+		slices.SortFunc(rows, func(a, b any) int {
+			return naturalCmp(a.(*dockerfmt.NetworkContext).N.Name, b.(*dockerfmt.NetworkContext).N.Name)
+		})
 		if quiet {
-			for _, n := range nets {
-				fmt.Fprintln(stdout, id(n))
-			}
-			return 0
+			format = "{{.ID}}"
 		}
-		tw := tabwriter.NewWriter(stdout, 0, 0, 3, ' ', 0)
-		fmt.Fprintln(tw, "NETWORK ID\tNAME\tDRIVER\tSCOPE")
-		for _, n := range nets {
-			fmt.Fprintf(tw, "%s\t%s\t%s\tlocal\n", id(n), n.Name, n.Driver)
+		if err := dockerfmt.Write(stdout, dockerfmt.Or(format, dockerfmt.NetworkTable), dockerfmt.NetworkHeader, rows); err != nil {
+			errorf("%v", err)
+			return 1
 		}
-		tw.Flush()
 	case "inspect":
+		var format string
+		fs.StringVar(&format, "f", "", "")
+		fs.StringVar(&format, "format", "", "")
 		if fs.Parse(args) != nil || fs.NArg() == 0 {
 			fs.Usage()
 			return 2
 		}
-		out := []networkJSON{}
+		out := []any{}
 		code := 0
 		for _, ref := range fs.Args() {
 			n, err := store.Resolve(ref)
@@ -138,7 +138,10 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 			}
 			out = append(out, inspectNetwork(root, store, n))
 		}
-		printJSON(stdout, out)
+		if err := dockerfmt.WriteObjects(stdout, format, out); err != nil {
+			errorf("%v", err)
+			return 1
+		}
 		return code
 	case "rm", "remove":
 		if fs.Parse(args) != nil || fs.NArg() == 0 {
@@ -358,6 +361,26 @@ type networkStatus struct {
 type subnetStatus struct {
 	IPsInUse            uint64 `json:"IPsInUse"`
 	DynamicIPsAvailable uint64 `json:"DynamicIPsAvailable"`
+}
+
+// networkSummary is a network as network ls lists it.
+func networkSummary(n *network.Network) dnetwork.Summary {
+	return dnetwork.Summary{Network: dnetwork.Network{
+		Name: n.Name, ID: n.ID, Created: n.Created, Scope: "local", Driver: n.Driver,
+		EnableIPv4: n.Driver != "null" && n.HasIPv4(), EnableIPv6: n.IPv6, Internal: n.Internal,
+		Labels: withLabels(map[string]string{}, n.Labels),
+	}}
+}
+
+// naturalCmp orders names as docker/cli's lists do.
+func naturalCmp(a, b string) int {
+	switch {
+	case dockerfmt.NaturalLess(a, b):
+		return -1
+	case dockerfmt.NaturalLess(b, a):
+		return 1
+	}
+	return 0
 }
 
 func inspectNetwork(root string, store *network.Store, n *network.Network) networkJSON {

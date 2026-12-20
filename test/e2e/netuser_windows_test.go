@@ -100,9 +100,10 @@ func TestUserNetworkCommands(t *testing.T) {
 		}
 	}
 	ls := s.ok("network", "ls").stdout
-	if want := "NETWORK ID     NAME    DRIVER   SCOPE\n" + id[:12] + "   front   bridge   local\n"; !strings.HasPrefix(ls, want) ||
-		!strings.Contains(ls, "   none    null     local\n") || !strings.Contains(ls, "   user    user     local\n") ||
-		!strings.Contains(ls, "   host    host     local\n") {
+	// Docker's table: by name, columns at least 10 wide.
+	if want := "NETWORK ID     NAME      DRIVER    SCOPE\n" + id[:12] + "   front     bridge    local\n"; !strings.HasPrefix(ls, want) ||
+		!strings.Contains(ls, "   none      null      local\n") || !strings.Contains(ls, "   user      user      local\n") ||
+		!strings.Contains(ls, "   host      host      local\n") {
 		t.Errorf("ls:\n%s", ls)
 	}
 	if q := s.ok("network", "ls", "-q", "--no-trunc").stdout; !strings.HasPrefix(q, id+"\n") || strings.Count(q, "\n") != 4 {

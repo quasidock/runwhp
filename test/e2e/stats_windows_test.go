@@ -26,11 +26,11 @@ type statsJSON struct {
 	Error          string  `json:"error"`
 }
 
-// statsOf runs runwhp stats --no-stream --format json for the containers
-// named, and returns a row for each.
+// statsOf runs runwhp stats --no-stream for the containers named, with
+// every number runwhp has, and returns a row for each.
 func statsOf(t *testing.T, names ...string) map[string]statsJSON {
 	t.Helper()
-	r := cli(t, append([]string{"stats", "--no-stream", "--format", "json"}, names...)...)
+	r := cli(t, append([]string{"stats", "--no-stream", "--format", "{{json .Runwhp}}"}, names...)...)
 	if r.code != 0 {
 		t.Fatalf("stats: %+v", r)
 	}
@@ -76,10 +76,15 @@ func TestStats(t *testing.T) {
 		t.Errorf("stats without names: %+v", all)
 	}
 
-	// The table.
+	// The table, and Docker's JSON.
 	r := cli(t, "stats", "--no-stream", busy)
 	if r.code != 0 || !strings.HasPrefix(r.stdout, "CONTAINER ID   NAME") || !strings.Contains(r.stdout, busy) {
 		t.Errorf("table: %+v", r)
+	}
+	var docker struct{ Container, ID, Name, PIDs string }
+	if r := cli(t, "stats", "--no-stream", "--format", "json", idle); json.Unmarshal([]byte(r.stdout), &docker) != nil ||
+		docker.Container != idle || docker.ID != i.ID || docker.Name != idle || docker.PIDs != "4" {
+		t.Errorf("json: %+v", r)
 	}
 }
 

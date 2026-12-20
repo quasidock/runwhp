@@ -247,10 +247,14 @@ func TestImages(t *testing.T) {
 	s.ok("pull", busybox)
 	alpineID, busyboxID := configDigest(t, alpine), configDigest(t, busybox)
 
-	r := s.ok("images")
+	// Docker 29's default view, then its older table.
+	if r := s.ok("images"); !strings.HasPrefix(r.stdout, "IMAGE ") || !strings.Contains(r.stdout, alpine+" ") || !strings.Contains(r.stdout, busyboxID[7:19]) {
+		t.Errorf("images:\n%s", r.stdout)
+	}
+	r := s.ok("images", "--format", "table")
 	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
 	if len(lines) != 3 || !strings.HasPrefix(lines[0], "REPOSITORY") {
-		t.Fatalf("images:\n%s", r.stdout)
+		t.Fatalf("images --format table:\n%s", r.stdout)
 	}
 	for _, want := range [][]string{{repoOf(alpine), "3.20", alpineID[7:19]}, {repoOf(busybox), "1.36", busyboxID[7:19]}} {
 		found := false
@@ -269,17 +273,25 @@ func TestImages(t *testing.T) {
 		t.Errorf("image ls -q busybox: %q", r.stdout)
 	}
 
-	var rows []struct {
-		ID, Repository, Tag string
-		Size                int64
+	// Docker's JSON lines.
+	var rows []struct{ ID, Repository, Tag, Size string }
+	for line := range strings.Lines(s.ok("images", "--format", "json").stdout) {
+		var row struct{ ID, Repository, Tag, Size string }
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatalf("images --format json: %v, %q", err, line)
+		}
+		rows = append(rows, row)
 	}
-	if err := json.Unmarshal([]byte(s.ok("images", "--format", "json").stdout), &rows); err != nil || len(rows) != 2 {
-		t.Fatalf("images --format json: %v, %+v", err, rows)
+	if len(rows) != 2 {
+		t.Fatalf("images --format json: %+v", rows)
 	}
 	for _, row := range rows {
-		if row.Size < 1<<20 || row.ID != map[string]string{repoOf(alpine): alpineID, repoOf(busybox): busyboxID}[row.Repository] {
+		if !strings.HasSuffix(row.Size, "MB") || row.ID != map[string]string{repoOf(alpine): alpineID, repoOf(busybox): busyboxID}[row.Repository][7:19] {
 			t.Errorf("json row %+v", row)
 		}
+	}
+	if out := s.ok("images", "--format", "{{.Repository}}:{{.Tag}} {{.Complete}}", "-f", "reference="+repoOf(alpine)).stdout; out != alpine+" true\n" {
+		t.Errorf("images with a template: %q", out)
 	}
 
 	var infos []struct {
@@ -485,7 +497,7 @@ func TestSystemDf(t *testing.T) {
 			containers = strings.Fields(l)
 		}
 	}
-	if len(containers) < 5 || containers[1] != "1" || containers[2] != "0" || !strings.HasSuffix(containers[3], "MiB") {
+	if len(containers) < 5 || containers[1] != "1" || containers[2] != "0" || !strings.HasSuffix(containers[3], "MB") {
 		t.Errorf("system df:\n%s", r.stdout)
 	}
 	if r := s.ok("system", "df", "-v"); !strings.Contains(r.stdout, "Containers space usage:") || !hasRow(r.stdout, repoOf(alpine), "3.20", "1") {
@@ -498,7 +510,7 @@ func TestSystemDf(t *testing.T) {
 		}
 		Images []struct{ Containers int }
 	}
-	if err := json.Unmarshal([]byte(s.ok("system", "df", "--format", "json").stdout), &js); err != nil ||
+	if err := json.Unmarshal([]byte(s.ok("system", "df", "-v", "--format", "json").stdout), &js); err != nil ||
 		len(js.Containers) != 1 || js.Containers[0].Size < 50<<20 || len(js.Images) != 1 || js.Images[0].Containers != 1 {
 		t.Errorf("system df --format json: %v, %+v", err, js)
 	}

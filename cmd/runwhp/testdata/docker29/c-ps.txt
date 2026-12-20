@@ -1,0 +1,117 @@
+$ docker compose ps
+NAME          IMAGE         COMMAND       SERVICE   CREATED        STATUS                  PORTS
+i54cf-db-1    alpine:3.20   "sleep 600"   db        1 second ago   Up Less than a second   
+i54cf-web-1   alpine:3.20   "sleep 600"   web       1 second ago   Up 1 second             127.0.0.1:18090->80/tcp
+[exit 0]
+
+$ docker compose ps -a
+NAME           IMAGE         COMMAND       SERVICE   CREATED                  STATUS                  PORTS
+i54cf-db-1     alpine:3.20   "sleep 600"   db        1 second ago             Up Less than a second   
+i54cf-oneoff   alpine:3.20   "sleep 600"   web       Less than a second ago   Up Less than a second   
+i54cf-web-1    alpine:3.20   "sleep 600"   web       1 second ago             Up 1 second             127.0.0.1:18090->80/tcp
+[exit 0]
+
+$ docker compose ps --format json
+{"Command":"\"sleep 600\"","CreatedAt":"2026-12-18 21:01:28 +0700 +07","Engine":"","ExitCode":0,"Health":"","ID":"796ffc7b03a5","Image":"alpine:3.20","Labels":"com.docker.compose.project.config_files=/mnt/e/runwhp/out/_spike/i54/s1c/compose.yaml,com.docker.compose.project.working_dir=/mnt/e/runwhp/out/_spike/i54/s1c,com.docker.compose.version=5.8.1,com.docker.compose.image=sha256:bf8527eb54c3680e728d5b4b383a8ba730d72dae7236fbc8dff97ed6b224a731,com.docker.compose.project=i54cf,com.docker.compose.service=db,com.docker.compose.config-hash=8b08690bc131b4d37c0251e3e91fc995de2ed0f3ed390a30b80c9c4227162a34,com.docker.compose.container-number=1,com.docker.compose.depends_on=,com.docker.compose.oneoff=False","LocalVolumes":"0","Mounts":"","Name":"i54cf-db-1","Names":"i54cf-db-1","Networks":"i54cf_default","Ports":"","Project":"i54cf","Publishers":[],"RunningFor":"1 second ago","Service":"db","Size":"0B","State":"running","Status":"Up 1 second"}
+{"Command":"\"sleep 600\"","CreatedAt":"2026-12-18 21:01:28 +0700 +07","Engine":"","ExitCode":0,"Health":"","ID":"e056706e64a3","Image":"alpine:3.20","Labels":"com.docker.compose.image=sha256:bf8527eb54c3680e728d5b4b383a8ba730d72dae7236fbc8dff97ed6b224a731,com.docker.compose.oneoff=False,com.docker.compose.project.config_files=/mnt/e/runwhp/out/_spike/i54/s1c/compose.yaml,com.docker.compose.project.working_dir=/mnt/e/runwhp/out/_spike/i54/s1c,i54=1,com.docker.compose.container-number=1,com.docker.compose.depends_on=,com.docker.compose.project=i54cf,com.docker.compose.service=web,com.docker.compose.version=5.8.1,com.docker.compose.config-hash=ce9937fa9515ced54cef448603628f501246feeda3c70b29dfb6b1d0daa4a232","LocalVolumes":"1","Mounts":"i54cf_i54data","Name":"i54cf-web-1","Names":"i54cf-web-1","Networks":"i54cf_default","Ports":"127.0.0.1:18090-\u003e80/tcp","Project":"i54cf","Publishers":[{"URL":"127.0.0.1","TargetPort":80,"PublishedPort":18090,"Protocol":"tcp"}],"RunningFor":"1 second ago","Service":"web","Size":"0B","State":"running","Status":"Up 1 second"}
+[exit 0]
+
+$ docker compose ps --format table {{.Name}}\t{{.Service}}\t{{.State}}
+NAME          SERVICE   STATE
+i54cf-db-1    db        running
+i54cf-web-1   web       running
+[exit 0]
+
+$ docker compose ps --format {{.ID}} web
+e056706e64a3
+[exit 0]
+
+$ docker compose ps --format {{.Name}} web
+i54cf-web-1
+[exit 0]
+
+$ docker compose ps --format {{.Names}} web
+i54cf-web-1
+[exit 0]
+
+$ docker compose ps --format {{.Service}} web
+web
+[exit 0]
+
+$ docker compose ps --format {{.Image}} web
+alpine:3.20
+[exit 0]
+
+$ docker compose ps --format {{.Command}} web
+"sleep 600"
+[exit 0]
+
+$ docker compose ps --format {{.CreatedAt}} web
+2026-12-18 21:01:28 +0700 +07
+[exit 0]
+
+$ docker compose ps --format {{.RunningFor}} web
+2 seconds ago
+[exit 0]
+
+$ docker compose ps --format {{.ExitCode}} web
+0
+[exit 0]
+
+$ docker compose ps --format {{.State}} web
+running
+[exit 0]
+
+$ docker compose ps --format {{.Status}} web
+Up 2 seconds
+[exit 0]
+
+$ docker compose ps --format {{.Health}} web
+
+[exit 0]
+
+$ docker compose ps --format {{.Publishers}} web
+[80/tcp -> 127.0.0.1:18090]
+[exit 0]
+
+$ docker compose ps --format {{.Ports}} web
+127.0.0.1:18090->80/tcp
+[exit 0]
+
+$ docker compose ps --format {{.LocalVolumes}} web
+1
+[exit 0]
+
+$ docker compose ps --format {{.Labels}} web
+i54=1,com.docker.compose.container-number=1,com.docker.compose.oneoff=False,com.docker.compose.project=i54cf,com.docker.compose.project.config_files=/mnt/e/runwhp/out/_spike/i54/s1c/compose.yaml,com.docker.compose.service=web,com.docker.compose.config-hash=ce9937fa9515ced54cef448603628f501246feeda3c70b29dfb6b1d0daa4a232,com.docker.compose.depends_on=,com.docker.compose.image=sha256:bf8527eb54c3680e728d5b4b383a8ba730d72dae7236fbc8dff97ed6b224a731,com.docker.compose.project.working_dir=/mnt/e/runwhp/out/_spike/i54/s1c,com.docker.compose.version=5.8.1
+[exit 0]
+
+$ docker compose ps --format {{.Label "i54"}} web
+1
+[exit 0]
+
+$ docker compose ps --format {{.Project}} web
+i54cf
+[exit 0]
+
+$ docker compose ps --format {{.Networks}} web
+i54cf_default
+[exit 0]
+
+$ docker compose ps --format {{.Mounts}} web
+i54cf_i54data
+[exit 0]
+
+$ docker compose ps --format {{.Size}} web
+0B
+[exit 0]
+
+$ docker compose ps --format {{.Created}} web
+template parsing error: template: :1:2: executing "" at <.Created>: can't evaluate field Created in type *formatter.ContainerContext
+[exit 1]
+
+$ docker compose ps --no-trunc --format {{.ID}} web
+e056706e64a3a8931a8281041846cd9737355f6c7d8714cabbb01225d2c952a6
+[exit 0]
+
+Docker Compose version v5.8.1

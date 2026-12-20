@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -24,10 +26,13 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/docker/go-units"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 
 	"github.com/quasidock/runwhp/internal/compose"
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/dockerfmt"
+	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
@@ -380,18 +385,21 @@ func interruptibleTwice() (context.Context, <-chan struct{}, func()) {
 }
 
 func (c *composeCtx) cmdPs(args []string) int {
-	fs := composeFlags("ps", `Usage: runwhp compose ps [-a] [-q] [--services] [--status STATUS]... [--format table|json] [SERVICE...]
+	fs := composeFlags("ps", `Usage: runwhp compose ps [-a] [-q] [--services] [--status STATUS]... [--no-trunc] [--format FORMAT] [SERVICE...]
 
-List the project's containers: running ones, or all with -a.
+List the project's containers: running ones, or all with -a. --format
+takes table, json (an object a line) or a Go template, with Docker
+Compose's fields.
 `)
 	all := fs.Bool("a", false, "")
 	fs.BoolVar(all, "all", false, "")
 	quiet := fs.Bool("q", false, "")
 	fs.BoolVar(quiet, "quiet", false, "")
 	services := fs.Bool("services", false, "")
+	noTrunc := fs.Bool("no-trunc", false, "")
 	var statuses listFlag
 	fs.Var(&statuses, "status", "")
-	format := fs.String("format", "table", "")
+	format := fs.String("format", "", "")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -432,56 +440,143 @@ List the project's containers: running ones, or all with -a.
 		for _, n := range names {
 			fmt.Fprintln(c.stdout, n)
 		}
-	case *quiet:
-		for _, ct := range shown {
-			fmt.Fprintln(c.stdout, ct.ID)
-		}
-	case *format == "json":
-		enc := json.NewEncoder(c.stdout)
-		enc.SetEscapeHTML(false)
-		for _, ct := range shown {
-			enc.Encode(c.psJSON(ct, now))
-		}
 	default:
-		tw := tabwriter.NewWriter(c.stdout, 0, 0, 3, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tIMAGE\tCOMMAND\tSERVICE\tCREATED\tSTATUS\tPORTS")
-		for _, ct := range shown {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ct.Name, imageOf(ct.Config), commandOf(ct.Config, 20), serviceOf(ct),
-				ago(now, ct.Config.Created), statusText(ct.State, now), portsOf(ct))
+		if *quiet {
+			*format = "{{.ID}}"
+			*noTrunc = true
 		}
-		tw.Flush()
+		var rows []any
+		for _, ct := range shown {
+			rows = append(rows, &composePsRow{ct: ct, project: c.name, now: now, trunc: !*noTrunc})
+		}
+		if err := dockerfmt.Write(c.stdout, dockerfmt.Or(*format, composePsTable), composePsHeader, rows); err != nil {
+			errorf("%v", err)
+			return 1
+		}
 	}
 	return 0
 }
 
-// psJSON is a container as compose ps --format json describes it.
-func (c *composeCtx) psJSON(ct *container.Container, now time.Time) map[string]any {
-	var labels, networks, mounts []string
-	for _, k := range slices.Sorted(maps.Keys(ct.Config.Labels)) {
-		labels = append(labels, k+"="+ct.Config.Labels[k])
+// composePsTable is Docker Compose's ps table.
+const composePsTable = "table {{.Name}}\t{{.Image}}\t{{.Command}}\t{{.Service}}\t{{.RunningFor}}\t{{.Status}}\t{{.Ports}}"
+
+var composePsHeader = dockerfmt.Header{
+	"ID": "CONTAINER ID", "Name": "NAME", "Names": "NAMES", "Project": "PROJECT", "Service": "SERVICE",
+	"Image": "IMAGE", "Command": "COMMAND", "CreatedAt": "CREATED AT", "RunningFor": "CREATED",
+	"Status": "STATUS", "Size": "SIZE", "Labels": "LABELS", "State": "STATE", "Health": "HEALTH",
+	"ExitCode": "EXIT CODE", "Publishers": "PORTS", "Ports": "PORTS", "LocalVolumes": "LOCAL VOLUMES",
+	"Mounts": "MOUNTS", "Networks": "NETWORKS",
+}
+
+// composePsRow is a container as Docker Compose's ps formats it.
+type composePsRow struct {
+	ct      *container.Container
+	project string
+	now     time.Time
+	trunc   bool
+}
+
+// composePublisher is a published port as Docker Compose's ps shows it.
+type composePublisher struct {
+	URL           string
+	TargetPort    uint16
+	PublishedPort uint16
+	Protocol      string
+}
+
+func (p composePublisher) String() string {
+	return fmt.Sprintf("%d/%s -> %s:%d", p.TargetPort, p.Protocol, p.URL, p.PublishedPort)
+}
+
+func (r *composePsRow) ID() string {
+	if r.trunc {
+		return r.ct.Short()
 	}
-	for _, a := range ct.Config.Networks {
-		networks = append(networks, a.Name)
+	return r.ct.ID
+}
+
+func (r *composePsRow) Name() string    { return r.ct.Name }
+func (r *composePsRow) Names() string   { return r.ct.Name }
+func (r *composePsRow) Service() string { return serviceOf(r.ct) }
+func (r *composePsRow) Image() string   { return imageOf(r.ct.Config) }
+func (r *composePsRow) Project() string { return r.project }
+func (r *composePsRow) Size() string    { return "0B" }
+func (r *composePsRow) State() string   { return stateWord(r.ct.State) }
+func (r *composePsRow) ExitCode() int   { return r.ct.State.ExitCode }
+func (r *composePsRow) Ports() string   { return portsOf(r.ct) }
+
+func (r *composePsRow) Command() string {
+	if r.trunc {
+		return commandOf(r.ct.Config, 20)
 	}
-	for _, v := range ct.Config.Volumes {
-		mounts = append(mounts, v.Name)
+	return strconv.Quote(strings.Join(r.ct.Config.Args, " "))
+}
+
+func (r *composePsRow) CreatedAt() string {
+	return r.ct.Config.Created.Local().Format("2006-01-02 15:04:05 -0700 MST")
+}
+
+func (r *composePsRow) RunningFor() string { return ago(r.now, r.ct.Config.Created) }
+func (r *composePsRow) Status() string     { return statusText(r.ct.State, r.now) }
+
+func (r *composePsRow) Health() string {
+	if r.ct.State.Health != nil {
+		return r.ct.State.Health.Status
 	}
-	publishers := []map[string]any{}
-	for _, p := range container.Published(ct.Config, ct.State) {
-		publishers = append(publishers, map[string]any{"URL": p.Host.Addr().String(), "TargetPort": p.Guest, "PublishedPort": p.Host.Port(), "Protocol": p.Protocol()})
+	return ""
+}
+
+func (r *composePsRow) Publishers() []composePublisher {
+	out := []composePublisher{}
+	for _, p := range container.Published(r.ct.Config, r.ct.State) {
+		out = append(out, composePublisher{p.Host.Addr().String(), p.Guest, p.Host.Port(), p.Protocol()})
 	}
-	health := ""
-	if ct.State.Health != nil {
-		health = ct.State.Health.Status
+	return out
+}
+
+func (r *composePsRow) LocalVolumes() string { return strconv.Itoa(len(r.ct.Config.Volumes)) }
+
+func (r *composePsRow) Labels() string {
+	var labels []string
+	for _, k := range slices.Sorted(maps.Keys(r.ct.Config.Labels)) {
+		labels = append(labels, k+"="+r.ct.Config.Labels[k])
 	}
-	return map[string]any{
-		"Command": commandOf(ct.Config, 20), "CreatedAt": ct.Config.Created.Local().Format("2006-01-02 15:04:05 -0700 MST"),
-		"ExitCode": ct.State.ExitCode, "Health": health, "ID": ct.Short(), "Image": imageOf(ct.Config),
-		"Labels": strings.Join(labels, ","), "LocalVolumes": strconv.Itoa(len(ct.Config.Volumes)), "Mounts": strings.Join(mounts, ","),
-		"Name": ct.Name, "Names": ct.Name, "Networks": strings.Join(networks, ","), "Ports": portsOf(ct), "Project": c.name,
-		"Publishers": publishers, "RunningFor": ago(now, ct.Config.Created), "Service": serviceOf(ct), "Size": "0B",
-		"State": stateWord(ct.State), "Status": statusText(ct.State, now),
+	return strings.Join(labels, ",")
+}
+
+func (r *composePsRow) Label(name string) string { return r.ct.Config.Labels[name] }
+
+func (r *composePsRow) Networks() string {
+	var names []string
+	for _, a := range r.ct.Config.Networks {
+		names = append(names, a.Name)
 	}
+	return strings.Join(names, ",")
+}
+
+func (r *composePsRow) Mounts() string {
+	var names []string
+	for _, v := range r.ct.Config.Volumes {
+		names = append(names, v.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+// MarshalJSON gives Docker Compose's ps --format json object, which,
+// unlike the docker CLI's, escapes nothing for HTML.
+func (r *composePsRow) MarshalJSON() ([]byte, error) {
+	m := map[string]any{
+		"Command": r.Command(), "CreatedAt": r.CreatedAt(), "Engine": "", "ExitCode": r.ExitCode(), "Health": r.Health(),
+		"ID": r.ID(), "Image": r.Image(), "Labels": r.Labels(), "LocalVolumes": r.LocalVolumes(), "Mounts": r.Mounts(),
+		"Name": r.Name(), "Names": r.Names(), "Networks": r.Networks(), "Ports": r.Ports(), "Project": r.Project(),
+		"Publishers": r.Publishers(), "RunningFor": r.RunningFor(), "Service": r.Service(), "Size": r.Size(),
+		"State": r.State(), "Status": r.Status(),
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(m)
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), err
 }
 
 func (c *composeCtx) cmdLs(args []string) int {
@@ -496,6 +591,9 @@ List projects: those with running containers, or all with -a.
 	format := fs.String("format", "table", "")
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return 2
+	}
+	if !composeTableOrJSON(*format) {
+		return 1
 	}
 	cs, err := c.store.List()
 	if err != nil {
@@ -667,14 +765,18 @@ func orderBy(p *types.Project, deps func(types.ServiceConfig) []string) []string
 }
 
 func (c *composeCtx) cmdImages(args []string) int {
-	fs := composeFlags("images", `Usage: runwhp compose images [-q] [SERVICE...]
+	fs := composeFlags("images", `Usage: runwhp compose images [-q] [--format table|json] [SERVICE...]
 
 List the images the project's containers use.
 `)
 	quiet := fs.Bool("q", false, "")
 	fs.BoolVar(quiet, "quiet", false, "")
+	format := fs.String("format", "table", "")
 	if fs.Parse(args) != nil {
 		return 2
+	}
+	if !composeTableOrJSON(*format) {
+		return 1
 	}
 	if err := c.open(context.Background(), false); err != nil {
 		errorf("%v", err)
@@ -685,30 +787,74 @@ List the images the project's containers use.
 		errorf("%v", err)
 		return 1
 	}
-	sizes := map[string]int64{}
+	imgs := map[string]*gc.Image{}
 	if _, u, ok := loadStore(); ok {
 		for _, img := range u.Images {
-			sizes[img.ID()] = img.Size
+			imgs[img.ID()] = img
 		}
 	}
-	tw := tabwriter.NewWriter(c.stdout, 20, 1, 3, ' ', 0)
-	if !*quiet {
-		fmt.Fprintln(tw, "CONTAINER\tREPOSITORY\tTAG\tIMAGE ID\tSIZE")
+	// As Docker Compose's: by container name, an image once with -q.
+	slices.SortFunc(cs, func(a, b *container.Container) int { return cmp.Compare(a.Name, b.Name) })
+	type row struct {
+		ID, ContainerName, Repository, Tag, Platform string
+		Size                                         int64
+		Created                                      time.Time
 	}
+	var rows []row
 	for _, ct := range cs {
-		id := strings.TrimPrefix(ct.Config.ImageID, "sha256:")
-		if *quiet {
-			fmt.Fprintln(tw, id)
-			continue
-		}
-		repo, tag := "<none>", "<none>"
+		r := row{ID: ct.Config.ImageID, ContainerName: ct.Name, Repository: "<none>", Tag: "<none>"}
 		if ct.Config.ImageName != "" {
-			repo, tag = image.Display(ct.Config.ImageName)
+			r.Repository, r.Tag = image.Display(ct.Config.ImageName)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%.12s\t%s\n", ct.Name, repo, tag, id, humanSize(sizes[ct.Config.ImageID]))
+		if img := imgs[ct.Config.ImageID]; img != nil {
+			p := img.Platform()
+			r.Platform = strings.Trim(p.OS+"/"+p.Architecture+"/"+p.Variant, "/")
+			r.Size, r.Created = img.Size, img.Created()
+		}
+		rows = append(rows, r)
 	}
-	tw.Flush()
+	switch {
+	case *quiet:
+		var seen []string
+		for _, r := range rows {
+			if id := strings.TrimPrefix(r.ID, "sha256:"); !slices.Contains(seen, id) {
+				seen = append(seen, id)
+				fmt.Fprintln(c.stdout, id)
+			}
+		}
+	case strings.EqualFold(*format, "json"):
+		if rows == nil {
+			rows = []row{}
+		}
+		data, _ := json.Marshal(rows)
+		fmt.Fprintln(c.stdout, string(data))
+	default:
+		now := time.Now()
+		tw := tabwriter.NewWriter(c.stdout, 20, 1, 3, ' ', 0)
+		fmt.Fprintln(tw, "CONTAINER\tREPOSITORY\tTAG\tPLATFORM\tIMAGE ID\tSIZE\tCREATED")
+		for _, r := range rows {
+			created := ""
+			if !r.Created.IsZero() {
+				created = units.HumanDuration(now.Sub(r.Created)) + " ago"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.12s\t%s\t%s\n", r.ContainerName, r.Repository, r.Tag, r.Platform,
+				strings.TrimPrefix(r.ID, "sha256:"), units.HumanSizeWithPrecision(float64(r.Size), 3), created)
+		}
+		tw.Flush()
+	}
 	return 0
+}
+
+// composeTableOrJSON reports whether format is table or json, which
+// Docker Compose's ls and images take, and says why not as Docker Compose
+// does if it is neither.
+func composeTableOrJSON(format string) bool {
+	switch strings.ToLower(format) {
+	case "table", "json":
+		return true
+	}
+	errorf("format value %q could not be parsed: parsing failed", format)
+	return false
 }
 
 func (c *composeCtx) cmdPort(args []string) int {

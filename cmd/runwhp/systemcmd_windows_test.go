@@ -60,21 +60,24 @@ func TestSystemDf(t *testing.T) {
 	}
 	fields := func(i int) string { return strings.Join(strings.Fields(lines[i]), " ") }
 	// Layers A, B, C and D; C and D go with an image prune -a.
-	if got := fields(1); got != "Images 3 1 256KiB 128KiB (50%)" {
+	// Docker's decimal sizes.
+	if got := fields(1); got != "Images 3 1 262.1kB 131.1kB (50%)" {
 		t.Errorf("images: %q", got)
 	}
 	// Two stopped containers; only one has a writable layer.
-	if got := fields(2); got != "Containers 2 0 64KiB 64KiB (100%)" {
+	if got := fields(2); got != "Containers 2 0 65.54kB 65.54kB (100%)" {
 		t.Errorf("containers: %q", got)
 	}
 	if got := fields(3); !strings.HasPrefix(got, "Local Volumes 2 1 ") || !strings.HasSuffix(got, "(50%)") {
 		t.Errorf("volumes: %q", got)
 	}
-	if got := fields(4); got != "Kernels 2 1 128KiB 64KiB (50%)" {
-		t.Errorf("kernels: %q", got)
-	}
-	if got := fields(5); got != "Build Cache 0 0 0B 0B (0%)" {
+	// Docker's build cache line has no percentage; runwhp's Kernels line
+	// comes after Docker's four.
+	if got := fields(4); got != "Build Cache 0 0 0B 0B" {
 		t.Errorf("build cache: %q", got)
+	}
+	if got := fields(5); got != "Kernels 2 1 131.1kB 65.54kB (50%)" {
+		t.Errorf("kernels: %q", got)
 	}
 
 	out, _ = systemCmd("", "df", "-v")
@@ -93,12 +96,20 @@ func TestSystemDf(t *testing.T) {
 			Links int
 		}
 	}
-	out, _ = systemCmd("", "df", "--format", "json")
+	out, _ = systemCmd("", "df", "-v", "--format", "json")
 	if err := json.Unmarshal([]byte(out), &js); err != nil || len(js.Summary) != 5 || js.Summary[0].Reclaimable != 128<<10 || len(js.Images) != 3 || len(js.Volumes) != 2 {
-		t.Errorf("json: %v\n%s", err, out)
+		t.Errorf("-v json: %v\n%s", err, out)
+	}
+	// Docker's JSON lines, and templates.
+	out, _ = systemCmd("", "df", "--format", "json")
+	if first, _, _ := strings.Cut(out, "\n"); first != `{"Active":"1","Reclaimable":"131.1kB (50%)","Size":"262.1kB","TotalCount":"3","Type":"Images"}` {
+		t.Errorf("json:\n%s", out)
+	}
+	if out, _ := systemCmd("", "df", "--format", "{{.Type}}:{{.TotalCount}}"); out != "Images:3\nContainers:2\nLocal Volumes:2\nBuild Cache:0\nKernels:2\n" {
+		t.Errorf("template:\n%s", out)
 	}
 
-	for _, args := range [][]string{{}, {"frobnicate"}, {"df", "x"}, {"df", "--format", "yaml"}, {"prune", "x"}} {
+	for _, args := range [][]string{{}, {"frobnicate"}, {"df", "x"}, {"prune", "x"}} {
 		if _, code := systemCmd("", args...); code != 2 {
 			t.Errorf("system %q: exit %d, want 2", args, code)
 		}

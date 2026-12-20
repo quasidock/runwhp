@@ -101,7 +101,7 @@ func TestComposeStatsTables(t *testing.T) {
 		cpu: 1.5, mem: 3 << 20, memLimit: 1 << 30, memPct: 0.29, netRx: 1000, netTx: 2500, blkR: 1500000, pids: 2}
 	b := composeStats{ct: fakeContainer("p-db-1", "db", "1", container.Stopped, false), project: "p", valid: true}
 	var buf bytes.Buffer
-	printComposeStats(&buf, []composeStats{a, b}, false, false)
+	printComposeStats(&buf, []composeStats{a, b}, "", false)
 	want := "CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O       BLOCK I/O    PIDS\n" +
 		"p-web-100000   p-web-1   1.50%     3MiB / 1GiB         0.29%     1kB / 2.5kB   1.5MB / 0B   2\n" +
 		"p-db-1000000   p-db-1    0.00%     0B / 0B             0.00%     0B / 0B       0B / 0B      0\n"
@@ -126,14 +126,20 @@ func TestComposeVolumesOutput(t *testing.T) {
 		{Name: "p_longer-volume-name"},
 	}
 	var buf bytes.Buffer
-	printComposeVolumes(&buf, vs, false)
+	printComposeVolumes(&buf, vs, "")
 	if want := "DRIVER    VOLUME NAME\nlocal     p_data\nlocal     p_longer-volume-name\n"; buf.String() != want {
 		t.Errorf("table:\n%q\nwant\n%q", buf.String(), want)
 	}
 	buf.Reset()
-	printComposeVolumes(&buf, vs[:1], true)
+	printComposeVolumes(&buf, vs[:1], "json")
 	want := `{"Availability":"N/A","Driver":"local","Group":"N/A","Labels":"com.docker.compose.project=p,com.docker.compose.volume=data","Links":"N/A","Mountpoint":"disk.ext4","Name":"p_data","Scope":"local","Size":"N/A","Status":"N/A"}` + "\n"
 	if buf.String() != want {
 		t.Errorf("json:\n%s\nwant\n%s", buf.String(), want)
+	}
+	buf.Reset()
+	printComposeVolumes(&buf, vs, `table {{.Name}}\t{{.Label "com.docker.compose.volume"}}`)
+	// docker/cli titles .Label "k" with k's last part, as it is.
+	if want := "VOLUME NAME            volume\np_data                 data\np_longer-volume-name   \n"; buf.String() != want {
+		t.Errorf("template:\n%q\nwant\n%q", buf.String(), want)
 	}
 }

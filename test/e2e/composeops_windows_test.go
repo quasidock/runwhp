@@ -63,8 +63,11 @@ services:
 	if out := p.ok("stats", "--no-stream", "--aggregate").stdout; !regexp.MustCompile(`(?m)^PROJECT +CONTAINERS +CPU %.*\ne2ets +2 +`).MatchString(out) {
 		t.Errorf("stats --aggregate:\n%s", out)
 	}
-	if r := p.run("stats", "--no-stream", "--format", "{{.Name}}"); r.code != 1 || !strings.Contains(r.stderr, "not templates") {
-		t.Errorf("stats with a template: %+v", r)
+	if out := p.ok("stats", "--no-stream", "--format", "table {{.Name}}\t{{.PIDs}}", "w").stdout; !regexp.MustCompile(`^NAME +PIDS\ne2ets-w-1 +[1-9]`).MatchString(out) {
+		t.Errorf("stats with a template:\n%s", out)
+	}
+	if r := p.run("stats", "--no-stream", "--aggregate", "--format", "{{.Name}}"); r.code != 1 || !strings.Contains(r.stderr, "not templates") {
+		t.Errorf("stats --aggregate with a template: %+v", r)
 	}
 }
 

@@ -74,9 +74,9 @@ func TestHistory(t *testing.T) {
 	id := strings.TrimPrefix(sha("hist"), "sha256:")[:12]
 	for i, want := range []string{
 		"IMAGE CREATED CREATED BY SIZE COMMENT",
-		id + " 2 days ago RUN apk add curl 64KiB",
+		id + " 2 days ago RUN apk add curl 65.5kB",
 		"<missing> 2 days ago ENV A=b 0B",
-		"<missing> 2 days ago ADD alpine-minirootfs-3.20.10-x86_64.tar.gz … 64KiB buildkit.dockerfile.v0",
+		"<missing> 2 days ago ADD alpine-minirootfs-3.20.10-x86_64.tar.gz … 65.5kB buildkit.dockerfile.v0",
 	} {
 		if got := strings.Join(strings.Fields(lines[i]), " "); got != want {
 			t.Errorf("line %d: %q, want %q", i, got, want)
@@ -92,7 +92,7 @@ func TestHistory(t *testing.T) {
 	out, _ = imageCmd("", "history", "--format", "json", "hist:1")
 	var first map[string]string
 	if lines := strings.Split(strings.TrimSpace(out), "\n"); len(lines) != 3 || json.Unmarshal([]byte(lines[0]), &first) != nil ||
-		first["ID"] != id || first["CreatedBy"] != "RUN apk add curl" || first["Size"] != "64KiB" || first["CreatedSince"] != "2 days ago" {
+		first["ID"] != id || first["CreatedBy"] != "RUN apk add curl" || first["Size"] != "65.5kB" || first["CreatedSince"] != "2 days ago" {
 		t.Errorf("--format json:\n%s", out)
 	}
 	// An image without history: a step per layer.

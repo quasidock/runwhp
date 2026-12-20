@@ -10,13 +10,14 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/dockerfmt"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/network"
 )
 
 const systemUsage = `Usage:
-  runwhp system df [-v] [--format table|json]     show the space the store takes, and what a prune would free
+  runwhp system df [-v] [--format FORMAT]         show the space the store takes, and what a prune would free
   runwhp system prune [-a] [--volumes] [-f]       remove what nothing uses
 
 system prune removes stopped and created containers, networks no container
@@ -25,6 +26,12 @@ kernels this runwhp does not boot, temporary files, and build cache no
 image uses (with -a, all of it). With --volumes it also removes the
 anonymous volumes no container uses, and the data in them; runwhp volume
 prune -a removes named ones.
+
+system df prints as Docker's: --format table, json (an object a line) or
+a Go template, with Docker's fields, and a Kernels line of runwhp's own
+after Docker's four. With -v, runwhp's tables of each image, container,
+volume and kernel follow, and -v --format json prints all of it as one
+object.
 `
 
 // cmdSystem runs runwhp system. It returns 1 when a command fails and 2 for
@@ -124,22 +131,12 @@ func summarize(u *gc.Usage) []dfRow {
 	for _, v := range all.CacheVolumes {
 		cache.Reclaimable += v.Size
 	}
-	return []dfRow{images, containers, volumes, kernels, cache}
+	return []dfRow{images, containers, volumes, cache, kernels}
 }
 
 // cached reports whether the build cache, or a build's base record, lists
 // l.
 func cached(l *gc.Layer) bool { return len(l.Cache) > 0 || len(l.Bases) > 0 }
-
-// reclaimable writes a reclaimable size with its share of the whole, as
-// docker system df does.
-func reclaimable(r dfRow) string {
-	pct := 0
-	if r.Size > 0 {
-		pct = int(100 * r.Reclaimable / r.Size)
-	}
-	return fmt.Sprintf("%s (%d%%)", humanSize(r.Reclaimable), pct)
-}
 
 func cmdSystemDf(args []string, stdout io.Writer) int {
 	fs := newFlags("system df", systemUsage)
@@ -147,12 +144,8 @@ func cmdSystemDf(args []string, stdout io.Writer) int {
 	var format string
 	fs.BoolVar(&verbose, "v", false, "")
 	fs.BoolVar(&verbose, "verbose", false, "")
-	fs.StringVar(&format, "format", "table", "")
+	fs.StringVar(&format, "format", "", "")
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
-		return 2
-	}
-	if format != "table" && format != "json" {
-		errorf("system df: unknown format %q; use table or json", format)
 		return 2
 	}
 	_, u, ok := loadStore()
@@ -160,16 +153,19 @@ func cmdSystemDf(args []string, stdout io.Writer) int {
 		return 1
 	}
 	rows := summarize(u)
-	if format == "json" {
+	if verbose && format == "json" {
 		printJSON(stdout, dfJSON(u, rows))
 		return 0
 	}
-	tw := tabwriter.NewWriter(stdout, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(tw, "TYPE\tTOTAL\tACTIVE\tSIZE\tRECLAIMABLE")
+	var views []any
 	for _, r := range rows {
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%s\t%s\n", r.Type, r.Total, r.Active, humanSize(r.Size), reclaimable(r))
+		views = append(views, &dockerfmt.DiskUsageContext{Kind: r.Type, Total: r.Total, ActiveCount: r.Active,
+			Bytes: r.Size, ReclaimableBytes: r.Reclaimable, NoPercent: r.Type == "Build Cache"})
 	}
-	tw.Flush()
+	if err := dockerfmt.Write(stdout, dockerfmt.Or(format, dockerfmt.DiskUsageTable), dockerfmt.DiskUsageHeader, views); err != nil {
+		errorf("%v", err)
+		return 1
+	}
 	if verbose {
 		dfVerbose(stdout, u)
 	}

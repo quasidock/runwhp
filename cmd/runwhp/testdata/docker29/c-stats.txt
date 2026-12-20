@@ -1,0 +1,22 @@
+$ docker compose stats --no-stream web
+CONTAINER ID   NAME           CPU %     MEM USAGE / LIMIT   MEM %     NET I/O         BLOCK I/O     PIDS
+9836fa3a54a6   i54cf-oneoff   0.00%     356KiB / 7.426GiB   0.00%     1.52kB / 126B   0B / 0B       1
+e056706e64a3   i54cf-web-1    0.00%     504KiB / 7.426GiB   0.01%     1.82kB / 126B   1.34MB / 0B   1
+[exit 0]
+
+$ docker compose stats --no-stream --format json web
+{"BlockIO":"0B / 0B","CPUPerc":"0.00%","Container":"9836fa3a54a6b9c894e3dd24435398e24b7025b86ba02890fe22cc9c64907e3a","ID":"9836fa3a54a6","MemPerc":"0.00%","MemUsage":"356KiB / 7.426GiB","Name":"i54cf-oneoff","NetIO":"1.52kB / 126B","PIDs":"1"}
+{"BlockIO":"1.34MB / 0B","CPUPerc":"0.00%","Container":"e056706e64a3a8931a8281041846cd9737355f6c7d8714cabbb01225d2c952a6","ID":"e056706e64a3","MemPerc":"0.01%","MemUsage":"504KiB / 7.426GiB","Name":"i54cf-web-1","NetIO":"1.82kB / 126B","PIDs":"1"}
+[exit 0]
+
+$ docker compose stats --no-stream --format {{.Name}} {{.Container}} {{.ID}} {{.PIDs}} web
+i54cf-oneoff 9836fa3a54a6b9c894e3dd24435398e24b7025b86ba02890fe22cc9c64907e3a 9836fa3a54a6 1
+i54cf-web-1 e056706e64a3a8931a8281041846cd9737355f6c7d8714cabbb01225d2c952a6 e056706e64a3 1
+[exit 0]
+
+$ docker compose stats --no-stream --format table {{.Name}}\t{{.PIDs}} web
+NAME           PIDS
+i54cf-oneoff   1
+i54cf-web-1    1
+[exit 0]
+

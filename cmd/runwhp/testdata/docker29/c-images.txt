@@ -1,0 +1,52 @@
+$ docker compose images
+CONTAINER           REPOSITORY          TAG                 PLATFORM            IMAGE ID            SIZE                CREATED
+i54cf-db-1          alpine              3.20                linux/amd64         bf8527eb54c3        7.81MB              8 months ago
+i54cf-oneoff        alpine              3.20                linux/amd64         bf8527eb54c3        7.81MB              8 months ago
+i54cf-web-1         alpine              3.20                linux/amd64         bf8527eb54c3        7.81MB              8 months ago
+[exit 0]
+
+$ docker compose images --format json
+[{"ID":"sha256:bf8527eb54c3680e728d5b4b383a8ba730d72dae7236fbc8dff97ed6b224a731","ContainerName":"i54cf-web-1","Repository":"alpine","Tag":"3.20","Platform":"linux/amd64","Size":7807582,"Created":"2026-04-16T23:53:26.803599608Z"},{"ID":"sha256:bf8527eb54c3680e728d5b4b383a8ba730d72dae7236fbc8dff97ed6b224a731","ContainerName":"i54cf-db-1","Repository":"alpine","Tag":"3.20","Platform":"linux/amd64","Size":7807582,"Created":"2026-04-16T23:53:26.803599608Z"},{"ID":"sha256:bf8527eb54c3680e728d5b4b383a8ba730d72dae7236fbc8dff97ed6b224a731","ContainerName":"i54cf-oneoff","Repository":"alpine","Tag":"3.20","Platform":"linux/amd64","Size":7807582,"Created":"2026-04-16T23:53:26.803599608Z"}]
+
+[exit 0]
+
+$ docker compose images -q
+bf8527eb54c3680e728d5b4b383a8ba730d72dae7236fbc8dff97ed6b224a731
+[exit 0]
+
+$ docker compose images --format {{.ID}} web
+format value "{{.ID}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose images --format {{.ContainerName}} web
+format value "{{.ContainerName}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose images --format {{.Repository}} web
+format value "{{.Repository}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose images --format {{.Tag}} web
+format value "{{.Tag}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose images --format {{.Platform}} web
+format value "{{.Platform}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose images --format {{.Size}} web
+format value "{{.Size}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose images --format {{.Created}} web
+format value "{{.Created}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose images --format {{.LastTagTime}} web
+format value "{{.LastTagTime}}" could not be parsed: parsing failed
+[exit 1]
+
+$ docker compose images --format {{.CreatedAt}} web
+format value "{{.CreatedAt}}" could not be parsed: parsing failed
+[exit 1]
+

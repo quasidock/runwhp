@@ -3,16 +3,15 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
-	"text/tabwriter"
-	"time"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/dockerfmt"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/volume"
 )
@@ -21,9 +20,11 @@ const volumeUsage = `Usage:
   runwhp volume create [--opt size=SIZE] [--opt shared=true] [--label K=V]... [NAME]
                                                   make a volume (default size 64g, a limit, not what it takes),
                                                   shared from the start with shared=true
-  runwhp volume ls [-q] [-f FILTER]...            list volumes, or those that match name, label,
+  runwhp volume ls [-q] [-f FILTER]... [--format FORMAT]
+                                                  list volumes, or those that match name, label,
                                                   driver or dangling (true: no container uses it)
-  runwhp volume inspect NAME...                   describe volumes as JSON
+  runwhp volume inspect [-f FORMAT] NAME...       describe volumes as JSON, with runwhp's own
+                                                  fields in Status
   runwhp volume rm NAME...                        remove volumes and everything in them
   runwhp volume prune [-a] [-f]                   remove anonymous volumes no container uses;
                                                   with -a, named ones too
@@ -32,6 +33,12 @@ A volume is an ext4 file system in a sparse file in the store's volumes
 directory. Mount one with run -v NAME:PATH. A container alone on a volume
 has its disk; once two containers need it at once, it is shared from then
 on, served to each by a guest of its own.
+
+ls and inspect print as Docker's: --format table, json or a Go template,
+with Docker's fields and functions. inspect's Status gives the volume's
+size limit (Size), what it takes on disk (OnDisk), whether a container
+holds it (InUse), whether it is shared (Shared), and the containers its
+server serves (Containers).
 `
 
 // cmdVolume runs runwhp volume. It returns 1 when a command fails and 2 for
@@ -96,9 +103,11 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		fmt.Fprintln(stdout, v.Name)
 	case "ls", "list":
 		var quiet bool
+		var format string
 		var filterArgs listFlag
 		fs.BoolVar(&quiet, "q", false, "")
 		fs.BoolVar(&quiet, "quiet", false, "")
+		fs.StringVar(&format, "format", "", "")
 		fs.Var(&filterArgs, "f", "")
 		fs.Var(&filterArgs, "filter", "")
 		if fs.Parse(args) != nil || fs.NArg() > 0 {
@@ -114,44 +123,31 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 			errorf("%v", err)
 			return 1
 		}
-		var vs []*volume.Volume
+		var rows []any
 		for _, v := range all {
 			if f.matchVolume(v, len(f["dangling"]) > 0 && volumeUsers(root, v.Name) != "") {
-				vs = append(vs, v)
+				rows = append(rows, &dockerfmt.VolumeContext{V: dockerVolume(v)})
 			}
 		}
+		slices.SortFunc(rows, func(a, b any) int {
+			return naturalCmp(a.(*dockerfmt.VolumeContext).V.Name, b.(*dockerfmt.VolumeContext).V.Name)
+		})
 		if quiet {
-			for _, v := range vs {
-				fmt.Fprintln(stdout, v.Name)
-			}
-			return 0
+			format = "{{.Name}}"
 		}
-		tw := tabwriter.NewWriter(stdout, 0, 0, 3, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tSIZE\tON DISK\tSHARED\tCREATED")
-		for _, v := range vs {
-			onDisk, _ := v.OnDisk()
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%s\n", v.Name, humanSize(v.Size), humanSize(onDisk), v.Shared, v.CreatedAt.Local().Format(time.DateTime))
+		if err := dockerfmt.Write(stdout, dockerfmt.Or(format, dockerfmt.VolumeTable), dockerfmt.VolumeHeader, rows); err != nil {
+			errorf("%v", err)
+			return 1
 		}
-		tw.Flush()
 	case "inspect":
+		var format string
+		fs.StringVar(&format, "f", "", "")
+		fs.StringVar(&format, "format", "", "")
 		if fs.Parse(args) != nil || fs.NArg() == 0 {
 			fs.Usage()
 			return 2
 		}
-		type info struct {
-			Name       string
-			CreatedAt  time.Time
-			Mountpoint string // the disk image, as close as runwhp has to Docker's directory
-			Size       int64
-			OnDisk     int64
-			InUse      bool
-			// Shared says the volume's server serves it to the
-			// containers using it, which Containers lists while it runs.
-			Shared     bool
-			Containers []string `json:",omitempty"`
-			Labels     map[string]string
-		}
-		var out []info
+		out := []any{}
 		code := 0
 		for _, name := range fs.Args() {
 			v, err := store.Get(name)
@@ -168,10 +164,18 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 					served = st.Containers
 				}
 			}
-			out = append(out, info{v.Name, v.CreatedAt, v.Disk(), v.Size, onDisk, busy, v.Shared, served, withLabels(map[string]string{}, v.Labels)})
+			dv := dockerVolume(v)
+			// runwhp's own, where Docker's drivers put theirs.
+			dv.Status = map[string]any{"Size": v.Size, "OnDisk": onDisk, "InUse": busy, "Shared": v.Shared}
+			if served != nil {
+				dv.Status["Containers"] = served
+			}
+			out = append(out, dv)
 		}
-		data, _ := json.MarshalIndent(out, "", "    ")
-		fmt.Fprintln(stdout, string(data))
+		if err := dockerfmt.WriteObjects(stdout, format, out); err != nil {
+			errorf("%v", err)
+			return 1
+		}
 		return code
 	case "rm", "remove":
 		if fs.Parse(args) != nil || fs.NArg() == 0 {

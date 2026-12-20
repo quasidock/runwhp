@@ -121,7 +121,7 @@ func TestLogRotation(t *testing.T) {
 			Size int64
 		}
 	}
-	if err := json.Unmarshal([]byte(cli(t, "system", "df", "--format", "json").stdout), &js); err != nil {
+	if err := json.Unmarshal([]byte(cli(t, "system", "df", "-v", "--format", "json").stdout), &js); err != nil {
 		t.Fatal(err)
 	}
 	found := false

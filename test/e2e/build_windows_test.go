@@ -111,8 +111,8 @@ CMD ["cat", "/greeting"]
 	if r := s.ok("build", "--no-cache", dir); strings.Contains(r.stderr, "#2 CACHED") {
 		t.Errorf("--no-cache took from the cache:\n%s", r.stderr)
 	}
-	if r := s.ok("images"); !strings.Contains(r.stdout, "<none>") {
-		t.Errorf("an untagged build is not listed as <none>:\n%s", r.stdout)
+	if r := s.ok("images", "-a"); !strings.Contains(r.stdout, "<untagged>") {
+		t.Errorf("an untagged build is not listed as <untagged>:\n%s", r.stdout)
 	}
 }
 
@@ -347,7 +347,7 @@ func TestBuilderPrune(t *testing.T) {
 				Total int
 			}
 		}
-		json.Unmarshal([]byte(s.ok("system", "df", "--format", "json").stdout), &df)
+		json.Unmarshal([]byte(s.ok("system", "df", "-v", "--format", "json").stdout), &df)
 		for _, row := range df.Summary {
 			if row.Type == "Build Cache" {
 				return row.Total

@@ -286,11 +286,15 @@ type imageGroup struct {
 
 // imageGroups groups the store's complete records by image ID, newest
 // first.
-func imageGroups(u *gc.Usage) []*imageGroup {
+func imageGroups(u *gc.Usage) []*imageGroup { return imageGroupsOf(u, false) }
+
+// imageGroupsOf groups the store's records by image ID, newest first: the
+// complete ones, and with incomplete those whose layers are missing too.
+func imageGroupsOf(u *gc.Usage, incomplete bool) []*imageGroup {
 	byID := map[string]*imageGroup{}
 	var out []*imageGroup
 	for _, img := range u.Images {
-		if !img.Complete {
+		if !img.Complete && !incomplete {
 			continue
 		}
 		g := byID[img.ID()]
@@ -355,24 +359,47 @@ func (s *apiServer) getImages(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return badRequest("%v", err)
 	}
-	if err := dockerapi.CheckFilterKeys(m, "reference", "dangling", "label", "before", "since", "until"); err != nil {
-		return badRequest("%v", err)
-	}
-	var until time.Time
-	if v := m["until"]; len(v) > 0 {
-		if until, err = untilTime(v[0], time.Now()); err != nil {
-			return badRequest("invalid value for 'until' filter: %v", err)
-		}
-	}
 	// A legacy client's filter parameter is a reference.
 	if v := r.URL.Query().Get("filter"); v != "" {
 		m["reference"] = append(m["reference"], v)
 	}
-	u, err := gc.Load(s.root)
+	listed, err := listImages(s.root, m, false)
 	if err != nil {
 		return err
 	}
-	groups := imageGroups(u)
+	out := []dimage.Summary{}
+	for _, l := range listed {
+		out = append(out, l.Summary)
+	}
+	writeJSON(w, out)
+	return nil
+}
+
+// listedImage is an image as listImages lists it, with its records.
+type listedImage struct {
+	dimage.Summary
+	group *imageGroup
+}
+
+// listImages lists the store's images as Docker's image list does, as the
+// filters m say, in Docker's words when they are wrong: complete ones, and
+// with incomplete those whose layers are missing too.
+func listImages(root string, m map[string][]string, incomplete bool) ([]listedImage, error) {
+	if err := dockerapi.CheckFilterKeys(m, "reference", "dangling", "label", "before", "since", "until"); err != nil {
+		return nil, badRequest("%v", err)
+	}
+	var until time.Time
+	var err error
+	if v := m["until"]; len(v) > 0 {
+		if until, err = untilTime(v[0], time.Now()); err != nil {
+			return nil, badRequest("invalid value for 'until' filter: %v", err)
+		}
+	}
+	u, err := gc.Load(root)
+	if err != nil {
+		return nil, err
+	}
+	groups := imageGroupsOf(u, incomplete)
 	created := func(ref string) (time.Time, error) {
 		for _, g := range groups {
 			for _, img := range g.imgs {
@@ -387,15 +414,15 @@ func (s *apiServer) getImages(w http.ResponseWriter, r *http.Request) error {
 	var before, since time.Time
 	if v := m["before"]; len(v) > 0 {
 		if before, err = created(v[0]); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if v := m["since"]; len(v) > 0 {
 		if since, err = created(v[0]); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	out := []dimage.Summary{}
+	var out []listedImage
 	for _, g := range groups {
 		sum := g.summary()
 		t := time.Unix(sum.Created, 0)
@@ -443,10 +470,9 @@ func (s *apiServer) getImages(w http.ResponseWriter, r *http.Request) error {
 			}
 			sum.RepoDigests = append([]string{}, digests...)
 		}
-		out = append(out, sum)
+		out = append(out, listedImage{sum, g})
 	}
-	writeJSON(w, out)
-	return nil
+	return out, nil
 }
 
 // matchReference matches a reference filter as Docker's does: a glob over
@@ -466,7 +492,13 @@ func matchReference(pat, tag string) bool {
 // findImageRecords finds the complete records of the image ref names, as
 // Docker's daemon words its absence.
 func (s *apiServer) findImageRecords(ref string) ([]*image.Record, error) {
-	found, err := image.Open(s.root).Find(ref)
+	return findImageRecords(s.root, ref)
+}
+
+// findImageRecords finds an image's records whose layers are all in the
+// store, as Docker finds an image.
+func findImageRecords(root, ref string) ([]*image.Record, error) {
+	found, err := image.Open(root).Find(ref)
 	if errors.Is(err, image.ErrNoSuchImage) {
 		return nil, notFound("No such image: %s", ref)
 	}
@@ -490,13 +522,25 @@ func (s *apiServer) getImage(w http.ResponseWriter, r *http.Request, ref string)
 	if err != nil {
 		return err
 	}
-	// Every record of the image, for its names.
-	all, _ := image.Open(s.root).Find(found[0].ID())
-	tags, digests := tagsAndDigests(all)
-	img := found[0].Image
-	cf, err := img.ConfigFile()
+	u, _ := gc.Load(s.root)
+	resp, err := imageInspect(s.root, found[0], u)
 	if err != nil {
 		return err
+	}
+	writeJSON(w, resp)
+	return nil
+}
+
+// imageInspect is an image as Docker's image inspect shows it: rec is one
+// of its records, and u, if not nil, gives its size.
+func imageInspect(root string, rec *image.Record, u *gc.Usage) (dimage.InspectResponse, error) {
+	// Every record of the image, for its names.
+	all, _ := image.Open(root).Find(rec.ID())
+	tags, digests := tagsAndDigests(all)
+	img := rec.Image
+	cf, err := img.ConfigFile()
+	if err != nil {
+		return dimage.InspectResponse{}, err
 	}
 	resp := dimage.InspectResponse{
 		ID: img.ID(), RepoTags: tags, RepoDigests: digests, Architecture: cf.Architecture, Os: cf.OS,
@@ -517,16 +561,15 @@ func (s *apiServer) getImage(w http.ResponseWriter, r *http.Request, ref string)
 	if err := json.Unmarshal(img.Config, &raw); err == nil {
 		resp.Config = &raw.Config
 	}
-	if u, err := gc.Load(s.root); err == nil {
+	if u != nil {
 		for _, gi := range u.Images {
-			if strings.EqualFold(gi.Path, found[0].Path) {
+			if strings.EqualFold(gi.Path, rec.Path) {
 				resp.Size = gi.Size
 			}
 		}
 	}
-	resp.Metadata.LastTagTime = found[0].Pulled
-	writeJSON(w, resp)
-	return nil
+	resp.Metadata.LastTagTime = rec.Pulled
+	return resp, nil
 }
 
 func (s *apiServer) getImageHistory(w http.ResponseWriter, r *http.Request, ref string) error {

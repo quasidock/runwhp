@@ -3,32 +3,37 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"sort"
 	"strings"
 	"sync"
-	"text/tabwriter"
 	"time"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/dockerfmt"
 )
 
-const statsUsage = `Usage: runwhp stats [--no-stream] [--format table|json] [CONTAINER...]
+const statsUsage = `Usage: runwhp stats [--no-stream] [--no-trunc] [--format FORMAT] [CONTAINER...]
 
 Show what running containers use, every second until Ctrl+C: of their
-processors, of their memory, and what their runwhp holds of this machine's.
-Without CONTAINER, every running container.
+processors and of their memory, as Docker's stats does. Without CONTAINER,
+every running container.
 
       --no-stream      print once and exit
-      --format FORMAT  table (the default), or json: one object per
-                       container and sample, a line each
+      --no-trunc       print whole IDs
+      --format FORMAT  table, json (an object per container and sample, a
+                       line each) or a Go template, as Docker's; runwhp
+                       adds .HostMem, the memory the container's runwhp
+                       holds of this machine's, and .Runwhp, every number
+                       runwhp has, as {{json .Runwhp}} prints them
 `
 
 // statsSample is one container's statistics at one moment.
@@ -40,22 +45,21 @@ type statsSample struct {
 
 func cmdStats(args []string, stdout io.Writer) int {
 	fs := newFlags("stats", statsUsage)
-	var noStream bool
+	var noStream, noTrunc bool
 	var format string
 	fs.BoolVar(&noStream, "no-stream", false, "")
-	fs.StringVar(&format, "format", "table", "")
+	fs.BoolVar(&noTrunc, "no-trunc", false, "")
+	fs.StringVar(&format, "format", "", "")
 	if fs.Parse(args) != nil {
 		return 2
 	}
-	if format != "table" && format != "json" {
-		errorf("stats: unknown format %q; use table or json", format)
-		return 2
-	}
+	format = dockerfmt.Or(format, dockerfmt.StatsTable)
 	store, ok := openContainers()
 	if !ok {
 		return 1
 	}
 	var cs []*container.Container
+	given := map[string]string{} // a container's ID to the name stats was given for it
 	if fs.NArg() == 0 {
 		all, err := store.List()
 		if err != nil {
@@ -79,10 +83,11 @@ func cmdStats(args []string, stdout io.Writer) int {
 				return 1
 			}
 			cs = append(cs, c)
+			given[c.ID] = ref
 		}
 	}
 	root, _ := storeRoot()
-	console := format == "table" && !noStream && enableVT(os.Stdout)
+	console := dockerfmt.IsTable(format) && !noStream && enableVT(os.Stdout)
 
 	prev := sampleAll(root, cs)
 	if noStream {
@@ -96,16 +101,12 @@ func cmdStats(args []string, stdout io.Writer) int {
 		if console {
 			fmt.Fprint(stdout, "\x1b[H\x1b[2J")
 		}
-		if format == "json" {
-			enc := json.NewEncoder(stdout)
-			for _, r := range rows {
-				enc.Encode(r)
-			}
-		} else {
-			printStatsTable(stdout, rows)
-			if !console && !noStream {
-				fmt.Fprintln(stdout)
-			}
+		if err := writeStats(stdout, format, rows, given, !noTrunc); err != nil {
+			errorf("%v", err)
+			return 1
+		}
+		if dockerfmt.IsTable(format) && !console && !noStream {
+			fmt.Fprintln(stdout)
 		}
 		if noStream {
 			return 0
@@ -165,6 +166,7 @@ type statsRow struct {
 	PIDs       int    `json:"pids,omitempty"`
 	Error      string `json:"error,omitempty"`
 
+	c     *container.Container
 	guest bool // whether init answered, so the guest's numbers are known
 }
 
@@ -173,7 +175,7 @@ type statsRow struct {
 func statsRows(prev, cur []statsSample) []statsRow {
 	var rows []statsRow
 	for i, s := range cur {
-		r := statsRow{ID: s.c.Short(), Name: s.c.Name}
+		r := statsRow{ID: s.c.Short(), Name: s.c.Name, c: s.c}
 		if s.err != nil {
 			r.Error = s.err.Error()
 			rows = append(rows, r)
@@ -201,25 +203,44 @@ func statsRows(prev, cur []statsSample) []statsRow {
 	return rows
 }
 
-func printStatsTable(w io.Writer, rows []statsRow) {
-	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(tw, "CONTAINER ID\tNAME\tCPU %\tMEM USAGE / LIMIT\tMEM %\tHOST MEM\tNET I/O\tBLOCK I/O\tPIDS")
-	for _, r := range rows {
-		if r.Error != "" {
-			// Most likely it stopped. JSON says why.
-			fmt.Fprintf(tw, "%s\t%s\t--\t--\t--\t--\t--\t--\t--\n", r.ID, r.Name)
-			continue
-		}
-		mem, memPct, pids := "--", "--", "--"
-		if r.guest {
-			mem = binarySize(r.MemUsage) + " / " + binarySize(r.MemLimit)
-			memPct = fmt.Sprintf("%.2f%%", r.MemPercent)
-			pids = fmt.Sprint(r.PIDs)
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%.2f%%\t%s\t%s\t%s\t%s / %s\t%s / %s\t%s\n", r.ID, r.Name, r.CPUPercent, mem, memPct,
-			binarySize(r.HostCommit), decimalSize(r.NetRx), decimalSize(r.NetTx), decimalSize(r.BlockRead), decimalSize(r.BlockWrite), pids)
+// statsView is a row of stats as Docker's, with runwhp's own fields.
+type statsView struct {
+	dockerfmt.StatsContext
+	row statsRow
+}
+
+// HostMem is the memory the container's runwhp holds of this machine's.
+func (v *statsView) HostMem() string {
+	if v.row.Error != "" {
+		return "--"
 	}
-	tw.Flush()
+	return binarySize(v.row.HostCommit)
+}
+
+// Runwhp is every number runwhp has for the container.
+func (v *statsView) Runwhp() statsRow { return v.row }
+
+var statsHeader = func() dockerfmt.Header {
+	h := maps.Clone(dockerfmt.StatsHeader)
+	h["HostMem"], h["Runwhp"] = "HOST MEM", "RUNWHP"
+	return h
+}()
+
+// writeStats prints rows as Docker's stats does. given maps a container's
+// ID to the name or ID stats was given for it, which .Container shows; it
+// is the ID for the rest.
+func writeStats(w io.Writer, format string, rows []statsRow, given map[string]string, trunc bool) error {
+	var views []any
+	for _, r := range rows {
+		e := dockerfmt.StatsEntry{Container: cmp.Or(given[r.c.ID], r.c.ID), Name: r.Name, ID: r.c.ID, IsInvalid: r.Error != ""}
+		if !e.IsInvalid {
+			e.CPUPercentage, e.Memory, e.MemoryLimit, e.MemoryPercentage = r.CPUPercent, float64(r.MemUsage), float64(r.MemLimit), r.MemPercent
+			e.NetworkRx, e.NetworkTx, e.BlockRead, e.BlockWrite = float64(r.NetRx), float64(r.NetTx), float64(r.BlockRead), float64(r.BlockWrite)
+			e.PidsCurrent = uint64(r.PIDs)
+		}
+		views = append(views, &statsView{dockerfmt.StatsContext{S: e, Trunc: trunc}, r})
+	}
+	return dockerfmt.Write(w, format, statsHeader, views)
 }
 
 // binarySize writes memory sizes as Docker does: 1.5GiB, 512MiB.
