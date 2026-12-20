@@ -32,17 +32,20 @@ const usage = `Usage:
   runwhp diff CONTAINER                         list what a container changed in its image's files
   runwhp commit CONTAINER [REPOSITORY[:TAG]]    make an image of a container's changes
   runwhp logs [-f] CONTAINER                    print the output of a container in the background
-  runwhp list [-q] [--format table|json]        list containers
-  runwhp state CONTAINER                        describe a container's state as JSON
+  runwhp ps [-a] [-q] [-s] [--format FORMAT]    list containers, as Docker's ps does
+  runwhp list [-q] [--format table|json]        list every container, in runwhp's own shape
+  runwhp inspect [--type T] [-f FORMAT] NAME... describe containers, images, networks or volumes, as Docker's
+  runwhp state CONTAINER                        describe a container's state as JSON, as runc's
   runwhp stats [--no-stream] [CONTAINER...]     show what running containers use
   runwhp top CONTAINER [-ef|aux]                list a running container's processes
-  runwhp delete [-f] CONTAINER...               remove containers
+  runwhp rm [-f] [-v] CONTAINER...              remove containers, as Docker's rm does
+  runwhp delete [-f] CONTAINER...               remove containers, as runc's delete does
   runwhp rename CONTAINER NAME                  rename a container
   runwhp update [flags] CONTAINER...            change containers' restart policy and resources
   runwhp port CONTAINER [PORT]                  list a container's published ports, as bound
   runwhp container prune [-f]                   remove stopped and created containers
   runwhp pull [--platform P] IMAGE              pull an image, and runwhp's kernel, into the local store
-  runwhp images [-q] [REPOSITORY[:TAG]]         list images
+  runwhp images [-a] [-q] [-f F] [REPO[:TAG]]   list images
   runwhp rmi [-f] IMAGE...                      remove images
   runwhp tag SOURCE TARGET                      name an image anew
   runwhp history IMAGE                          show how an image was built
@@ -136,6 +139,12 @@ func realMain(args []string) int {
 		return cmdDelete(args[1:], os.Stdout)
 	case "update":
 		return cmdUpdate(args[1:], os.Stdout)
+	case "ps":
+		return cmdPs(args[1:], os.Stdout)
+	case "rm":
+		return cmdRm(args[1:], os.Stdout)
+	case "inspect":
+		return cmdInspect(args[1:], os.Stdout)
 	case "rename":
 		return cmdRename(args[1:])
 	case "port":

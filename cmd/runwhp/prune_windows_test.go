@@ -71,7 +71,8 @@ func TestContainerPrune(t *testing.T) {
 		}
 	}
 	var ls bytes.Buffer
-	if code := cmdContainer([]string{"ls", "-q"}, nil, &ls); code != 0 || ls.String() != running.ID+"\n" {
+	// container ls is Docker's ps: short IDs.
+	if code := cmdContainer([]string{"ls", "-q"}, nil, &ls); code != 0 || ls.String() != running.Short()+"\n" {
 		t.Errorf("container ls -q: exit %d, %q", code, ls.String())
 	}
 }

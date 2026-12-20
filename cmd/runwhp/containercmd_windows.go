@@ -181,9 +181,11 @@ func cmdDelete(args []string, stdout io.Writer) int {
 }
 
 const containerUsage = `Usage:
-  runwhp container ls [-q] [-f FILTER]... [--format table|json]
-                                                    list containers (also: runwhp list)
-  runwhp container rm [-f] [-v] CONTAINER...        remove containers (also: runwhp delete)
+  runwhp container ls [-a] [-q] [-f FILTER]... [--format FORMAT]
+                                                    list containers, as Docker's ps (also: runwhp ps)
+  runwhp container rm [-f] [-v] CONTAINER...        remove containers (also: runwhp rm)
+  runwhp container inspect [-f FORMAT] [-s] CONTAINER...
+                                                    describe containers as Docker's inspect does
   runwhp container prune [-f]                       remove stopped and created containers
   runwhp container pause CONTAINER...               freeze containers (also: runwhp pause)
   runwhp container unpause CONTAINER...             thaw them (also: runwhp unpause)
@@ -204,9 +206,13 @@ func cmdContainer(args []string, stdin io.Reader, stdout io.Writer) int {
 	sub, args := args[0], args[1:]
 	switch sub {
 	case "ls", "list", "ps":
-		return cmdList(args, stdout)
-	case "rm", "remove", "delete":
+		return cmdPs(args, stdout)
+	case "rm", "remove":
+		return cmdRm(args, stdout)
+	case "delete":
 		return cmdDelete(args, stdout)
+	case "inspect":
+		return cmdContainerInspect(args, stdout)
 	case "prune":
 		return cmdContainerPrune(args, stdin, stdout)
 	case "cp":
@@ -229,6 +235,27 @@ func cmdContainer(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	fmt.Fprintf(os.Stderr, "runwhp: unknown container command %q\n\n%s", sub, containerUsage)
 	return 2
+}
+
+// cmdContainerInspect runs container inspect: inspect --type container.
+func cmdContainerInspect(args []string, stdout io.Writer) int {
+	fs := newFlags("container inspect", containerUsage)
+	var format string
+	var size bool
+	fs.StringVar(&format, "f", "", "")
+	fs.StringVar(&format, "format", "", "")
+	fs.BoolVar(&size, "s", false, "")
+	fs.BoolVar(&size, "size", false, "")
+	if fs.Parse(args) != nil || fs.NArg() == 0 {
+		fs.Usage()
+		return 2
+	}
+	root, err := storeRoot()
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	return inspectObjects(root, "container", fs.Args(), format, size, stdout)
 }
 
 func cmdContainerPrune(args []string, stdin io.Reader, stdout io.Writer) int {

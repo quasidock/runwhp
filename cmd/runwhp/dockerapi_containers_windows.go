@@ -29,6 +29,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/dockerapi"
+	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/netstack"
@@ -226,11 +227,23 @@ func (s *apiServer) getContainers(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	order, err := f.order(cs)
+	picked, err := pickContainers(cs, f, all, limit)
 	if err != nil {
 		return notFound("%v", err)
 	}
-	out := []dcontainer.Summary{}
+	writeJSON(w, containerSummaries(s.root, picked, boolParam(r, "size")))
+	return nil
+}
+
+// pickContainers are the containers of cs, newest first, that Docker's
+// container list gives for f, all and limit: the running, paused and
+// restarting ones, or all of them, or with limit the newest limit.
+func pickContainers(cs []*container.Container, f filters, all bool, limit int) ([]*container.Container, error) {
+	order, err := f.order(cs)
+	if err != nil {
+		return nil, err
+	}
+	var out []*container.Container
 	for _, c := range cs {
 		if limit > 0 && len(out) == limit {
 			break
@@ -242,10 +255,33 @@ func (s *apiServer) getContainers(w http.ResponseWriter, r *http.Request) error 
 		if !f.matchContainer(c) || !order.match(c) {
 			continue
 		}
-		out = append(out, s.summaryOf(c, boolParam(r, "size")))
+		out = append(out, c)
 	}
-	writeJSON(w, out)
-	return nil
+	return out, nil
+}
+
+// containerSummaries are cs as Docker lists them; with size, each with its
+// writable layer's size, and that and its image's, as Docker's -s gives
+// them.
+func containerSummaries(root string, cs []*container.Container, size bool) []dcontainer.Summary {
+	out := []dcontainer.Summary{}
+	var images map[string]int64
+	if size && len(cs) > 0 {
+		images = map[string]int64{}
+		if u, err := gc.Load(root); err == nil {
+			for _, img := range u.Images {
+				images[img.ID()] = img.Size
+			}
+		}
+	}
+	for _, c := range cs {
+		sum := containerSummary(root, c, size)
+		if n, ok := images[c.Config.ImageID]; ok {
+			sum.SizeRootFs = sum.SizeRw + n
+		}
+		out = append(out, sum)
+	}
+	return out
 }
 
 // dockerTime is a time as Docker's inspect writes it; the zero time is
@@ -266,7 +302,8 @@ func containerName(c *container.Container) string {
 	return "/" + c.Short()
 }
 
-func (s *apiServer) summaryOf(c *container.Container, size bool) dcontainer.Summary {
+// containerSummary is a container as Docker lists it.
+func containerSummary(root string, c *container.Container, size bool) dcontainer.Summary {
 	cfg := c.Config
 	sum := dcontainer.Summary{
 		ID: c.ID, Names: []string{containerName(c)}, Image: imageOf(cfg), ImageID: cfg.ImageID,
@@ -274,7 +311,7 @@ func (s *apiServer) summaryOf(c *container.Container, size bool) dcontainer.Summ
 		Ports: []dcontainer.PortSummary{}, Labels: cfg.Labels,
 		State:  dcontainer.ContainerState(stateWord(c.State)),
 		Status: statusText(c.State, time.Now()),
-		Mounts: mountPointsOf(s.root, c),
+		Mounts: mountPointsOf(root, c),
 	}
 	if sum.Labels == nil {
 		sum.Labels = map[string]string{}
@@ -294,9 +331,11 @@ func (s *apiServer) summaryOf(c *container.Container, size bool) dcontainer.Summ
 		}
 	}
 	sum.HostConfig.NetworkMode = dockerNetworkMode(cfg)
-	sum.NetworkSettings = &dcontainer.NetworkSettingsSummary{Networks: s.endpointsOf(c)}
+	sum.NetworkSettings = &dcontainer.NetworkSettingsSummary{Networks: containerEndpoints(root, c)}
+	// As Docker 29's: none for a container without a health check.
+	sum.Health = &dcontainer.HealthSummary{Status: dcontainer.NoHealthcheck}
 	if cfg.Healthcheck != nil {
-		sum.Health = &dcontainer.HealthSummary{Status: dcontainer.HealthStatus(c.State.HealthStatus())}
+		sum.Health.Status = dcontainer.HealthStatus(c.State.HealthStatus())
 		if c.State.Health != nil {
 			sum.Health.FailingStreak = c.State.Health.FailingStreak
 		}
@@ -361,8 +400,8 @@ func dockerNetworkMode(cfg *container.Config) string {
 	}
 }
 
-// endpointsOf is a container's networks as Docker's inspect lists them.
-func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.EndpointSettings {
+// containerEndpoints is a container's networks as Docker's inspect lists them.
+func containerEndpoints(root string, c *container.Container) map[string]*dnetwork.EndpointSettings {
 	out := map[string]*dnetwork.EndpointSettings{}
 	cfg := c.Config
 	if _, shared := cfg.NetworkContainer(); shared {
@@ -393,7 +432,7 @@ func (s *apiServer) endpointsOf(c *container.Container) map[string]*dnetwork.End
 		out["bridge"] = e
 		return out
 	}
-	st := withNetworks(s.root, containerState{}, c)
+	st := withNetworks(root, containerState{}, c)
 	for name, ns := range st.Networks {
 		e := &dnetwork.EndpointSettings{NetworkID: ns.NetworkID, EndpointID: ns.EndpointID, Aliases: ns.Aliases, DNSNames: ns.DNSNames,
 			IPPrefixLen: ns.IPPrefixLen, GlobalIPv6PrefixLen: ns.GlobalIPv6PrefixLen}
@@ -482,7 +521,7 @@ func (s *apiServer) getContainer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, s.inspectOf(c, boolParam(r, "size")))
+	writeJSON(w, containerInspect(s.root, c, boolParam(r, "size"), s.execIDsOf(c.ID)))
 	return nil
 }
 
@@ -508,13 +547,15 @@ func dockerState(c *container.Container) *dcontainer.State {
 	return ds
 }
 
-func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.InspectResponse {
+// containerInspect is a container as Docker's inspect shows it, with
+// execIDs, its execs' IDs, if the caller knows them.
+func containerInspect(root string, c *container.Container, size bool, execIDs []string) dcontainer.InspectResponse {
 	cfg := c.Config
 	resp := dcontainer.InspectResponse{
 		ID: c.ID, Created: dockerTime(cfg.Created), State: dockerState(c), Image: cfg.ImageID,
 		LogPath: c.LogPath(), Name: containerName(c), RestartCount: c.State.RestartCount,
-		Driver: "runwhp", Platform: "linux", ExecIDs: s.execIDsOf(c.ID),
-		Mounts: mountPointsOf(s.root, c),
+		Driver: "runwhp", Platform: "linux", ExecIDs: execIDs,
+		Mounts: mountPointsOf(root, c),
 	}
 	if len(cfg.Args) > 0 {
 		resp.Path, resp.Args = cfg.Args[0], cfg.Args[1:]
@@ -634,7 +675,7 @@ func (s *apiServer) inspectOf(c *container.Container, size bool) dcontainer.Insp
 	}
 	hc.DNSSearch, hc.DNSOptions = append([]string{}, cfg.DNSSearch...), append([]string{}, cfg.DNSOptions...)
 	resp.HostConfig = hc
-	resp.NetworkSettings = &dcontainer.NetworkSettings{Ports: ports, Networks: s.endpointsOf(c)}
+	resp.NetworkSettings = &dcontainer.NetworkSettings{Ports: ports, Networks: containerEndpoints(root, c)}
 	if size {
 		if n, err := allocatedSize(c.RW()); err == nil {
 			resp.SizeRw = &n

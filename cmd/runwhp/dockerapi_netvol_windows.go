@@ -475,7 +475,7 @@ func (s *apiServer) getSystemDF(w http.ResponseWriter, r *http.Request) error {
 		cr := row("Containers")
 		du := &dcontainer.DiskUsage{TotalCount: int64(cr.Total), ActiveCount: int64(cr.Active), TotalSize: cr.Size, Reclaimable: cr.Reclaimable, Items: []dcontainer.Summary{}}
 		for _, c := range u.Containers {
-			sum := s.summaryOf(c.Container, false)
+			sum := containerSummary(s.root, c.Container, false)
 			sum.SizeRw = c.Size
 			sum.SizeRootFs = c.Size
 			for _, img := range u.Images {

@@ -8,7 +8,6 @@ package dockerfmt
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"reflect"
 	"slices"
@@ -69,12 +68,12 @@ func Or(format, def string) string {
 func Write(w io.Writer, format string, header Header, rows []any) error {
 	tmpl, err := templates.Parse(templateString(format))
 	if err != nil {
-		return fmt.Errorf("template parsing error: %w", err)
+		return &TemplateError{Parse: true, Err: err}
 	}
 	var buf bytes.Buffer
 	for _, r := range rows {
 		if err := tmpl.Execute(&buf, r); err != nil {
-			return fmt.Errorf("template parsing error: %w", err)
+			return &TemplateError{Err: err}
 		}
 		buf.WriteByte('\n')
 	}
@@ -108,33 +107,55 @@ func WriteObjects(w io.Writer, format string, objects []any) error {
 	}
 	tmpl, err := templates.Parse(templateString(format))
 	if err != nil {
-		return fmt.Errorf("template parsing error: %w", err)
+		return &TemplateError{Parse: true, Err: err}
 	}
 	var buf bytes.Buffer
 	for _, o := range objects {
 		// The object, and failing that its JSON, as Docker's inspect
-		// tries them: {{.ID}} and {{.Id}} alike.
+		// tries them: {{.ID}} and {{.Id}} alike. On the JSON a missing key
+		// is an error, as there.
 		var one bytes.Buffer
 		err := tmpl.Execute(&one, o)
 		if err != nil {
 			var raw any
-			if b, jerr := json.Marshal(o); jerr == nil && json.Unmarshal(b, &raw) == nil {
-				one.Reset()
-				if tmpl.Execute(&one, raw) == nil {
-					err = nil
+			if b, jerr := json.Marshal(o); jerr == nil {
+				dec := json.NewDecoder(bytes.NewReader(b))
+				dec.UseNumber()
+				if dec.Decode(&raw) == nil {
+					one.Reset()
+					err = tmpl.Option("missingkey=error").Execute(&one, raw)
 				}
 			}
 		}
 		if err != nil {
 			// What went before is printed, as Docker's inspect does.
 			buf.WriteTo(w)
-			return fmt.Errorf("template parsing error: %w", err)
+			return &TemplateError{Err: err}
 		}
 		buf.Write(one.Bytes())
 		buf.WriteByte('\n')
 	}
 	_, err = buf.WriteTo(w)
 	return err
+}
+
+// TemplateError is a format that would not parse (Parse) or would not run
+// on a row. Its text is docker/cli's formatter's; Docker 29's ps words
+// it as PsText does.
+type TemplateError struct {
+	Parse bool
+	Err   error
+}
+
+func (e *TemplateError) Error() string { return "template parsing error: " + e.Err.Error() }
+func (e *TemplateError) Unwrap() error { return e.Err }
+
+// PsText is the error as Docker 29's ps words it.
+func (e *TemplateError) PsText() string {
+	if e.Parse {
+		return "failed to parse template: " + e.Err.Error()
+	}
+	return "failed to execute template: " + e.Err.Error()
 }
 
 // MarshalJSON is a context as JSON: an object of every exported method

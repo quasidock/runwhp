@@ -192,9 +192,14 @@ func TestWriteObjects(t *testing.T) {
 		Name string
 	}
 	var b bytes.Buffer
-	// A template the object fails runs on its JSON, where .ID is no key.
-	if err := WriteObjects(&b, "{{.ID}} {{.Id}}", []any{obj{"x", "n"}}); err != nil || b.String() != "<no value> x\n" {
-		t.Errorf("one template, both forms: %q %v", b.String(), err)
+	// A template the object fails runs on its JSON, where a key it lacks
+	// is an error, as in Docker's inspect.
+	if err := WriteObjects(&b, "{{.Id}}", []any{obj{"x", "n"}}); err != nil || b.String() != "x\n" {
+		t.Errorf("the JSON's form: %q %v", b.String(), err)
+	}
+	b.Reset()
+	if err := WriteObjects(&b, "{{.ID}} {{.Id}}", []any{obj{"x", "n"}}); err == nil || !strings.Contains(err.Error(), `map has no entry for key "ID"`) {
+		t.Errorf("both forms: %q %v", b.String(), err)
 	}
 	b.Reset()
 	if err := WriteObjects(&b, "{{.ID}}/{{.Name}}", []any{obj{"x", "n"}, obj{"y", "m"}}); err != nil || b.String() != "x/n\ny/m\n" {

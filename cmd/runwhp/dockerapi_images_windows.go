@@ -500,7 +500,7 @@ func (s *apiServer) findImageRecords(ref string) ([]*image.Record, error) {
 func findImageRecords(root, ref string) ([]*image.Record, error) {
 	found, err := image.Open(root).Find(ref)
 	if errors.Is(err, image.ErrNoSuchImage) {
-		return nil, notFound("No such image: %s", ref)
+		return nil, notFound("No such image: %s", imageRefText(ref))
 	}
 	if err != nil {
 		return nil, err
