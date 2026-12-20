@@ -12,6 +12,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/dockerfmt"
+	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/network"
 	"github.com/quasidock/runwhp/internal/volume"
 )
@@ -270,7 +271,9 @@ func inspectObject(root, typ, ref string, size bool) (any, error) {
 	if typ == "" || typ == "image" {
 		found, err := findImageRecords(root, ref)
 		if err == nil {
-			return imageInspect(root, found[0], nil)
+			// The usage gives the image its size, as image inspect has it.
+			u, _ := gc.Load(root)
+			return imageInspect(root, found[0], u)
 		}
 		if typ != "" {
 			return nil, err
