@@ -36,7 +36,7 @@ const usage = `Usage:
   runwhp list [-q] [--format table|json]        list every container, in runwhp's own shape
   runwhp inspect [--type T] [-f FORMAT] NAME... describe containers, images, networks or volumes, as Docker's
   runwhp state CONTAINER                        describe a container's state as JSON, as runc's
-  runwhp stats [--no-stream] [CONTAINER...]     show what running containers use
+  runwhp stats [-a] [--no-stream] [CONTAINER...] show what containers use
   runwhp top CONTAINER [-ef|aux]                list a running container's processes
   runwhp rm [-f] [-v] CONTAINER...              remove containers, as Docker's rm does
   runwhp delete [-f] CONTAINER...               remove containers, as runc's delete does

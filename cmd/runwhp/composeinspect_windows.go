@@ -288,13 +288,13 @@ func (c *composeCtx) cmdStats(args []string) int {
 		}
 		// CPU % is what was used between two samples: the first round
 		// takes two, half a second apart.
-		cur := c.sampleStats(cs)
+		cur := sampleStats(c.root, cs)
 		if first {
 			for _, s := range cur {
 				prev[s.c.ID] = s
 			}
 			time.Sleep(500 * time.Millisecond)
-			cur = c.sampleStats(cs)
+			cur = sampleStats(c.root, cs)
 		}
 		rows := make([]composeStats, len(cs))
 		for i, s := range cur {
@@ -331,30 +331,6 @@ func (c *composeCtx) cmdStats(args []string) int {
 		}
 		time.Sleep(interval)
 	}
-}
-
-// sampleStats samples the running containers among cs; the others get a
-// sample with neither statistics nor an error.
-func (c *composeCtx) sampleStats(cs []*container.Container) []statsSample {
-	var running []*container.Container
-	for _, ct := range cs {
-		if ct.State.Status == container.Running {
-			running = append(running, ct)
-		}
-	}
-	got := map[string]statsSample{}
-	for _, s := range sampleAll(c.root, running) {
-		got[s.c.ID] = s
-	}
-	out := make([]statsSample, len(cs))
-	for i, ct := range cs {
-		if s, ok := got[ct.ID]; ok {
-			out[i] = s
-		} else {
-			out[i] = statsSample{c: ct}
-		}
-	}
-	return out
 }
 
 func composeStatsOf(prev, cur statsSample) composeStats {

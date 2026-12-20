@@ -31,6 +31,7 @@ const imageUsage = `Usage:
   runwhp image save [-o FILE] IMAGE...                                       write images to an archive docker load takes (also: runwhp save)
   runwhp image build [flags] PATH|-                                         build an image from a Dockerfile (also: runwhp build)
   runwhp image push [-a] [-q] NAME[:TAG]                                    push an image to its registry (also: runwhp push)
+  runwhp image pull [--platform P] NAME[:TAG]                               pull an image into the local store (also: runwhp pull)
 
 images prints as Docker's does: by default a row for each name, with its
 disk use and U for one a container uses; with --format table, -q,
@@ -74,6 +75,8 @@ func cmdImage(args []string, stdin io.Reader, stdout io.Writer) int {
 		return cmdSave(args, stdout)
 	case "build":
 		return cmdBuild(args, stdin, stdout, os.Stderr)
+	case "pull":
+		return cmdPull(args)
 	case "push":
 		return cmdPush(args, stdout)
 	case "prune":

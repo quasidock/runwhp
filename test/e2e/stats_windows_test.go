@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -112,8 +113,17 @@ func TestStatsStopped(t *testing.T) {
 	if r := cli(t, keepArgs("--name", name, alpine, "true")...); r.code != 0 {
 		t.Fatalf("run: %+v", r)
 	}
-	if r := cli(t, "stats", "--no-stream", name); r.code != 1 || !strings.Contains(r.stderr, "not running") {
+	// Nothing used, as Docker's shows it, named or with -a; not among the
+	// running ones.
+	zero := regexp.MustCompile(`(?m)^[0-9a-f]{12}   ` + name + ` +0\.00% +0B / 0B +0\.00% +0B / 0B +0B / 0B +0$`)
+	if r := cli(t, "stats", "--no-stream", name); r.code != 0 || !zero.MatchString(r.stdout) {
 		t.Errorf("stats of a stopped container: %+v", r)
+	}
+	if r := cli(t, "container", "stats", "--no-stream", "-a"); r.code != 0 || !zero.MatchString(r.stdout) {
+		t.Errorf("stats -a: %+v", r)
+	}
+	if r := cli(t, "stats", "--no-stream", "--format", "{{.Name}}"); r.code != 0 || strings.Contains(r.stdout, name+"\n") {
+		t.Errorf("stats lists a stopped container: %+v", r)
 	}
 }
 

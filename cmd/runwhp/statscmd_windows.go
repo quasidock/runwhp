@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,12 +22,14 @@ import (
 	"github.com/quasidock/runwhp/internal/dockerfmt"
 )
 
-const statsUsage = `Usage: runwhp stats [--no-stream] [--no-trunc] [--format FORMAT] [CONTAINER...]
+const statsUsage = `Usage: runwhp stats [-a] [--no-stream] [--no-trunc] [--format FORMAT] [CONTAINER...]
 
 Show what running containers use, every second until Ctrl+C: of their
 processors and of their memory, as Docker's stats does. Without CONTAINER,
-every running container.
+every running container, as they start and stop; a container that is not
+running shows nothing used.
 
+  -a, --all            every container, not only running ones
       --no-stream      print once and exit
       --no-trunc       print whole IDs
       --format FORMAT  table, json (an object per container and sample, a
@@ -45,8 +48,10 @@ type statsSample struct {
 
 func cmdStats(args []string, stdout io.Writer) int {
 	fs := newFlags("stats", statsUsage)
-	var noStream, noTrunc bool
+	var all, noStream, noTrunc bool
 	var format string
+	fs.BoolVar(&all, "a", false, "")
+	fs.BoolVar(&all, "all", false, "")
 	fs.BoolVar(&noStream, "no-stream", false, "")
 	fs.BoolVar(&noTrunc, "no-trunc", false, "")
 	fs.StringVar(&format, "format", "", "")
@@ -58,45 +63,57 @@ func cmdStats(args []string, stdout io.Writer) int {
 	if !ok {
 		return 1
 	}
-	var cs []*container.Container
 	given := map[string]string{} // a container's ID to the name stats was given for it
-	if fs.NArg() == 0 {
-		all, err := store.List()
+	var named []*container.Container
+	for _, ref := range fs.Args() {
+		c, err := store.Resolve(ref)
 		if err != nil {
 			errorf("%v", err)
 			return 1
 		}
-		for _, c := range all {
-			if c.State.Status == container.Running {
+		named = append(named, c)
+		given[c.ID] = ref
+	}
+	// pick gives the containers to show: those named, as they are now, or
+	// the store's, listed anew each time as Docker's follows its events.
+	pick := func() ([]*container.Container, error) {
+		if len(named) > 0 {
+			cs := make([]*container.Container, 0, len(named))
+			for _, c := range named {
+				if now, err := store.Get(c.ID); err == nil {
+					c = now
+				}
 				cs = append(cs, c)
 			}
+			return cs, nil
 		}
-	} else {
-		for _, ref := range fs.Args() {
-			c, err := store.Resolve(ref)
-			if err != nil {
-				errorf("%v", err)
-				return 1
-			}
-			if c.State.Status != container.Running {
-				errorf("container %s is not running", c.Short())
-				return 1
-			}
-			cs = append(cs, c)
-			given[c.ID] = ref
-		}
+		cs, err := store.List()
+		return slices.DeleteFunc(cs, func(c *container.Container) bool {
+			return isBuilder(c) || !all && c.State.Status != container.Running
+		}), err
 	}
 	root, _ := storeRoot()
 	console := dockerfmt.IsTable(format) && !noStream && enableVT(os.Stdout)
 
-	prev := sampleAll(root, cs)
+	cs, err := pick()
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	prev := sampleStats(root, cs)
 	if noStream {
 		time.Sleep(500 * time.Millisecond)
 	} else {
 		time.Sleep(time.Second)
 	}
 	for {
-		cur := sampleAll(root, cs)
+		if !noStream {
+			if cs, err = pick(); err != nil {
+				errorf("%v", err)
+				return 1
+			}
+		}
+		cur := sampleStats(root, cs)
 		rows := statsRows(prev, cur)
 		if console {
 			fmt.Fprint(stdout, "\x1b[H\x1b[2J")
@@ -114,6 +131,30 @@ func cmdStats(args []string, stdout io.Writer) int {
 		prev = cur
 		time.Sleep(time.Second)
 	}
+}
+
+// sampleStats samples the running containers among cs; the others get a
+// sample with neither statistics nor an error, which shows nothing used.
+func sampleStats(root string, cs []*container.Container) []statsSample {
+	var running []*container.Container
+	for _, c := range cs {
+		if c.State.Status == container.Running {
+			running = append(running, c)
+		}
+	}
+	got := map[string]statsSample{}
+	for _, s := range sampleAll(root, running) {
+		got[s.c.ID] = s
+	}
+	out := make([]statsSample, len(cs))
+	for i, c := range cs {
+		if s, ok := got[c.ID]; ok {
+			out[i] = s
+		} else {
+			out[i] = statsSample{c: c}
+		}
+	}
+	return out
 }
 
 // sampleAll asks each container's runwhp for its statistics, all at once.
@@ -170,14 +211,21 @@ type statsRow struct {
 	guest bool // whether init answered, so the guest's numbers are known
 }
 
-// statsRows turns two samples of the same containers into rows: CPU % is
-// the processor time used between them.
+// statsRows turns two samples of containers into rows: CPU % is the
+// processor time used between them. A container sampled only in cur has
+// none; one that is not running shows nothing used, as Docker's does.
 func statsRows(prev, cur []statsSample) []statsRow {
+	before := make(map[string]*container.Stats, len(prev))
+	for _, p := range prev {
+		before[p.c.ID] = p.stats
+	}
 	var rows []statsRow
-	for i, s := range cur {
+	for _, s := range cur {
 		r := statsRow{ID: s.c.Short(), Name: s.c.Name, c: s.c}
 		if s.err != nil {
 			r.Error = s.err.Error()
+		}
+		if s.stats == nil {
 			rows = append(rows, r)
 			continue
 		}
@@ -185,7 +233,7 @@ func statsRows(prev, cur []statsSample) []statsRow {
 		r.CPUs, r.MemLimit = st.CPUs, st.MemLimit
 		r.HostCommit, r.HostWorkingSet, r.Committed, r.VMMemory = st.HostCommit, st.HostWorkingSet, st.Committed, st.VMMemory
 		r.NetRx, r.NetTx, r.BlockRead, r.BlockWrite = st.NetRx, st.NetTx, st.BlockRead, st.BlockWrite
-		if p := prev[i].stats; p != nil && st.Time.After(p.Time) && st.CPUTime >= p.CPUTime {
+		if p := before[s.c.ID]; p != nil && st.Time.After(p.Time) && st.CPUTime >= p.CPUTime {
 			r.CPUPercent = 100 * float64(st.CPUTime-p.CPUTime) / float64(st.Time.Sub(p.Time))
 		}
 		if st.Guest != nil {

@@ -194,6 +194,11 @@ const containerUsage = `Usage:
   runwhp container diff CONTAINER                   list what it changed (also: runwhp diff)
   runwhp container commit CONTAINER [REPO[:TAG]]    make an image of it (also: runwhp commit)
   runwhp container update [flags] CONTAINER...      change their restart policy and resources (also: runwhp update)
+
+Each of runwhp's container commands is also there by Docker's name:
+container run, create, start, stop, restart, kill, wait, attach, exec,
+logs, port, rename, stats and top are runwhp run, create, start, and so
+on; container inspect is runwhp inspect --type container.
 `
 
 // cmdContainer runs runwhp container, Docker's names for runwhp's
@@ -225,6 +230,34 @@ func cmdContainer(args []string, stdin io.Reader, stdout io.Writer) int {
 		return cmdCommit(args, stdout)
 	case "update":
 		return cmdUpdate(args, stdout)
+	case "run":
+		return cmdRun(args)
+	case "create":
+		return cmdCreate(args)
+	case "start":
+		return cmdStart(args, stdout)
+	case "stop":
+		return cmdStop(args, stdout)
+	case "restart":
+		return cmdRestart(args, stdout)
+	case "kill":
+		return cmdKill(args)
+	case "wait":
+		return cmdWait(args, stdout)
+	case "attach":
+		return cmdAttach(args)
+	case "exec":
+		return cmdExec(args)
+	case "logs":
+		return cmdLogs(args, stdout, os.Stderr)
+	case "port":
+		return cmdPort(args, stdout)
+	case "rename":
+		return cmdRename(args)
+	case "stats":
+		return cmdStats(args, stdout)
+	case "top":
+		return cmdTop(args, stdout)
 	case "pause":
 		return cmdPause(args, stdout)
 	case "unpause":

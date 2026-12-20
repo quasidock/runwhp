@@ -19,6 +19,8 @@ import (
 const systemUsage = `Usage:
   runwhp system df [-v] [--format FORMAT]         show the space the store takes, and what a prune would free
   runwhp system prune [-a] [--volumes] [-f]       remove what nothing uses
+  runwhp system info [-f FORMAT]                  describe runwhp and its store (also: runwhp info)
+  runwhp system events [flags]                    print what happens to containers (also: runwhp events)
 
 system prune removes stopped and created containers, networks no container
 is running on, dangling images (with -a, every image no container uses),
@@ -47,6 +49,10 @@ func cmdSystem(args []string, stdin io.Reader, stdout io.Writer) int {
 		return cmdSystemDf(args, stdout)
 	case "prune":
 		return cmdSystemPrune(args, stdin, stdout)
+	case "info":
+		return cmdInfo(args, stdout)
+	case "events":
+		return cmdEvents(args, stdout)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, systemUsage)
 		return 0

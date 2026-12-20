@@ -38,6 +38,17 @@ func TestStatsRows(t *testing.T) {
 		t.Errorf("row %+v", r)
 	}
 
+	// One that is not running shows nothing used, as Docker's -a does; one
+	// first sampled now has no CPU % yet.
+	stopped := &container.Container{ID: strings.Repeat("ef", 32), Name: "old"}
+	late := statsRows(nil, []statsSample{{c: stopped}, cur[1]})
+	var zero bytes.Buffer
+	writeStats(&zero, dockerfmt.StatsTable, late, nil, true)
+	if want := "efefefefefef   old       0.00%     0B / 0B             0.00%     0B / 0B         0B / 0B       0\n"; !strings.HasSuffix(zero.String(), want) ||
+		late[0].CPUPercent != 0 || late[0].MemUsage != 2<<30 {
+		t.Errorf("stopped and late:\n%s\n%+v", zero.String(), late)
+	}
+
 	var out bytes.Buffer
 	writeStats(&out, dockerfmt.StatsTable, rows, map[string]string{web.ID: "web"}, true)
 	want := `CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O         BLOCK I/O     PIDS
