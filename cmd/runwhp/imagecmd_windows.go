@@ -23,7 +23,8 @@ const imageUsage = `Usage:
                                                                             list images (also: runwhp images)
   runwhp image inspect [-f FORMAT] IMAGE...                                 describe images as JSON, as Docker's
   runwhp image rm [-f] IMAGE...                                             remove images (also: runwhp rmi)
-  runwhp image prune [-a] [-f]                                              remove dangling images, or with -a unused ones
+  runwhp image prune [-a] [-f] [--filter F]...                              remove dangling images, or with -a unused ones; F as Docker's:
+                                                                            until=TIME, label=K[=V], label!=K[=V]
   runwhp image tag SOURCE TARGET                                            name an image anew (also: runwhp tag)
   runwhp image history [-H=false] [--no-trunc] [-q] [--format table|json] IMAGE   show how an image was built (also: runwhp history)
   runwhp image load [-i FILE] [-q]                                           load images from an archive (also: runwhp load)
@@ -278,12 +279,30 @@ func cmdImageInspect(args []string, stdout io.Writer) int {
 func cmdImagePrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs := imageFlags("image prune")
 	var all, force bool
+	var filterArgs listFlag
 	fs.BoolVar(&all, "a", false, "")
 	fs.BoolVar(&all, "all", false, "")
 	fs.BoolVar(&force, "f", false, "")
 	fs.BoolVar(&force, "force", false, "")
+	fs.Var(&filterArgs, "filter", "")
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return 2
+	}
+	// As Docker's CLI does, -a is a dangling=false filter.
+	m, err := cliFilters(filterArgs)
+	if err == nil && all {
+		m["dangling"] = append(m["dangling"], "false")
+	}
+	var f gc.Filter
+	if err == nil {
+		f, err = pruneFilters(m, kindImages, time.Now())
+	}
+	if err == nil {
+		all, err = danglingFilter(m["dangling"])
+	}
+	if err != nil {
+		errorf("%v", err)
+		return 1
 	}
 	warning := "This will remove all dangling images: layers no image or container lists, and images whose layers are gone."
 	if all {
@@ -307,11 +326,7 @@ func cmdImagePrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	if !ok {
 		return 1
 	}
-	p := u.Dangling()
-	if all {
-		p = u.Unused()
-	}
-	r := u.Apply(p)
+	r := u.Apply(u.ImagePrune(all, f))
 	printSection(stdout, "Deleted Images:", imageLines(r))
 	fmt.Fprintf(stdout, "Total reclaimed space: %s\n", humanSize(r.Freed))
 	if printReport(r) > 0 {

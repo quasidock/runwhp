@@ -43,7 +43,8 @@ const networkUsage = `Usage:
                                                     id, label, driver or type (custom|builtin)
   runwhp network inspect [-f FORMAT] NETWORK...     describe networks as JSON, with the containers on them
   runwhp network rm NETWORK...                      remove networks no container is running on
-  runwhp network prune [-f]                         remove every network no container is running on
+  runwhp network prune [-f] [--filter F]...         remove every network no container is running on, that F
+                                                    passes: until=TIME, label=K[=V], label!=K[=V]
   runwhp network connect [--alias NAME]... [--link NAME[:ALIAS]]... [--ip ADDRESS] [--ip6 ADDRESS] NETWORK CONTAINER
                                                     put a container on a network
   runwhp network disconnect NETWORK CONTAINER       take a container off one
@@ -160,15 +161,21 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		return code
 	case "prune":
 		var force bool
+		var filterArgs listFlag
 		fs.BoolVar(&force, "f", false, "")
 		fs.BoolVar(&force, "force", false, "")
+		fs.Var(&filterArgs, "filter", "")
 		if fs.Parse(args) != nil || fs.NArg() > 0 {
 			return 2
+		}
+		f, ok := cliPruneFilter(filterArgs, kindNetworks)
+		if !ok {
+			return 1
 		}
 		if !force && !confirm(stdin, "This will remove all custom networks not used by at least one container.") {
 			return 0
 		}
-		removed, err := pruneNetworks(store, gc.Filter{})
+		removed, err := pruneNetworks(store, f)
 		printSection(stdout, "Deleted Networks:", removed)
 		if err != nil {
 			errorf("%v", err)

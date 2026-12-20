@@ -90,9 +90,21 @@ func TestImagePruneFilter(t *testing.T) {
 			t.Errorf("ImagePrune(%v, %+v) = %q, want %q", c.all, c.f, got, c.want)
 		}
 	}
+	// With a filter, only the layers of the images that go: D, which
+	// nothing lists, waits for a prune without one, as Docker frees
+	// nothing a filter does not pass.
 	p := u.ImagePrune(true, Filter{Until: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)})
-	if got := diffIDs(p.Layers); !slices.Equal(got, sorted(digestOf("layer old"), s.d)) {
+	if got := diffIDs(p.Layers); !slices.Equal(got, sorted(digestOf("layer old"))) {
 		t.Errorf("layers %q", got)
+	}
+	if p := u.ImagePrune(true, Filter{Labels: []string{"nosuch"}}); len(p.Records) != 0 || len(p.Layers) != 0 {
+		t.Errorf("a filter that passes nothing: %+v", p)
+	}
+	if p := u.AndCache(u.ImagePrune(true, Filter{Labels: []string{"nosuch"}}), true, Filter{Labels: []string{"nosuch"}}); len(p.Layers) != 0 || len(p.Cache) != 0 {
+		t.Errorf("system prune's filter that passes nothing: %+v", p)
+	}
+	if got := diffIDs(u.ImagePrune(false, Filter{}).Layers); !slices.Contains(got, s.d) {
+		t.Errorf("an unfiltered prune leaves D: %q", got)
 	}
 }
 

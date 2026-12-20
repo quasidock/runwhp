@@ -53,7 +53,9 @@ func (u *Usage) Unused() *Plan { return u.ImagePrune(true, Filter{}) }
 // ImagePrune plans what Dangling removes, or with all what Unused does,
 // of the images f passes: by when they were made, as their configuration
 // says, and by their configuration's labels. Records that cannot be read
-// have neither, and go only when f is empty.
+// have neither, and go only when f is empty; so do layers nothing lists:
+// with a filter, only the layers of the images that go can go, as Docker
+// frees nothing else.
 func (u *Usage) ImagePrune(all bool, f Filter) *Plan {
 	p := &Plan{}
 	if f.Empty() {
@@ -67,8 +69,24 @@ func (u *Usage) ImagePrune(all bool, f Filter) *Plan {
 			}
 		}
 	}
-	p.Layers = u.unrooted(p.Records, nil)
+	var only map[string]bool
+	if !f.Empty() {
+		only = layersOf(p.Records)
+	}
+	p.Layers = u.unrooted(p.Records, only)
 	return p
+}
+
+// layersOf is the set of the layers recs list.
+func layersOf(recs []*image.Record) map[string]bool {
+	only := map[string]bool{}
+	for _, rec := range recs {
+		layers, _ := rec.Layers()
+		for _, d := range layers {
+			only[d] = true
+		}
+	}
+	return only
 }
 
 // imageLabels are the labels of rec's image configuration.
@@ -466,13 +484,24 @@ func describe(cs []*container.Container) string {
 	return strings.Join(names, ", ")
 }
 
-// AndCache adds to p what BuildCache(all) would remove, and plans the
+// AndCache adds to p what CachePrune(all, f) would remove, and plans the
 // removal of every layer nothing lists once both are gone, as system
-// prune removes the build cache with the rest.
-func (u *Usage) AndCache(p *Plan, all bool) *Plan {
-	c := u.BuildCache(all)
+// prune removes the build cache with the rest; with a filter, of the
+// layers of what goes.
+func (u *Usage) AndCache(p *Plan, all bool, f Filter) *Plan {
+	c := u.CachePrune(all, f, CacheSpace{})
 	p.Cache, p.CacheVolumes, p.Bases = c.Cache, c.CacheVolumes, c.Bases
-	p.Layers = u.unrootedWith(append(slices.Clip(p.Records), p.Bases...), p.Cache, nil)
+	removed := append(slices.Clip(p.Records), p.Bases...)
+	var only map[string]bool
+	if !f.Empty() {
+		only = layersOf(removed)
+		for _, e := range p.Cache {
+			if e.Layer != nil {
+				only[e.DiffID] = true
+			}
+		}
+	}
+	p.Layers = u.unrootedWith(removed, p.Cache, only)
 	return p
 }
 

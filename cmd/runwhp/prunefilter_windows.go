@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/docker/go-units"
 	"golang.org/x/sys/windows"
 
 	"github.com/quasidock/runwhp/internal/dockerapi"
@@ -74,6 +76,50 @@ func pruneFilters(m map[string][]string, kind pruneKind, now time.Time) (gc.Filt
 	return f, nil
 }
 
+// cliFilters reads --filter flags as Docker's CLI sends them, for a
+// prune to read as Docker's daemon does.
+func cliFilters(args []string) (map[string][]string, error) {
+	m := map[string][]string{}
+	for _, a := range args {
+		k, v, ok := strings.Cut(a, "=")
+		if !ok {
+			return nil, errors.New("bad format of filter (expected name=value)")
+		}
+		m[k] = append(m[k], v)
+	}
+	return m, nil
+}
+
+// cliPruneFilter reads a prune's --filter flags as Docker's daemon reads
+// them for kind, printing what is wrong.
+func cliPruneFilter(args []string, kind pruneKind) (gc.Filter, bool) {
+	m, err := cliFilters(args)
+	var f gc.Filter
+	if err == nil {
+		f, err = pruneFilters(m, kind, time.Now())
+	}
+	if err != nil {
+		errorf("%v", err)
+		return f, false
+	}
+	return f, true
+}
+
+// bytesFlag is a size flag as buildx's: bytes, or with a unit, 10GB, which
+// is binary, as Docker's RAMInBytes reads it.
+type bytesFlag int64
+
+func (b *bytesFlag) String() string { return strconv.FormatInt(int64(*b), 10) }
+
+func (b *bytesFlag) Set(v string) error {
+	n, err := units.RAMInBytes(v)
+	if err != nil || n < 0 {
+		return fmt.Errorf("invalid size %q", v)
+	}
+	*b = bytesFlag(n)
+	return nil
+}
+
 // danglingFilter reads an image prune's dangling filter, as Docker's
 // daemon does, and returns whether every unused image is to go: dangling
 // false. docker image prune -a sends that, so a dangling=true beside -a
@@ -115,6 +161,12 @@ func cacheSpaceParams(r *http.Request, root string) (gc.CacheSpace, error) {
 			*p.to = n
 		}
 	}
+	return cacheSpace(s, root)
+}
+
+// cacheSpace is s with the free space of root's volume, if s asks for
+// some to be left free.
+func cacheSpace(s gc.CacheSpace, root string) (gc.CacheSpace, error) {
 	if s.MinFree > 0 {
 		var free uint64
 		dir, err := windows.UTF16PtrFromString(root)

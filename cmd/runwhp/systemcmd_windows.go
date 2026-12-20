@@ -18,7 +18,8 @@ import (
 
 const systemUsage = `Usage:
   runwhp system df [-v] [--format FORMAT]         show the space the store takes, and what a prune would free
-  runwhp system prune [-a] [--volumes] [-f]       remove what nothing uses
+  runwhp system prune [-a] [--volumes] [-f] [--filter F]...
+                                                  remove what nothing uses, of what F passes
   runwhp system info [-f FORMAT]                  describe runwhp and its store (also: runwhp info)
   runwhp system events [flags]                    print what happens to containers (also: runwhp events)
 
@@ -289,14 +290,37 @@ func dfJSON(u *gc.Usage, rows []dfRow) any {
 func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs := newFlags("system prune", systemUsage)
 	var all, volumes, force bool
+	var filterArgs listFlag
 	fs.BoolVar(&all, "a", false, "")
 	fs.BoolVar(&all, "all", false, "")
 	fs.BoolVar(&volumes, "volumes", false, "")
 	fs.BoolVar(&force, "f", false, "")
 	fs.BoolVar(&force, "force", false, "")
+	fs.Var(&filterArgs, "filter", "")
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return 2
 	}
+	// Each prune reads the filters as Docker's daemon does for it.
+	m, err := cliFilters(filterArgs)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	if volumes && len(m["until"]) > 0 {
+		errorf(`The "until" filter is not supported with "--volumes"`)
+		return 1
+	}
+	kinds := map[pruneKind]gc.Filter{}
+	for _, k := range []pruneKind{kindContainers, kindNetworks, kindImages, kindVolumes, kindCache} {
+		if k == kindVolumes && !volumes {
+			continue
+		}
+		if kinds[k], err = pruneFilters(m, k, time.Now()); err != nil {
+			errorf("%v", err)
+			return 1
+		}
+	}
+	filtered := len(filterArgs) > 0
 	warning := []string{"This will remove:", "  - all stopped containers, and created ones, stopping their VMs", "  - all networks not used by at least one container"}
 	if all {
 		warning = append(warning, "  - all images without at least one container associated to them")
@@ -308,7 +332,9 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	} else {
 		warning = append(warning, "  - unused build cache")
 	}
-	warning = append(warning, "  - all kernels and emulators other than those this runwhp uses")
+	if !filtered {
+		warning = append(warning, "  - all kernels and emulators other than those this runwhp uses")
+	}
 	if volumes {
 		warning = append(warning, "  - all anonymous volumes not used by at least one container, and the data in them")
 	}
@@ -329,8 +355,8 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	defer release()
 
 	// Containers first, so that what they used can go too.
-	ids, freed, errs := pruneContainers(root)
-	nets, nerr := pruneNetworks(network.Open(root), gc.Filter{})
+	ids, freed, errs := pruneContainersWhere(root, kinds[kindContainers])
+	nets, nerr := pruneNetworks(network.Open(root), kinds[kindNetworks])
 	if nerr != nil {
 		errs = append(errs, nerr)
 	}
@@ -338,15 +364,15 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	if !ok {
 		return 1
 	}
-	p := u.Dangling()
-	if all {
-		p = u.Unused()
+	p := u.ImagePrune(all, kinds[kindImages])
+	// Kernels have neither labels nor Docker's ages: a filter leaves them.
+	if !filtered {
+		p.Kernels = u.OldKernels().Kernels
 	}
-	p.Kernels = u.OldKernels().Kernels
 	if volumes {
-		p.Volumes = u.UnusedVolumes(false).Volumes
+		p.Volumes = u.VolumePrune(false, kinds[kindVolumes]).Volumes
 	}
-	p = u.AndCache(p, all)
+	p = u.AndCache(p, all, kinds[kindCache])
 	r := u.Apply(p)
 	sweepStore(root, func(string, ...any) {})()
 

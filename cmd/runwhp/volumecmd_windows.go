@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/dockerfmt"
@@ -26,8 +27,9 @@ const volumeUsage = `Usage:
   runwhp volume inspect [-f FORMAT] NAME...       describe volumes as JSON, with runwhp's own
                                                   fields in Status
   runwhp volume rm NAME...                        remove volumes and everything in them
-  runwhp volume prune [-a] [-f]                   remove anonymous volumes no container uses;
-                                                  with -a, named ones too
+  runwhp volume prune [-a] [-f] [--filter F]...   remove anonymous volumes no container uses;
+                                                  with -a, named ones too; F as Docker's:
+                                                  label=K[=V], label!=K[=V]
 
 A volume is an ext4 file system in a sparse file in the store's volumes
 directory. Mount one with run -v NAME:PATH. A container alone on a volume
@@ -199,13 +201,29 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		return code
 	case "prune":
 		var all, force bool
+		var filterArgs listFlag
 		fs.BoolVar(&all, "a", false, "")
 		fs.BoolVar(&all, "all", false, "")
 		fs.BoolVar(&force, "f", false, "")
 		fs.BoolVar(&force, "force", false, "")
+		fs.Var(&filterArgs, "filter", "")
 		if fs.Parse(args) != nil || fs.NArg() > 0 {
 			return 2
 		}
+		// As Docker's CLI does, -a is an all=true filter.
+		m, err := cliFilters(filterArgs)
+		if err == nil && all {
+			m["all"] = append(m["all"], "true")
+		}
+		var f gc.Filter
+		if err == nil {
+			f, err = pruneFilters(m, kindVolumes, time.Now())
+		}
+		if err != nil {
+			errorf("%v", err)
+			return 1
+		}
+		all = len(m["all"]) > 0 && (m["all"][0] == "true" || m["all"][0] == "1")
 		warning := "This will remove the anonymous volumes no container uses, and all the data in them."
 		if all {
 			warning = "This will remove every volume no container uses, and all the data in them."
@@ -226,7 +244,7 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 			errorf("%v", err)
 			return 1
 		}
-		r := u.Apply(u.UnusedVolumes(all))
+		r := u.Apply(u.VolumePrune(all, f))
 		printSection(stdout, "Deleted Volumes:", r.Volumes)
 		fmt.Fprintf(stdout, "Total reclaimed space: %s\n", humanSize(r.Freed))
 		if printReport(r) > 0 {

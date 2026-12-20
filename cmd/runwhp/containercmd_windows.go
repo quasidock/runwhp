@@ -186,7 +186,8 @@ const containerUsage = `Usage:
   runwhp container rm [-f] [-v] CONTAINER...        remove containers (also: runwhp rm)
   runwhp container inspect [-f FORMAT] [-s] CONTAINER...
                                                     describe containers as Docker's inspect does
-  runwhp container prune [-f]                       remove stopped and created containers
+  runwhp container prune [-f] [--filter F]...       remove stopped and created containers, those F passes:
+                                                    until=TIME, label=K[=V], label!=K[=V]
   runwhp container pause CONTAINER...               freeze containers (also: runwhp pause)
   runwhp container unpause CONTAINER...             thaw them (also: runwhp unpause)
   runwhp container cp SRC DEST                      copy files out of or into a container (also: runwhp cp)
@@ -294,10 +295,16 @@ func cmdContainerInspect(args []string, stdout io.Writer) int {
 func cmdContainerPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs := newFlags("container prune", containerUsage)
 	var force bool
+	var filterArgs listFlag
 	fs.BoolVar(&force, "f", false, "")
 	fs.BoolVar(&force, "force", false, "")
+	fs.Var(&filterArgs, "filter", "")
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return 2
+	}
+	f, ok := cliPruneFilter(filterArgs, kindContainers)
+	if !ok {
+		return 1
 	}
 	if !force && !confirm(stdin, "This will remove all stopped containers, and created ones, stopping their VMs.") {
 		return 0
@@ -307,7 +314,7 @@ func cmdContainerPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 		errorf("%v", err)
 		return 1
 	}
-	ids, freed, errs := pruneContainers(root)
+	ids, freed, errs := pruneContainersWhere(root, f)
 	printSection(stdout, "Deleted Containers:", ids)
 	fmt.Fprintf(stdout, "Total reclaimed space: %s\n", humanSize(freed))
 	for _, err := range errs {

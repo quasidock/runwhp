@@ -695,7 +695,7 @@ func TestBuildCache(t *testing.T) {
 	}
 	// system prune -a: the image and every entry go, and with them every
 	// layer.
-	all := u.AndCache(u.Unused(), true)
+	all := u.AndCache(u.Unused(), true, Filter{})
 	if got := diffIDs(all.Layers); !slices.Equal(got, sorted(shared, only, gone)) || len(all.CacheVolumes) != 1 {
 		t.Errorf("system prune -a removes %q, %d volumes", got, len(all.CacheVolumes))
 	}
