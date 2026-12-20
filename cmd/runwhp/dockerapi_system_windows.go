@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/moby/moby/api/types/swarm"
@@ -21,7 +22,13 @@ import (
 )
 
 func (s *apiServer) getVersion(w http.ResponseWriter, _ *http.Request) error {
-	v := system.VersionResponse{
+	writeJSON(w, systemVersion())
+	return nil
+}
+
+// systemVersion is runwhp's version as Docker's Engine API gives its own.
+func systemVersion() system.VersionResponse {
+	return system.VersionResponse{
 		Platform:      system.PlatformInfo{Name: "runwhp"},
 		Version:       dockerapi.EngineRelease,
 		APIVersion:    dockerapi.APIVersion,
@@ -38,15 +45,22 @@ func (s *apiServer) getVersion(w http.ResponseWriter, _ *http.Request) error {
 				"ApiVersion": dockerapi.APIVersion, "MinAPIVersion": dockerapi.MinAPIVersion,
 				"GitCommit": gitCommit(), "GoVersion": runtime.Version(),
 				"Os": "linux", "Arch": "amd64", "KernelVersion": kernel.Default.Tag,
-				"Experimental": "false",
+				"Experimental": "false", "BuildTime": ansicTime(buildTime()),
 			},
 		}, {
 			Name: "runwhp", Version: versionString(),
 			Details: map[string]string{"Host": windowsVersion(), "Kernel": kernel.Default.Repository + ":" + kernel.Default.Tag},
 		}},
 	}
-	writeJSON(w, v)
-	return nil
+}
+
+// ansicTime is an RFC 3339 time as Docker's version shows when it was
+// built.
+func ansicTime(t string) string {
+	if p, err := time.Parse(time.RFC3339Nano, t); err == nil {
+		return p.Format(time.ANSIC)
+	}
+	return t
 }
 
 // windowsVersion is the host's Windows version, as ver prints it.
@@ -56,8 +70,15 @@ func windowsVersion() string {
 }
 
 func (s *apiServer) getInfo(w http.ResponseWriter, _ *http.Request) error {
+	writeJSON(w, systemInfo(s.root, s.eventListeners()))
+	return nil
+}
+
+// systemInfo is the store at root as Docker's Engine API describes its
+// daemon, with listeners following its events.
+func systemInfo(root string, listeners int) system.Info {
 	info := system.Info{
-		ID:                 "runwhp" + storeSuffix(s.root),
+		ID:                 "runwhp" + storeSuffix(root),
 		Driver:             "runwhp",
 		DriverStatus:       [][2]string{{"Layers", "ext4 images, one a layer, overlaid in each container's VM"}},
 		Plugins:            system.PluginsInfo{Volume: []string{"local"}, Network: []string{"bridge", "null"}, Log: []string{"local", "json-file", "none"}},
@@ -71,7 +92,7 @@ func (s *apiServer) getInfo(w http.ResponseWriter, _ *http.Request) error {
 		LoggingDriver:      container.LogDriverJSONFile,
 		CgroupDriver:       "none",
 		CgroupVersion:      "2",
-		NEventsListener:    s.eventListeners(),
+		NEventsListener:    listeners,
 		KernelVersion:      kernel.Default.Tag,
 		OperatingSystem:    "runwhp on " + windowsVersion(),
 		OSVersion:          windowsVersion(),
@@ -80,7 +101,7 @@ func (s *apiServer) getInfo(w http.ResponseWriter, _ *http.Request) error {
 		IndexServerAddress: "https://index.docker.io/v1/",
 		NCPU:               runtime.NumCPU(),
 		MemTotal:           int64(vm.MaxMemory()),
-		DockerRootDir:      s.root,
+		DockerRootDir:      root,
 		ServerVersion:      dockerapi.EngineRelease,
 		Runtimes:           map[string]system.RuntimeWithStatus{"runwhp": {}},
 		DefaultRuntime:     "runwhp",
@@ -97,7 +118,8 @@ func (s *apiServer) getInfo(w http.ResponseWriter, _ *http.Request) error {
 	}
 	info.Name, _ = os.Hostname()
 	info.HTTPProxy, info.HTTPSProxy, info.NoProxy = os.Getenv("HTTP_PROXY"), os.Getenv("HTTPS_PROXY"), os.Getenv("NO_PROXY")
-	if cs, err := s.listContainers(); err == nil {
+	if cs, err := container.Open(root).List(); err == nil {
+		cs = slices.DeleteFunc(cs, isBuilder)
 		info.Containers = len(cs)
 		for _, c := range cs {
 			switch {
@@ -110,7 +132,7 @@ func (s *apiServer) getInfo(w http.ResponseWriter, _ *http.Request) error {
 			}
 		}
 	}
-	if recs, err := image.Open(s.root).List(); err == nil {
+	if recs, err := image.Open(root).List(); err == nil {
 		ids := map[string]bool{}
 		for _, r := range recs {
 			if r.Image != nil && r.Complete {
@@ -119,6 +141,5 @@ func (s *apiServer) getInfo(w http.ResponseWriter, _ *http.Request) error {
 		}
 		info.Images = len(ids)
 	}
-	writeJSON(w, info)
-	return nil
+	return info
 }

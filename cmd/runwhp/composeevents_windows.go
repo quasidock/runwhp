@@ -29,12 +29,6 @@ Compose prints Docker's events.
       --until TIME   stop at TIME
 `
 
-// eventsPoll is how often compose events looks at the store: often enough
-// that an event shows within 300 ms, and no more, as each look reads every
-// container and tries the running ones' locks. A change undone within a
-// look, a pause and its unpause, is missed.
-const eventsPoll = 200 * time.Millisecond
-
 func (c *composeCtx) cmdEvents(args []string) int {
 	fs := composeFlags("events", composeEventsUsage)
 	asJSON := fs.Bool("json", false, "")

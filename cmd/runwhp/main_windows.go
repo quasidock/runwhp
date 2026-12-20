@@ -60,6 +60,9 @@ const usage = `Usage:
   runwhp network COMMAND                        create, list, inspect, connect and remove networks
   runwhp compose COMMAND                        run a compose.yaml's services, as docker compose does
   runwhp system df [-v]                         show the space the store takes
+  runwhp info [-f FORMAT]                       describe runwhp and its store, as Docker's info
+  runwhp version [-f FORMAT]                    print runwhp's version, as Docker's version
+  runwhp events [--since T] [-f F] [--format F] print what happens to containers, as Docker's events
   runwhp system prune [-a] [--volumes] [-f]     remove what nothing uses
   runwhp containerd [--address PIPE]            run a containerd of your own for nerdctl, through runwhp
   runwhp docker-api start|stop|status           serve Docker's Engine API, for the docker CLI and its kin
@@ -145,6 +148,12 @@ func realMain(args []string) int {
 		return cmdRm(args[1:], os.Stdout)
 	case "inspect":
 		return cmdInspect(args[1:], os.Stdout)
+	case "info":
+		return cmdInfo(args[1:], os.Stdout)
+	case "version":
+		return cmdVersion(args[1:], os.Stdout)
+	case "events":
+		return cmdEvents(args[1:], os.Stdout)
 	case "rename":
 		return cmdRename(args[1:])
 	case "port":
