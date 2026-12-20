@@ -131,8 +131,9 @@ Containers that outlive the command, in the background:
 .\out\runwhp.exe exec -it web sh
 .\out\runwhp.exe stop web
 .\out\runwhp.exe start web
-.\out\runwhp.exe list
-.\out\runwhp.exe delete -f web
+.\out\runwhp.exe ps -a
+.\out\runwhp.exe inspect -f '{{.State.Status}} {{.NetworkSettings.IPAddress}}' web
+.\out\runwhp.exe rm -f web
 .\out\runwhp.exe run --rm alpine:3.20 echo gone afterwards
 ```
 
@@ -142,8 +143,8 @@ Keeping the store small:
 .\out\runwhp.exe images
 .\out\runwhp.exe rmi python:3.12-slim
 .\out\runwhp.exe system df -v
-.\out\runwhp.exe container prune
-.\out\runwhp.exe system prune -a
+.\out\runwhp.exe container prune --filter until=24h
+.\out\runwhp.exe system prune -a --filter label!=keep
 ```
 
 Images in and out of the store:
@@ -220,10 +221,15 @@ A container's files:
 | `--group-add` | none | Another group for the container's process and every `exec`, whoever its user, by name or gid; repeatable |
 | `-m`, `--memory` | half this machine's memory | The container's memory, from `128m` up to this machine's memory. A guest takes only the memory it touches, and on runwhp's kernel boots on less and grows; see [Memory](#memory) |
 | `--cpus` | the host's, up to 4 | CPUs' worth of processor time, from `0.01` to the host's logical processors, at most 64: that many vCPUs, rounded up, and for a fraction a quota too. `--cpu-quota` and `--cpu-period` say it in microseconds |
+| `--cpuset-cpus` | any | Host CPUs the guest's vCPUs run on, `0-3,6` say, numbered from 0 across the host's processor groups: a vCPU for each, unless `--cpus` asks fewer. See **CPU sets** under [Capabilities and limits](#capabilities-and-limits) |
+| `--cpuset-mems` | any | NUMA nodes, checked against this machine's and refused with Docker's text if it has none so numbered; a guest's memory is not placed by node |
 | `--pids-limit` | none | How many processes and threads the container may have at once; `0` and `-1` are no limit |
 | `--hostname` | the ID's first 12 digits | Hostname, also in `/etc/hostname` and `/etc/hosts` |
+| `--domainname` | none | The container's domain name, which `hostname -d` and `domainname` print; `/etc/hosts` gives the container's address `HOSTNAME.DOMAIN HOSTNAME`, as Docker's does |
 | `--network`, `--net` | `user` | `user` gives the container a network of its own through runwhp; `none` leaves it only loopback; a network's name puts it on that network, with the containers there, as `name=NAME,alias=ALIAS,ip=ADDRESS` does with an alias and an address; repeatable for networks of the user's; `container:NAME` shares that container's network, in its guest. See **User-defined networks** and **Another container's network** under [Networking](#networking) |
 | `--network-alias` | | Another name for the container on its first network; repeatable |
+| `--link` | | `NAME[:ALIAS]`: ALIAS, or NAME without one, names container NAME for this container alone, on the networks of `network create`'s the two share; repeatable. Refused on runwhp's default network. See **Links** under [Networking](#user-defined-networks) |
+| `--mac-address` | from the address | The container's MAC address on its first network, as `02:00:00:aa:bb:cc`; `--network name=NAME,mac-address=MAC` gives another network's. A container's IPv6 link-local address follows it |
 | `--ip` | | The container's address on its first network |
 | `--ip6` | | The container's IPv6 address on its first network, one made with `--ipv6` |
 | `-p`, `--publish` | | `[IP:][HOSTPORT:]PORT[/tcp\|/udp]`: listen on the host and forward to the container's TCP or UDP port; repeatable. IP defaults to `RUNWHP_PUBLISH_ADDRESS`, `127.0.0.1` and `::1` unless set; without `HOSTPORT`, or with `0`, any free port is taken, which `port` shows |
@@ -236,6 +242,7 @@ A container's files:
 | `-v`, `--volume` | | `HOSTPATH:PATH[:ro][,delegated]`: bind a host directory or file at `PATH`; a missing `HOSTPATH` is made as a directory, and `delegated` lets the guest cache writes; see [Delegated mounts](#delegated-mounts). `NAME:PATH[:ro][,nocopy]`: mount the named volume `NAME`, made if missing. `PATH` alone: an anonymous volume, removed with the container. Repeatable. See [Host files](#host-files) and [Volumes](#volumes) |
 | `--mount` | | Docker's long form of `-v` and `--tmpfs`: `type=bind,source=HOSTPATH,target=PATH[,readonly][,consistency=delegated]`, where `HOSTPATH` must exist; `type=volume[,source=NAME],target=PATH[,readonly][,volume-nocopy][,volume-opt=size=SIZE]`; `type=tmpfs,target=PATH[,tmpfs-size=SIZE][,tmpfs-mode=MODE]` |
 | `--tmpfs` | | `PATH[:OPTIONS]`: mount a tmpfs, `noexec`, `nosuid` and `nodev` unless the options say `exec`, `suid` or `dev`; repeatable. See [Volumes](#volumes) |
+| `--volumes-from` | | `CONTAINER[:ro\|:rw]`: mount CONTAINER's bind mounts and volumes where it mounts them, all read-only with `:ro`; not its tmpfs. `-v` and `--mount` win at the same path; repeatable. See **Another container's volumes** under [Volumes](#volumes) |
 | `--storage-opt` | `size=64g` | `size=SIZE`: how large the container's writable layer may grow, `1g` to `16t`. See [Storage](#storage) |
 | `--pull` | `missing` | When to pull the image: `missing`, `always` or `never`. `never` also keeps runwhp from fetching its kernel |
 | `--platform` | the image's, or `DOCKER_DEFAULT_PLATFORM` | The image's platform, such as `linux/arm64`; see [Other platforms](#other-platforms) |
@@ -298,17 +305,47 @@ its ID, its name, or any unique prefix of its ID.
 | `kill [-a] CONTAINER [SIGNAL]` | Send a signal, by name or number, to the container's process, or with `-a` to every process in it. The default is SIGTERM, as with runc; Docker's `kill` sends SIGKILL. A created container ends without starting |
 | `exec [-i] [-t] [-d] [-e] [-w] [-u] [--privileged] CONTAINER COMMAND...` | Run another command in a running container, in its PID and mount namespaces, held to the container's capabilities and limits; `--privileged` gives it every capability |
 | `logs [-f] [-t] [-n N] [--since TIME] [--until TIME] CONTAINER` | Print a container's output as its log holds it: `-t` with the time each line was written, `-n` the last N lines, `--since` and `--until` the lines written in a window, given as a date and time, Unix seconds, or a duration before now such as `10m` |
-| `list [-q] [-f FILTER]... [--format table\|json]` | List containers, newest first, or those that match Docker's filters; see **Labels and filters** below |
+| `ps [-a] [-q] [-n N] [-l] [-s] [--no-trunc] [-f FILTER]... [--format FORMAT]` | List running containers, or with `-a` every one, newest first, as Docker's `ps` lists them; `container ls` too. See **Docker's output** and **Labels and filters** below |
+| `list [-q] [-f FILTER]... [--format table\|json]` | List every container, newest first, in runwhp's own table, with runc's states, or those that match Docker's filters |
+| `inspect [--type TYPE] [-f FORMAT] [-s] NAME...` | Describe containers, images, volumes and networks as JSON, in Docker's shapes, looking each name up as Docker does: a container first, then an image, a network and a volume. `-f` is a Go template, `-s` adds a container's sizes; `container inspect` too |
 | `state CONTAINER` | Describe a container as JSON: runc's fields (`ociVersion`, `id`, `status`, `pid`, `bundle`), then runwhp's own |
-| `stats [--no-stream] [--format table\|json] [CONTAINER...]` | Show what running containers use, every second until Ctrl+C, or once with `--no-stream`; see [Memory](#memory) |
+| `stats [-a] [--no-stream] [--no-trunc] [--format FORMAT] [CONTAINER...]` | Show what running containers use, or with `-a` every one, every second until Ctrl+C, or once with `--no-stream`; see [Memory](#memory) |
 | `top CONTAINER [-ef\|aux]` | List a running or paused container's processes, as `ps -ef` or `ps aux` shows them, with the guest's PIDs: every process in the guest but runwhp's init, from the `/proc` init holds, so an image needs no `ps` |
 | `port CONTAINER [PORT]` | List a running container's published ports as they were bound, or where one is |
-| `delete [-f] [-v] CONTAINER...` | Remove containers, with their writable layers and logs, and with `-v` their anonymous volumes, which otherwise stay until `volume prune`. A running one needs `-f`, which kills it first |
+| `rm [-f] [-v] [-l] CONTAINER...` | Remove containers, printing each name as Docker's `rm` does, with their writable layers and logs, and with `-v` their anonymous volumes, which otherwise stay until `volume prune`. A running one needs `-f`, which kills it first. runwhp's links go with their container, so `-l` answers as Docker 29's does for links on its user-defined networks; `container rm` too |
+| `delete [-f] [-v] CONTAINER...` | `rm`, as runc names it, printing nothing |
 | `rename CONTAINER NAME` | Rename a container |
-| `update [--restart POLICY] [--cpus N] [--pids-limit N] [-m SIZE] CONTAINER...` | Change containers' restart policy, CPUs, pids limit and memory; see **Restarting** and [Capabilities and limits](#capabilities-and-limits) |
+| `update [--restart POLICY] [--cpus N] [--cpuset-cpus LIST] [--pids-limit N] [-m SIZE] CONTAINER...` | Change containers' restart policy, CPUs, CPU set, pids limit and memory; see **Restarting** and [Capabilities and limits](#capabilities-and-limits) |
+| `info [-f FORMAT]`, `version [-f FORMAT]` | Describe runwhp and its store, as Docker's `info` and `version` do, with runwhp's own lines where Docker has none; `system info` too |
+| `events [--since TIME] [--until TIME] [-f FILTER]... [--format FORMAT]` | Print containers' create, start, die, pause, unpause, rename, health and destroy events, as Docker's `events` prints them, until Ctrl+C or `--until`; `--since` replays them from the containers' states; `system events` too |
 
 A container made without `--name` gets one, an adjective and a noun, as
 Docker's do: `brisk_heron`.
+
+**Docker's output.** Since iteration 54, the commands that have Docker's
+names print what Docker 29's CLI prints, byte for byte where the store
+holds the same: `ps`, `rm`, `inspect`, `images`, `stats`, `network ls`,
+`volume ls`, `system df`, `info`, `version` and `events`, and the
+`container`, `image`, `network`, `volume` and `system` groups' commands.
+`--format` takes `table`, Docker's default; `json`, a JSON object a line,
+as Docker's; `table TEMPLATE`; or any other Go template, with Docker's
+fields and functions (`json`, `join`, `split`, `upper`, `lower`,
+`title`, `truncate`, `pad`), and Docker's texts and exit codes for an
+error in one. `inspect`'s are runwhp's Engine API's shapes. runwhp's own
+fields stay as extra template fields: `images`' `.Pulled` and
+`.Complete`, `system df`'s Kernels line. `list` and `state` keep runwhp's
+own shapes and runc's states, for scripts that read them. Short flags
+combine, as Docker's CLI takes them: `ps -aq`, `run -dit`, `logs -fn 10`.
+Scripts that read the old `images`, `network ls`, `volume ls`, `stats` or
+`system df` tables, or `runwhp image inspect`'s runwhp-only fields, read
+`--format json` or a template instead.
+
+```powershell
+.\out\runwhp.exe ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+.\out\runwhp.exe images --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+.\out\runwhp.exe inspect -f '{{json .Config.Labels}}' web
+.\out\runwhp.exe events --since 10m --filter event=die --format '{{.Actor.Attributes.name}} {{.Actor.Attributes.exitCode}}'
+```
 
 A created container's VM is booted as it is made, which takes its volumes'
 disks, its published ports and its addresses. If a running container has one
@@ -548,24 +585,29 @@ which runwhp's has.
 
 **Labels and filters.** A container has its image's labels, with
 `--label-file`'s and `--label`'s over them, as Docker gives it; `state`
-shows them, and `commit` writes them into the image. `list -f` takes
-Docker's container filters: `id` (a prefix), `name` (a regular
+shows them, and `commit` writes them into the image. `ps -f` and `list -f`
+take Docker's container filters: `id` (a prefix), `name` (a regular
 expression), `label` (`KEY` or `KEY=VALUE`), `status` (`created`,
 `running`, `paused`, `restarting`, `exited`), `health` (`starting`,
 `healthy`, `unhealthy`, `none`), `network`, `ancestor` (the image, by name
-or ID), `exited` (an exit code) and `volume`. A key given more than once
-matches any of its values, except `label`, which must match every one, and
-every key given must match.
+or ID), `exited` (an exit code), `volume`, `before` and `since` (a
+container, by name or whole ID: those made before or after it),
+`publish` and `expose` (`PORT[/PROTO]` or a range, `8000-8080/udp` say:
+running containers that publish or expose one, as Docker's match), and
+`is-task` (`false` matches every container, `true` none, as Docker's
+without a swarm). A key given more than once matches any of its values,
+except `label`, which must match every one, and every key given must
+match.
 
 ```powershell
 .\out\runwhp.exe run -d --label tier=back --name api mine/api:1
-.\out\runwhp.exe list -f label=tier=back -f status=running
+.\out\runwhp.exe ps -f label=tier=back -f publish=8080
 ```
 
 **Removing.** `--rm` removes a container when it stops, however it stops,
 and such a container cannot be started again, nor given `--restart`. Other containers stay until
-`delete`; in Git Bash, `runwhp delete $(runwhp list -q)` removes every one
-that is not running.
+`rm`; in Git Bash, `runwhp rm $(runwhp ps -aq -f status=exited)` removes
+every one that has exited.
 
 ### Capabilities and limits
 
@@ -659,7 +701,25 @@ container's processes together 1.5 CPUs' worth of time, as `cpu.max` on
 their cgroup. `--pids-limit` is `pids.max` there. A kernel of yours without the
 cgroup controller for one fails the start.
 
-**Changing them.** `update --cpus` and `update --pids-limit` change a running or
+**CPU sets.** `--cpuset-cpus 2,5` gives the guest a vCPU for each CPU
+named, 2 here, unless `--cpus` asks fewer, and has Windows run each vCPU's
+thread on those CPUs alone, as Docker's cpuset has the container's
+processes run on them; `nproc` in the container counts the vCPUs. Two
+spinning vCPUs so pinned keep CPUs 2 and 5 busy, and the host's others at
+their idle load. CPUs are numbered as Linux numbers a machine's, from 0,
+across the host's processor groups in order; Docker's texts refuse one the
+host does not have. Only the vCPUs are pinned: the threads of the
+container's runwhp that serve its disks and network run anywhere, where
+Docker's cpuset holds every process of the container. In the guest the
+vCPUs are numbered from 0, so the container's `cpuset.cpus` does not name
+the host's CPUs, and `cpuset.cpus.effective` is not there. `update
+--cpuset-cpus` repins a running container's vCPUs at once: a set smaller
+than they are also narrows the container's cgroup to as many vCPUs, and a
+larger one lets them run on any CPU of it, keeping the VM's count until
+the container starts again. A container on another's network shares its
+guest, and its CPU set is refused.
+
+**Changing them.** `update --cpus`, `update --cpuset-cpus` and `update --pids-limit` change a running or
 paused container at once, and `update --memory` one whose guest grows, on
 runwhp's own kernel and not privileged; see [Memory](#memory). More CPUs
 than its VM has, and the memory of another container, change a stopped or a
@@ -851,17 +911,18 @@ other, by name, alias or address, as on a Docker network:
 | Command | |
 | --- | --- |
 | `network create [OPTIONS] NAME` | Make a network, and print its ID. Options, as Docker's: `--subnet`, `--gateway`, `--ip-range`, `--aux-address NAME=IP`, `--ipv6`, `--ipv4=false`, `--internal`, `-o`/`--opt`, `--label`, `--ipam-opt` |
-| `network ls [-q] [--no-trunc] [-f FILTER]...` | List networks: the user's, and the built-in `user`, `host` and `none`; or those that match `name`, `id`, `label`, `driver` or `type` (`custom` or `builtin`) |
-| `network inspect NETWORK...` | Describe networks as JSON, in the shape of `docker network inspect`, with the containers running on them |
+| `network ls [-q] [--no-trunc] [-f FILTER]... [--format FORMAT]` | List networks, as Docker's `network ls`: the user's, and the built-in `user`, `host` and `none`; or those that match `name`, `id`, `label`, `driver` or `type` (`custom` or `builtin`) |
+| `network inspect [-f FORMAT] NETWORK...` | Describe networks as JSON, in the shape of `docker network inspect`, with the containers running on them |
 | `network rm NETWORK...` | Remove networks no container is running on |
-| `network prune [-f]` | Remove every network no container is running on; `system prune` does too |
-| `network connect [--alias NAME]... [--ip ADDRESS] [--ip6 ADDRESS] NETWORK CONTAINER` | Put a container on a network, at once if it runs |
+| `network prune [-f] [--filter FILTER]...` | Remove every network no container is running on, or those of them that match `until`, `label` and `label!`; `system prune` does too |
+| `network connect [--alias NAME]... [--link NAME[:ALIAS]]... [--ip ADDRESS] [--ip6 ADDRESS] NETWORK CONTAINER` | Put a container on a network, at once if it runs |
 | `network disconnect NETWORK CONTAINER` | Take a container off a network, at once if it runs |
 
 `run` and `create` take `--network NAME` more than once, Docker's long
-form `--network name=NAME,alias=ALIAS,ip=ADDRESS,ip6=ADDRESS`, and
-`--network-alias`, `--ip` and `--ip6`, which go with the first network
-named. `bridge` and `default`
+form `--network name=NAME,alias=ALIAS,ip=ADDRESS,ip6=ADDRESS,mac-address=MAC,link=NAME:ALIAS`, and
+`--network-alias`, `--ip`, `--ip6`, `--mac-address` and `--link`, which go with the first network
+named. Network names are letters, digits, `_`, `.` and `-`, starting with
+a letter or digit, one character or more, as Docker's. `bridge` and `default`
 are other names for `user`; a container is on `user` or `none`, or on
 networks of the user's, not both.
 
@@ -874,7 +935,11 @@ the first address of `--ip-range`, or of the subnet. A container leases
 the lowest free address of the range, or the subnet, past the gateway and
 `--aux-address`'s, as its VM boots, and gives it back as it stops, as
 Docker hands addresses out, unless `--ip` asked for one anywhere in the
-subnet; its MAC address is `02:42` and its address, as Docker's were. A
+subnet; its MAC address is `02:42` and its address, as Docker's were, or
+`--mac-address`'s, which any unicast address may be, as with Docker; peers
+find it by ARP and neighbour discovery, and its link-local address
+follows it. Two containers on one network may not have one MAC, which
+Docker allows. A
 container on more than one network has an interface on each, `eth0` for
 the network whose name sorts first, and the others after it, or as
 each network's `com.docker.network.container_iface_prefix` names them;
@@ -958,6 +1023,22 @@ iptables, so that the container may serve port 53 itself and its own
 iptables rules, Docker in Docker's included, leave the table alone. On a
 kernel without nftables' NAT, resolv.conf names the gateway instead. The
 host is `host-gateway`, `10.0.2.2`, on every network.
+
+**Links.** `--link db:database` has the name `database` resolve to the
+container `db`, for this container alone, on a network the two share, as
+Docker's links do on its user-defined networks: other containers on the
+network do not see it, and it resolves whenever `db` runs there, from
+its address then, so a link to a container that is missing or stopped is
+taken and resolves once it runs, as with Docker. `inspect` gives it under
+the network, `NetworkSettings.Networks.NAME.Links`, as Docker's, and goes with the
+container. The Engine API's
+`HostConfig.Links` and an endpoint's `Links`, Docker Compose's `links`,
+`external_links` and the links its `compose run` gives a one-off
+container while its service runs, and runwhp compose's, take them. On
+runwhp's default network, where each container is alone behind its own
+address, a link is refused, pointing to `network create`; Docker's
+default bridge still takes them, with a deprecation warning, and gives
+them in `/etc/hosts`.
 
 **How frames move.** A network has no switch. Each container's runwhp
 routes its guest's frames for the others on the network straight to their
@@ -1560,7 +1641,27 @@ which the container gets as a disk of its own.
   `disk.ext4` on a directory.
 
 `-v PATH` alone, or `--mount type=volume` without a source, makes an
-**anonymous volume**, and so does each `VOLUME` of the image that nothing is
+**Another container's volumes.** `--volumes-from SRC` mounts what SRC
+mounts, where it mounts it: its bind mounts, read-only ones staying
+read-only, its named and anonymous volumes, and its sockets and pipes, but
+not its tmpfs, as Docker's does. `:ro` makes them all read-only, `:rw`
+keeps SRC's modes; `-v` and `--mount` at the same path win, and a chain of
+them works. `inspect` gives SRC in `HostConfig.VolumesFrom`, and the
+copies in `Mounts`. The data-container pattern works:
+
+```powershell
+.\out\runwhp.exe create -v /data --name data alpine:3.20
+.\out\runwhp.exe run --rm --volumes-from data alpine:3.20 sh -c 'echo hi > /data/x'
+```
+
+A volume SRC uses alone is SRC's guest's disk. If SRC is created and
+never started, the volume becomes shared, and SRC's waiting VM boots again
+onto the volume's server; if SRC runs, the start is refused, naming SRC,
+and the volume is shared from SRC's next start: restart it and try again.
+Docker shares it at once. A `--rm` container's anonymous volumes are
+directories in its writable layer, and refused. Compose's `volumes_from`,
+with a service or `container:NAME`, takes them too.
+
 mounted on: a volume as any other, filled from the image in the same way,
 with 64 hexadecimal digits for a name. `postgres` or `redis` run without
 `-v` keeps its data there. Under a bind mount, as in
@@ -1593,10 +1694,10 @@ takes them. What it holds counts against `--memory`.
 | `runwhp volume` | |
 | --- | --- |
 | `create [--opt size=SIZE] [--opt shared=true] [NAME]` | Make a volume, from `1g` to `16t`; without a name, an anonymous one; shared from the start with `shared=true` |
-| `ls [-q]` | List volumes with their size, what they take on disk and whether they are shared |
-| `inspect NAME...` | Describe volumes as JSON, saying whether a container is using them, whether they are shared, and which containers their servers serve |
+| `ls [-q] [-f FILTER]... [--format FORMAT]` | List volumes, as Docker's `volume ls` does, or those that match `name`, `label`, `driver` or `dangling` |
+| `inspect [-f FORMAT] NAME...` | Describe volumes as JSON, in Docker's shape, with runwhp's own fields in `Status`: the size limit (`Size`), what it takes on disk (`OnDisk`), whether a container is using it (`InUse`), whether it is shared (`Shared`), and the containers its server serves (`Containers`) |
 | `rm NAME...` | Remove volumes and all they hold |
-| `prune [-a] [-f]` | Remove the anonymous volumes no container uses, or with `-a` every volume none uses, after asking unless `-f` |
+| `prune [-a] [-f] [--filter FILTER]...` | Remove the anonymous volumes no container uses, or with `-a` every volume none uses, or those of them that match `label` and `label!`, after asking unless `-f` |
 
 #### Shared volumes
 
@@ -1705,7 +1806,22 @@ removed, and so do containers, unless run with `--rm`, and volumes.
 `runwhp images` lists the images, `rmi` removes them, `system df` shows
 what everything takes and what pruning would free, and the prunes remove
 what nothing uses. Every prune asks before it removes anything, unless
-given `-f`.
+given `-f`, and prints what it removed as Docker's prunes print it.
+
+- **Filters.** `--filter`, repeatable, keeps a prune to what matches, with
+  Docker's keys, texts and refusals. `until=TIME`, a date and time (local
+  without a zone), Unix seconds or a duration before now such as `24h`,
+  keeps containers, images, networks and build cache made before then:
+  an image by its `Created`, as Docker's classic store compares it.
+  `label=KEY`, `label=KEY=VALUE`, `label!=KEY` and `label!=KEY=VALUE` take
+  containers, images, networks and volumes by their labels; volumes take
+  no `until`, as Docker's do. `system prune` gives each kind the filters
+  it takes, refuses `until` with `--volumes` as Docker does, and removes
+  no kernels when filtered. A filtered image prune removes only the
+  layers of the images it removes, not every layer nothing lists;
+  `builder prune` takes `--keep-storage` (`--reserved-space`),
+  `--max-used-space` and `--min-free-space`, freeing the cache used
+  longest ago first.
 
 - **What keeps a layer.** Images share layers, and so do the containers
   made from them. A layer stays while an image record or a container lists
@@ -1741,13 +1857,14 @@ given `-f`.
 
 | Command | |
 | --- | --- |
-| `images [-q] [--digests] [--format table\|json] [REPOSITORY[:TAG]]` | List images, newest first; `image ls` too |
-| `image inspect IMAGE...` | Describe images as JSON, in the shape of `docker image inspect`, with the containers made from them |
+| `images [-a] [-q] [--digests] [--no-trunc] [-f FILTER]... [--format FORMAT] [REPOSITORY[:TAG]]` | List images, newest first, as Docker 29's `images` does: by default its newer view, a row a name with its disk use, and with `--format table`, `-q`, `--digests` or `--no-trunc` its older table. `-f` takes `reference`, `dangling`, `label`, `before`, `since` and `until`; `image ls` too |
+| `image inspect [-f FORMAT] IMAGE...` | Describe images as JSON, in the shape of `docker image inspect` |
 | `rmi [-f] IMAGE...` | Remove images, by reference, ID or ID prefix, and their layers nothing else lists. Without `-f`, refuses an image a container was made from, and an ID several references name; `image rm` too |
-| `image prune [-a] [-f]` | Remove dangling images and layers, or with `-a` every image no container uses |
-| `container prune [-f]` | Remove stopped and created containers. `container ls` and `container rm` are `list` and `delete` |
-| `system df [-v] [--format table\|json]` | Show what images, containers, volumes and kernels take, and what pruning would free; with `-v`, each of them |
-| `system prune [-a] [--volumes] [-f]` | Remove stopped and created containers, dangling images (with `-a`, unused ones), old kernels, temporary files, and with `--volumes` unused anonymous volumes |
+| `image prune [-a] [-f] [--filter FILTER]...` | Remove dangling images and layers, or with `-a` every image no container uses, of those that match |
+| `container prune [-f] [--filter FILTER]...` | Remove stopped and created containers, of those that match |
+| `builder prune [-a] [-f] [--filter FILTER]... [--keep-storage SIZE]` | Remove build cache no image uses, or with `-a` all of it, of what matches, or until what is left fits |
+| `system df [-v] [--format FORMAT]` | Show what images, containers, volumes and kernels take, and what pruning would free, as Docker's `system df` with a Kernels line; with `-v`, each of them |
+| `system prune [-a] [--volumes] [-f] [--filter FILTER]...` | Remove stopped and created containers, networks no container runs on, dangling images (with `-a`, unused ones), old kernels, temporary files, build cache, and with `--volumes` unused anonymous volumes |
 
 ### Images in and out
 
@@ -2094,7 +2211,7 @@ project `publish` pushed; see **Publishing projects**.
 | `watch [--no-up] [--prune] [--quiet] [SERVICE...]` | `up -d` the services, unless `--no-up`, then act on their `develop.watch` rules as files change; see **Watching for changes** |
 | `down [-v] [--rmi local\|all] [--remove-orphans] [-t S]` | Stop the containers, dependents first, and remove them and the networks the project made; `-v` its volumes and its containers' anonymous ones too, `--rmi` its images |
 | `create`, `start`, `stop [-t S]`, `restart [-t S]`, `kill [-s SIG]`, `pause`, `unpause`, `rm [-f] [-s] [-v]` | As their Docker Compose namesakes, on the services named or all. `restart` restarts service by service in dependency order, with the services that depend on those named with `restart: true`, as Docker Compose's; `start` and `stop` take the services in a named one's network too, as below |
-| `ps [-a] [-q] [--services] [--status S] [--format table\|json] [SERVICE...]` | List the project's containers, running ones without `-a` |
+| `ps [-a] [-q] [--services] [--status S] [--no-trunc] [--format FORMAT] [SERVICE...]` | List the project's containers, running ones without `-a`; `--format` is `table`, `json` or a Go template, as Docker Compose's |
 | `logs [-f] [-t] [-n N] [--since T] [--until T] [--index N] [--no-color] [--no-log-prefix] [SERVICE...]` | Print their output, each line after its container's name |
 | `exec [-d] [-T] [-e] [-u] [-w] [--index N] SERVICE COMMAND...` | Run a command in a service's running container, with a terminal when stdin is a console, unless `-T` |
 | `run [--rm] [-d] [-T] [--no-deps] [--build] [--name N] [--entrypoint E] [-e] [-l] [-u] [-w] [-v] [-p] [-P] SERVICE [COMMAND...]` | Start what the service depends on, then run a one-off container of it, `PROJECT-SERVICE-run-HEX`, in the foreground, or in the background with `-d` |
@@ -2102,11 +2219,11 @@ project `publish` pushed; see **Publishing projects**.
 | `pull [SERVICE...]`, `push [SERVICE...]` | Pull the services' images, four at a time; push those built for them |
 | `config [-q] [--services] [--volumes] [--networks] [--images] [--format yaml\|json]` | Print the project as compose-go reads it |
 | `scale [--no-deps] SERVICE=N...` | `up -d` those services alone with as many replicas, and what they depend on unless `--no-deps`, the other services' containers left as they are |
-| `top [SERVICE...]`, `stats [-a] [--no-stream] [--no-trunc] [--aggregate] [--all-projects] [--format table\|json] [SERVICE]` | As `top` and `stats` on the services' running containers, or all with `-a`; `--aggregate` sums each project, `--all-projects` takes every project's |
+| `top [SERVICE...]`, `stats [-a] [--no-stream] [--no-trunc] [--aggregate] [--all-projects] [--format FORMAT] [SERVICE]` | As `top` and `stats` on the services' running containers, or all with `-a`; `--aggregate` sums each project, `--all-projects` takes every project's |
 | `cp [-a] [-L] [--all] [--index N] SERVICE:SRC DEST`, `cp ... SRC\|- SERVICE:DEST` | As `cp`: from a service's container, its first unless `--index`; to every one of its containers unless `--index`, one-offs too with `--all` |
 | `attach [--index N] [--detach-keys K] [--no-stdin] [--sig-proxy=false] SERVICE`, `export [--index N] [-o FILE] SERVICE`, `commit [--index N] [-a] [-c] [-m] [-p] SERVICE [REPO[:TAG]]` | As `attach`, `export` and `commit` on one of the service's containers |
 | `wait [--down-project] SERVICE...` | Wait for the services' containers to stop and print each one's exit code; with `--down-project`, `down` the project once the first stops, and exit with its code |
-| `volumes [-q] [--format table\|json] [SERVICE...]` | List the project's volumes, or those the services' containers mount |
+| `volumes [-q] [--format FORMAT] [SERVICE...]` | List the project's volumes, or those the services' containers mount |
 | `events [--json] [--since T] [--until T] [SERVICE...]` | Follow the project's containers' create, start, die, pause, unpause, rename, health and destroy events, as Docker Compose prints them; `--since` replays them from the containers' states, `--until` ends |
 | `publish [--with-env] [--resolve-image-digests] [--oci-version 1.0\|1.1] [--app] [-y] REPO[:TAG]` | Push the project to a registry as an OCI artifact; see **Publishing projects** |
 | `images`, `port SERVICE PORT`, `ls [-a] [-q]`, `version` | As Docker Compose's |
@@ -2201,9 +2318,9 @@ which Docker Compose's do not.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` (as aliases), `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add`, `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `init`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
-| Refused, before anything is made | `network_mode` other than `none`, `bridge`, `host`, `service:` and `container:`; `devices`, `gpus`, `volumes_from`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
-| Ignored, with a warning | AppArmor profiles in `security_opt`, `userns_mode`, the `oom_*`, the CPU shares, sets and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `domainname`, `mac_address`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` and `external_links` (as `--link`), `volumes_from` (a service's first container, or `container:NAME`), `mac_address`, a network's `mac_address`, `cpuset`, `domainname`, `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add`, `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `init`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
+| Refused, before anything is made | `network_mode` other than `none`, `bridge`, `host`, `service:` and `container:`; `devices`, `gpus`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
+| Ignored, with a warning | AppArmor profiles in `security_opt`, `userns_mode`, the `oom_*`, the CPU shares and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
 `--module`, and with half this machine's memory and up to 4 vCPUs unless a
@@ -2271,8 +2388,8 @@ prints a create's warnings:
 
 | | |
 | --- | --- |
-| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network, and `host` the [host network](#host-network)) with `--network-alias`, `--ip` and `--ip6`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--link`, `--volumes-from`, volume drivers, `--cpuset-*`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--mac-address`, `--domainname`, `--link-local-ip`, relative bind paths |
+| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `--domainname`, `--link` and an endpoint's `Links` on a user-defined network, `--volumes-from`, `--mac-address` (`Config.MacAddress` and an endpoint's `MacAddress`), `--cpuset-cpus` and `--cpuset-mems`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network, and `host` the [host network](#host-network)) with `--network-alias`, `--ip` and `--ip6`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, CPU set, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
+| Refused | `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--link` on runwhp's default network, volume drivers, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--link-local-ip`, relative bind paths |
 | Warned of | `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI

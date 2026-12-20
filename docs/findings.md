@@ -2106,3 +2106,75 @@
   against 30.6 to 31.5 s, and delete 0.7 s against 1.3 s. Loading
   kindest/node into WSL's Docker grew its virtual disk by 2.4 GB, which
   WSL does not give back.
+- **Docker 29's links live on the endpoint.** On a user-defined network
+  `--link db:dbal` lands in `NetworkSettings.Networks.NET.Links` as
+  `db:dbal`, and `HostConfig.Links` stays null. Docker checks no target at
+  create or start: a missing or stopped one is taken, and the alias
+  resolves once the target runs on a network the two share. On the
+  default bridge the CLI warns that links are deprecated, and the link is
+  a line of `/etc/hosts`; Docker 29 sets no environment variables for it.
+  `rm --link` of a link on a user-defined network answers "No such
+  container" for `app/alias`, and "Conflict, cannot remove the default
+  link name of the container" for a name alone.
+- **Docker Compose 5 sends links of its own.** `compose run` while its
+  service runs gives the one-off container links to the service's
+  containers, so the service's name resolves in it, and its container's
+  name; a runtime that refuses `HostConfig.Links` fails `compose run`
+  there.
+- **Docker 29's `images` has a new default view**, even to a pipe:
+  `IMAGE`, `ID`, `DISK USAGE`, `CONTENT SIZE` and `EXTRA`, a row a name,
+  sorted. `--format table`, `--digests` and `--no-trunc` give the older
+  table, and templates the older fields; `.VirtualSize` is gone. Within an
+  image of several repositories, the CLI orders the rows by a Go map's
+  iteration, so their order changes from run to run.
+- **Docker 29's filters.** `publish` and `expose` match running containers
+  only. `before` and `since` take a name or a whole ID, not a short one.
+  `until` takes a duration, a timestamp, local without a zone, or Unix
+  seconds; volume prune refuses it, and `system prune --volumes` with it
+  stops before anything is removed. Events' CLI ignores filter keys it
+  does not know, and buildx's prune ignores unknown filters, where the
+  Engine API refuses them. In WSL, a `system prune --filter label=...`
+  did not keep buildx's prune to the label, and removed 9.6 GB of build
+  cache that was not the test's.
+- **Docker's template errors.** A template that fails to parse exits 64,
+  with "template parsing error:" for `info` and `version` and "Error
+  parsing format:" for `events`; one that fails to execute exits 1, naming
+  the formatter's Go type, `*formatter.ContainerContext` say. `events`'
+  `.Status`, `.ID` and `.From` are gone in Docker 29. `inspect` runs
+  templates over JSON decoded into a map, so a missing field reads "map
+  has no entry for key".
+- **`--volumes-from` in Docker** copies binds, read-only ones staying so
+  even with `:rw`, named and anonymous volumes and socket binds, but not
+  tmpfs; `:ro` makes all read-only, and `-v` at the same path wins. A
+  running source and a `--rm` source are both taken. In runwhp, the
+  volume claim already shared a volume a created container's waiting VM
+  held, and refused one a running container held, with a hint to restart
+  it: the data-container pattern needed no new code.
+- **WHP's scheduler honours a vCPU thread's affinity.** Two spinning vCPUs
+  whose threads had CPUs 2 and 5 kept those at 100 %, and the host's other
+  CPUs at their idle load; six vCPUs of three guests on one CPU kept time,
+  with no soft lockups, and stopped cleanly. The boot processor runs on
+  the caller's thread and the others on locked goroutines, which go back
+  to Go's pool when unlocked, so their old affinity is put back first.
+- **A MAC of the user's own needs one change in the router.** Peers,
+  ARP and neighbour answers, the directory's lookup by MAC and link-local
+  addresses all followed the endpoint's MAC already; only the drop of
+  frames to MACs other than `02:42`'s assumed every MAC was derived.
+- **A killed process's handles outlive its end.** After `Wait` returns
+  for a runwhp killed with `TerminateProcess`, its exclusive lock file
+  stayed open for up to 1 ms on an idle machine, and in 2 of 20 tries
+  something else, likely Defender as the handle closed, held it for half
+  a millisecond after that. A `list` that probed the lock once took the
+  container for running.
+- **The BPF verifier gives up on a pending signal.** `BPF_PROG_LOAD`
+  returns EAGAIN when a signal is pending as the verifier works, and Go's
+  runtime preempts goroutines with SIGURG, the more often the more CPUs are
+  busy: in a guest of 16 vCPUs, BuildKit's host-network step failed to
+  load runwhp's programs. libbpf and cilium/ebpf load again; with SIGURG
+  sent every 50 us, 200 loads in a row succeed when tried again for up to
+  2 s, and the first fails without.
+- **Docker's templates cost size, not time.** runwhp's binary grew from
+  28.7 to 34.5 MB with `text/template`, as the linker keeps every
+  exported method of a type a template may reach; `inittrace` showed the
+  template packages' init at 0 ms, and `run` and `exec` within about a
+  millisecond of iteration 53's.

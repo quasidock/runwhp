@@ -1,5 +1,24 @@
 # Status
 
+- **Iteration 54** (2026-12-21): CLI and API parity. Prunes take
+  Docker's filters, `until` and `label`, through the Engine API and
+  runwhp's own `--filter`, so `docker system prune --filter until=24h`
+  works; container lists take `before`, `since`, `publish`, `expose` and
+  `is-task`, and image lists `until`. The options the API refused are
+  taken: `--link`, an alias only the linking container resolves, on
+  user-defined networks, which Docker Compose's `compose run` sends while
+  its service runs; `--volumes-from`; `--mac-address`; `--cpuset-cpus`,
+  which pins each vCPU's thread to the CPUs named, and `--cpuset-mems`;
+  and `--domainname`, through the CLI, the API and both composes.
+  runwhp's commands with Docker's names print what Docker 29's CLI
+  prints: `ps`, `rm`, `inspect`, `info`, `version` and `events` are new,
+  `images`, `stats`, `network ls`, `volume ls` and `system df` changed,
+  and every `--format` takes Docker's Go templates; `list` and `state`
+  keep runwhp's shapes. The `container`, `image` and `system` groups take
+  Docker's subcommands, `stats -a` every container, and short flags
+  combine. Network names may be one character, as Docker's. `run` costs
+  0.1 to 1.1 ms more, `exec` about 1 ms, and the binary 5.8 MB.
+  See [Iteration 54 results](#iteration-54-results).
 - **Iteration 53** (2026-12-18): Kubernetes in containers. kind 0.33.0
   makes clusters of one node or several through the docker CLI on
   runwhp's API, as on Docker: nodes turn Ready, `kind load docker-image`
@@ -5615,3 +5634,124 @@ between them and the last three failed, for causes found and fixed:
   took 5 GiB of the budget before it took its place among the parallel
   tests, and waited for a place that tests waiting for memory held. It
   now takes its place first.
+
+## Iteration 54 results
+
+Iteration 54 took on CLI and API parity, as the user chose, over memory
+density, daemon and Windows loose ends, and build parity. The user chose
+filters and prunes, the container options the API refused, and runwhp's
+CLI with Docker's command names and Go templates; registries and logs
+were left out. They chose that `--volumes-from` refuse a volume a running
+source has to itself, with a hint to restart it; that the commands with
+Docker's names switch to Docker's exact output, `list` and `state`
+staying runwhp's; and that `--link` on runwhp's default network be
+refused, pointing to `network create`.
+
+- **Docker as the reference.** Docker 29.10.2 in WSL, with its classic
+  store, set the texts, shapes, exit codes and filters; its outputs are
+  the unit tests' goldens, in `cmd/runwhp/testdata/docker29`. See
+  [findings](findings.md).
+- **Filters and prunes.** `gc.Filter` holds `until`, `label` and
+  `label!`, which the container, image, network, volume and build-cache
+  prunes apply, through the Engine API and runwhp's own `--filter`, with
+  Docker's keys per kind, texts and refusals; `system prune` splits them
+  by kind. Build prune takes Docker's space limits, freeing the cache
+  used longest ago first. Container lists take `before`, `since`,
+  `publish`, `expose` and `is-task`, image lists `until`.
+- **`--link`** is a name in the linking container's endpoint, which its
+  runwhp's DNS answers with the target's address on a network the two
+  share, looked up as it is asked, as Docker 29's links work on its
+  user-defined networks. The CLI, the API's `HostConfig.Links` and
+  endpoint `Links`, Docker Compose's `links`, `external_links` and
+  `compose run`'s, and runwhp compose's take it.
+- **`--volumes-from`** turns the source's mounts back into mount
+  specifications, put before the container's own; the volume claim
+  already shared a volume a created container's VM held and refused one
+  a running container held, with a hint to restart it.
+- **`--mac-address`** sets an endpoint's MAC, which ARP and neighbour
+  answers, the directory and link-local addresses follow; the router's
+  drop of frames to MACs not of `02:42` now asks the directory first.
+  The default network's device takes it too.
+- **`--cpuset-cpus`** gives the guest a vCPU for each CPU named, unless
+  `--cpus` asks fewer, and sets each vCPU thread's group affinity to the
+  set before it runs; `update` repins them live and has init narrow the
+  container's cgroup. `--cpuset-mems` is checked against the host's NUMA
+  nodes.
+- **`--domainname`** is set in the container's UTS namespace, with the
+  FQDN in `/etc/hosts`.
+- **Docker's output.** `internal/dockerfmt` writes Docker's tables, JSON
+  lines and templates, with docker/cli's template functions and tab
+  writer, from the API's types; `ps`, `rm`, `inspect`, `info`, `version`
+  and `events` are new commands, the `container`, `image` and `system`
+  groups take Docker's subcommands, `stats -a` lists every container, and
+  short flags combine.
+- **Found, and fixed:**
+  - Network names of one character were refused, which Docker allows,
+    and a bad name answered 500 rather than 400.
+  - runwhp's `inspect` of an image gave a size of 0.
+  - A filtered image prune swept every layer nothing listed, 51.6 MiB of
+    them in the e2e store for a `label=` filter that matched no image; a
+    filtered prune now removes only its images' layers.
+  - The matrix found that a `list` right after runwhp was killed could
+    leave its `--rm` container behind: Windows signals a killed process's
+    end before it has closed all its handles, and the container's lock
+    was still held. Once the runwhp a container's state records has
+    ended, `list` waits up to 2 s for its lock.
+  - The matrix found that a BuildKit step on host networking could fail
+    in a guest of 16 vCPUs, and runwhp-buildkitd crash: the BPF verifier
+    gives up with EAGAIN on a pending signal, as Go's runtime preempts
+    with SIGURG, and the failed load then closed a nil value. Loads are
+    tried again, as libbpf's are. The bug came with iteration 52.
+  - A TestDockerCLINames comparison failed when docker/cli's own order of
+    an image's names changed, which it takes from a Go map.
+- **e2e.** `test/e2e/filters_windows_test.go` has `TestPruneFilters` and
+  `TestListFilters`; `test/e2e/options_windows_test.go` has `TestLink`,
+  `TestComposeRunLinks`, `TestVolumesFrom`, `TestMacAddress`, `TestCPUSet`
+  and `TestDomainname`; `test/e2e/cliparity_windows_test.go` has
+  `TestDockerCLINames`, which compares runwhp's commands with the docker
+  CLI's on one store. The tests that read the old tables of `images`,
+  `stats`, `network ls`, `volume ls`, `system df` and `container ls` were
+  changed to Docker's.
+
+| | Iteration 53 | Iteration 54 |
+| --- | --- | --- |
+| `run --rm -m 512m alpine:3.20 true` | 153.3 ms | 154.4 ms |
+| `exec` of `true` | 67.7 ms | 68.7 ms |
+| `runwhp ps -a` / `list`, 50 containers | | 75.3 / 75.1 ms |
+| `runwhp inspect` / `state` | | 66.9 / 67.7 ms |
+| A `--link` name / a network alias, looked up in a guest | | 1.57 / 1.60 ms |
+| `--cpuset-cpus 2,5`, two vCPUs spinning: CPUs 2 and 5 / their share of the added load | | 100 % / 92-95 % |
+| runwhp.exe | 28.7 MB | 34.5 MB |
+
+These are medians (`out/bench/i54.sh`, results in `out/bench/i54/`): of
+100 `run`s interleaved with iteration 53's build, and of 100 `exec`s;
+of 30 each of `ps`, `list`, `inspect` and `state`; of 8 samples of 1000
+lookups each; and of `typeperf`'s per-CPU counters over 8 seconds, three
+runs.
+
+The targets:
+- `run` within 0.5 ms of iteration 53's: borderline. Five runs gave
+  +4.5 (40 runs, the first), +0.6, +1.0 and +1.1 ms, and five builds
+  interleaved, from iteration 53's through this one's commits, +0.1 ms,
+  with no commit standing out; `inittrace` puts the template packages'
+  init at 0 ms.
+- `exec` within 0.5 ms: missed, at about 1 ms in two runs, though the
+  means were +0.2 and +0.8 ms and `runwhp help` starts as fast as before.
+- `ps -a` within 10 % of `list`, at 0.3 %, and `inspect` within 5 ms of
+  `state`, at -0.8 ms: met.
+- A link within 0.1 ms of an alias, at -0.03 ms: met.
+- At least 95 % of the guest's time on CPUs 2 and 5: CPUs 2 and 5 ran at
+  100 % throughout, and the vCPU threads' affinity is exactly those two,
+  but the share of all the host's added load on them came to 92 to 95 %,
+  as the counters cannot tell the guest's load from the host's noise.
+
+The matrix ran clean three times in a row (m54-4 to m54-6), each with
+the default kernel, one vCPU, 16 vCPUs and WSL's kernel, and nerdctl in
+each: 407 tests passed and 2 skipped with runwhp's kernel, 397 and 12
+with WSL's, and nerdctl's 7 every time. Runs took 377 to 391 s by
+default, 378 to 391 s with one vCPU, 467 to 499 s with 16 and 414 to
+424 s with WSL's kernel, against iteration 53's 372 to 524 s. Before
+them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
+BuildKit host network test, each fixed as above, and m54-2 ran clean.
+One attempt at m54-5 was stopped with the shell that started it, with
+no test failed, and was run again.

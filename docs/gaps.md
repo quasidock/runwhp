@@ -345,13 +345,16 @@
   part by a host route that comes later. `--ip` needs no `--subnet`,
   where Docker's does. Containers on an internal network still reach
   their gateway's DNS, which answers their names alone.
-- There is no `--link`, `--mac-address`,
-  `--link-local-ip` or `gw-priority`, and a container on runwhp's default network cannot join
+- There is no `--link-local-ip` or `gw-priority`. `--link` is refused on
+  runwhp's default network, where each container is alone, while Docker's
+  default bridge still takes it, with a deprecation warning, and writes
+  the link in `/etc/hosts`. Two containers on one network may not have
+  one MAC address, which Docker allows. A container on runwhp's default network cannot join
   another as it runs, as one on Docker's `bridge` can. One that is not
   running moves from the default network to the one it joins, where
   Docker's would be on both, and connecting one that is not running to
   the default network changes nothing, where Docker adds `bridge` to one
-  on other networks. MAC addresses come from the
+  on other networks. MAC addresses not given come from the
   containers' addresses, where Docker 29's are random, and the interface
   that sorts first by its network's name is always `eth0`.
 - On the host network, a port the host already uses stays the
@@ -449,8 +452,8 @@
   them at once; each service's independent stages are built at once.
 - There is no animated progress: compose writes Docker Compose's plain
   progress lines, as it does when its output is not a console.
-- `compose stats --format` and `compose volumes --format` take `table` or
-  `json`, not Go templates, as runwhp's own `stats` does.
+- `compose ps --format json` gives a container's labels sorted by key,
+  where Docker Compose gives them in no set order.
 - `compose events` reads the containers' states from the store every
   200 ms, where Docker Compose follows the engine's events: it shows no
   exec, kill, attach, commit or export events, a pause and unpause both
@@ -647,8 +650,8 @@
 - `top` lists the guest's processes, with the guest's PIDs, where
   Docker's lists the host's, and takes `ps` options `-ef` and `aux`
   alone. It runs no `ps`: init reads its `/proc`.
-- The API's `update` changes a restart policy, CPUs, a pids limit and memory,
-  and refuses `--cpuset-*` and a quota of -1. The API has no image search,
+- The API's `update` changes a restart policy, CPUs, a CPU set, a pids limit
+  and memory, and refuses a quota of -1. The API has no image search,
   `attach/ws`, checkpoints, plugins or swarm. A classic build, as
   `docker build` makes without buildx, refuses secrets and ssh,
   `--cache-from` and `--output`; with buildx, BuildKit takes them.
@@ -676,12 +679,12 @@
   about 1.6 GB/s however many streams, vCPUs or interfaces it has: 4
   streams at once take as long as 4 one after another, so more queues would
   not help.
-- runwhp's own prunes take no `--filter`, such as `until=` or `label=`;
-  the API's take `label` for containers and volumes, and `dangling` for
-  images, but no `until`. runwhp's `images` takes no filter but a
-  repository, where the API's takes Docker's `reference`, `dangling`,
-  `label`, `before` and `since`; and `list` no `before`, `since`, `publish`
-  or `expose` filter. runwhp has no `login` of its own: `pull` and `push`
+- A build cache entry has no labels, so a `label` filter on a build prune
+  matches none, and `label!` every one. A filtered image prune removes the
+  layers of the images it removes and leaves the other layers nothing
+  lists, which an unfiltered one removes. `runwhp events`, as Docker's
+  CLI, ignores filter keys it does not know, where the API refuses them.
+  runwhp has no `login` of its own: `pull` and `push`
   use the credentials `docker login` stored, through Docker's daemon or
   runwhp's Engine API. There is no
   `--insecure-registry`: only registries on localhost, a loopback or a
@@ -837,7 +840,38 @@
   the container's cgroup namespace is always its own, rooted at its own
   cgroup, as runwhp's init holds the guest's root. kind and Testcontainers'
   k3s module work with that.
-- There is no `--cpuset-cpus`.
+- `--cpuset-cpus` pins the guest's vCPUs, not the threads of the
+  container's runwhp that serve its disks and network, which Docker's
+  cpuset would hold to the set with the rest of the container. In the
+  guest the vCPUs are numbered from 0: `cpuset.cpus` names those, and
+  appears only once `update` narrows the set, and there is no
+  `cpuset.cpus.effective`. `--cpus` below the set's size gives fewer vCPUs,
+  so `--cpus 1 --cpuset-cpus 2,5` has `nproc` print 1, where Docker's
+  prints 2, with a quota of one CPU. `update` to a larger set lets the
+  vCPUs run on any CPU of it but keeps their number until the container
+  starts again, where Docker's grows at once. A container on another's
+  network shares its guest, and is refused a set. `--cpuset-mems` is
+  checked, not applied: a guest's memory is not placed by NUMA node.
+- `--volumes-from` refuses a volume a running source has to itself, which
+  becomes shared from the source's next start, where Docker shares it at
+  once; and a `--rm` source's anonymous volumes, which are directories in
+  its writable layer. The API's inspect gives the copied bind mounts in
+  `HostConfig.Binds` beside the container's own, where Docker's lists them
+  in `Mounts` alone.
+- A new container's writable layer, an ext4 file system of its own, takes
+  about 520 kB before anything is written, which `ps -s` and inspect's
+  `SizeRw` show, where Docker's shows 0B. `images`' newer view prints no
+  colours on a console, where Docker's does.
+- `runwhp events`, as the API's, reads the containers' states from the
+  store every 200 ms: it gives no `kill` or `stop` events, only the `die`
+  that follows, and nothing for a change undone between two looks.
+- Commands with Docker's names print Docker's output: scripts that read
+  iteration 53's `images`, `stats`, `network ls`, `volume ls` or `system
+  df` tables read `--format json` or a template now. `stats` of a named
+  container that is not running prints a row of zeros, as Docker's does,
+  where it printed nothing. Docker's templates made runwhp's binary
+  5.8 MB larger, 34.5 MB, as text/template keeps the methods of every type
+  a template may reach.
 - The network, the console and the vsock device have one virtqueue, or
   one each way, which every vCPU shares, and whose interrupt comes to one
   vCPU, so the network gains nothing from more vCPUs. The disk of an
