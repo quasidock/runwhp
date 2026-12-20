@@ -51,7 +51,7 @@ func (c *composeCtx) cmdWatch(args []string) int {
 	noUp := fs.Bool("no-up", false, "")
 	prune := fs.Bool("prune", false, "")
 	quiet := fs.Bool("quiet", false, "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	ctx, stop := interruptible()

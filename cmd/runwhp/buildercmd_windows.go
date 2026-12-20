@@ -62,7 +62,7 @@ func cmdBuilderPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs.Var((*bytesFlag)(&space.Reserved), "reserved-space", "")
 	fs.Var((*bytesFlag)(&space.MaxUsed), "max-used-space", "")
 	fs.Var((*bytesFlag)(&space.MinFree), "min-free-space", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	f, ok := cliPruneFilter(filterArgs, kindCache)

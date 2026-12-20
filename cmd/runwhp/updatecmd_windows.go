@@ -48,7 +48,7 @@ func cmdUpdate(args []string, stdout io.Writer) int {
 	fs.Int64Var(&pids, "pids-limit", 0, "")
 	fs.StringVar(&memory, "m", "", "")
 	fs.StringVar(&memory, "memory", "", "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}

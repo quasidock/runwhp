@@ -58,7 +58,7 @@ func cmdCp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.BoolVar(&o.followLink, "follow-link", false, "")
 	fs.Func("q", "", func(v string) error { quietSet, o.quiet = true, v != "false"; return nil })
 	fs.Func("quiet", "", func(v string) error { quietSet, o.quiet = true, v != "false"; return nil })
-	if err := fs.Parse(boolFlags(args, "q", "quiet")); err != nil || fs.NArg() != 2 {
+	if err := parseFlags(fs, boolFlags(args, "q", "quiet")); err != nil || fs.NArg() != 2 {
 		fs.Usage()
 		return 2
 	}

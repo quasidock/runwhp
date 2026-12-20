@@ -143,7 +143,7 @@ func cmdContainerd(args []string) int {
 	dir := fs.String("dir", "", "")
 	containerdExe := fs.String("containerd", "", "")
 	debug := fs.Bool("debug", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}

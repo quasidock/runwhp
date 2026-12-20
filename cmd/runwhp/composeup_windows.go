@@ -122,7 +122,7 @@ func (c *composeCtx) cmdUp(args []string, create bool) int {
 	}
 	yes := fs.Bool("y", false, "")
 	fs.BoolVar(yes, "yes", false, "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	if *noColor {
@@ -1246,7 +1246,7 @@ func (c *composeCtx) cmdDown(args []string) int {
 	removeOrphans := fs.Bool("remove-orphans", false, "")
 	timeout := fs.Int("t", -1, "")
 	fs.IntVar(timeout, "timeout", -1, "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	if *rmi != "" && *rmi != "local" && *rmi != "all" {
@@ -1447,7 +1447,7 @@ func (c *composeCtx) cmdLifecycle(cmd string, args []string) int {
 	fs.IntVar(timeout, "timeout", -1, "")
 	signal := fs.String("s", "SIGKILL", "")
 	fs.StringVar(signal, "signal", "SIGKILL", "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	ctx, stop := interruptible()
@@ -1617,7 +1617,7 @@ Remove the services' stopped containers.
 	fs.BoolVar(stopFirst, "stop", false, "")
 	vols := fs.Bool("v", false, "")
 	fs.BoolVar(vols, "volumes", false, "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	ctx, stop := interruptible()

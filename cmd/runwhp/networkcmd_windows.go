@@ -91,7 +91,7 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		fs.StringVar(&format, "format", "", "")
 		fs.Var(&filterArgs, "f", "")
 		fs.Var(&filterArgs, "filter", "")
-		if fs.Parse(args) != nil || fs.NArg() > 0 {
+		if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 			return 2
 		}
 		f, err := parseFilters(filterArgs, "name", "id", "label", "driver", "type")
@@ -124,7 +124,7 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		var format string
 		fs.StringVar(&format, "f", "", "")
 		fs.StringVar(&format, "format", "", "")
-		if fs.Parse(args) != nil || fs.NArg() == 0 {
+		if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 			fs.Usage()
 			return 2
 		}
@@ -145,7 +145,7 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		return code
 	case "rm", "remove":
-		if fs.Parse(args) != nil || fs.NArg() == 0 {
+		if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 			fs.Usage()
 			return 2
 		}
@@ -165,7 +165,7 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		fs.BoolVar(&force, "f", false, "")
 		fs.BoolVar(&force, "force", false, "")
 		fs.Var(&filterArgs, "filter", "")
-		if fs.Parse(args) != nil || fs.NArg() > 0 {
+		if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 			return 2
 		}
 		f, ok := cliPruneFilter(filterArgs, kindNetworks)
@@ -188,7 +188,7 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		fs.Var(&links, "link", "")
 		fs.StringVar(&ip, "ip", "", "")
 		fs.StringVar(&ip6, "ip6", "", "")
-		if fs.Parse(args) != nil || fs.NArg() != 2 {
+		if parseFlags(fs, args) != nil || fs.NArg() != 2 {
 			fs.Usage()
 			return 2
 		}
@@ -200,7 +200,7 @@ func cmdNetwork(args []string, stdin io.Reader, stdout io.Writer) int {
 		var force bool
 		fs.BoolVar(&force, "f", false, "")
 		fs.BoolVar(&force, "force", false, "")
-		if fs.Parse(args) != nil || fs.NArg() != 2 {
+		if parseFlags(fs, args) != nil || fs.NArg() != 2 {
 			fs.Usage()
 			return 2
 		}
@@ -239,7 +239,7 @@ func networkCreate(store *network.Store, fs *flag.FlagSet, args []string, stdout
 	fs.Var(&opts, "opt", "")
 	fs.Var(&ipamOpts, "ipam-opt", "")
 	fs.Func("config-from", "", func(string) error { unsupported = append(unsupported, "--config-from"); return nil })
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fs.Usage()
 		return 2
 	}

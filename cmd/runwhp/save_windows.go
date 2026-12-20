@@ -43,7 +43,7 @@ func cmdSave(args []string, stdout io.Writer) int {
 	fs.StringVar(&output, "o", "", "")
 	fs.StringVar(&output, "output", "", "")
 	fs.BoolVar(&debug, "debug", false, "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}

@@ -131,7 +131,7 @@ func cmdImages(args []string, stdout io.Writer) int {
 	fs.StringVar(&format, "format", "", "")
 	fs.Var(&filterArgs, "f", "")
 	fs.Var(&filterArgs, "filter", "")
-	if fs.Parse(args) != nil || fs.NArg() > 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 1 {
 		return 2
 	}
 	m, err := parseFilters(filterArgs, "reference", "dangling", "label", "before", "since", "until")
@@ -206,7 +206,7 @@ func cmdRmi(args []string, stdout io.Writer) int {
 	var force bool
 	fs.BoolVar(&force, "f", false, "")
 	fs.BoolVar(&force, "force", false, "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
@@ -247,7 +247,7 @@ func cmdImageInspect(args []string, stdout io.Writer) int {
 	var format string
 	fs.StringVar(&format, "f", "", "")
 	fs.StringVar(&format, "format", "", "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
@@ -285,7 +285,7 @@ func cmdImagePrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs.BoolVar(&force, "f", false, "")
 	fs.BoolVar(&force, "force", false, "")
 	fs.Var(&filterArgs, "filter", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	// As Docker's CLI does, -a is a dangling=false filter.

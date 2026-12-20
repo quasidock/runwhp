@@ -194,7 +194,7 @@ func daemonServe(args []string) int {
 	// filteredToken makes.
 	fs.BoolVar(&task, "task", false, "")
 	fs.BoolVar(&filtered, "filtered", false, "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		return 2
 	}
 	if rootFlag != "" {
@@ -460,7 +460,7 @@ func (d *daemon) startAPI(settings daemonSettings) {
 
 func daemonStatusCmd(args []string) int {
 	fs := newFlags("daemon status", daemonUsage)
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}
@@ -504,7 +504,7 @@ func daemonStatusCmd(args []string) int {
 
 func daemonStopCmd(args []string) int {
 	fs := newFlags("daemon stop", daemonUsage)
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}

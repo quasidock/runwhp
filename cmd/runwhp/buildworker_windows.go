@@ -92,7 +92,7 @@ func cmdBuildWorker(args []string) int {
 	fs := flag.NewFlagSet("__build-worker", flag.ContinueOnError)
 	root := fs.String("root", "", "the store")
 	pipe := fs.String("pipe", "", "the pipe to serve the guest's root on")
-	if err := fs.Parse(args); err != nil || *root == "" || *pipe == "" {
+	if err := parseFlags(fs, args); err != nil || *root == "" || *pipe == "" {
 		fmt.Fprintln(os.Stderr, "runwhp __build-worker: --root and --pipe are needed")
 		return 2
 	}

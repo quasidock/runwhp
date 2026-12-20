@@ -63,7 +63,7 @@ func cmdAttach(args []string) int {
 	var o attachOptions
 	var keys string
 	attachFlags(fs, &o, &keys)
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fs.Usage()
 		return 2
 	}

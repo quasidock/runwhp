@@ -29,7 +29,7 @@ for a platform the host does not run natively, QEMU's emulators too.
                  the tag's image of another platform`)
 	}
 	plat := fs.String("platform", "", "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {

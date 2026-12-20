@@ -38,7 +38,7 @@ func cmdExport(args []string, stdout io.Writer) int {
 	var output string
 	fs.StringVar(&output, "o", "", "")
 	fs.StringVar(&output, "output", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fs.Usage()
 		return 2
 	}
@@ -118,7 +118,7 @@ stopped.
 
 func cmdDiff(args []string, stdout io.Writer) int {
 	fs := newFlags("diff", diffUsage)
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fs.Usage()
 		return 2
 	}
@@ -186,7 +186,7 @@ func cmdCommit(args []string, stdout io.Writer) int {
 	fs.StringVar(&message, "message", "", "")
 	fs.BoolVar(&pause, "p", true, "")
 	fs.BoolVar(&pause, "pause", true, "")
-	if fs.Parse(args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
+	if parseFlags(fs, args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
 		fs.Usage()
 		return 2
 	}

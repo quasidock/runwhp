@@ -52,7 +52,7 @@ func daemonEnableCmd(args []string) int {
 	fs.BoolVar(&dockerAPI, "docker-api", false, "")
 	fs.BoolVar(&dockerEngine, "docker-engine", false, "")
 	fs.BoolVar(&logonOnly, "logon-only", false, "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}
@@ -168,7 +168,7 @@ func waitForAPI(pipe string, d time.Duration) (*apiStatus, error) {
 
 func daemonDisableCmd(args []string) int {
 	fs := newFlags("daemon disable", daemonUsage)
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}
@@ -204,7 +204,7 @@ func daemonDisableCmd(args []string) int {
 
 func daemonStartCmd(args []string) int {
 	fs := newFlags("daemon start", daemonUsage)
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}

@@ -196,7 +196,7 @@ func (c *composeCtx) cmdLogs(args []string) int {
 	index := fs.Int("index", 0, "")
 	noColor := fs.Bool("no-color", false, "")
 	noPrefix := fs.Bool("no-log-prefix", false, "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	if *noColor {
@@ -691,7 +691,7 @@ func (c *composeCtx) cmdExec(args []string) int {
 	workdir := fs.String("w", "", "")
 	fs.StringVar(workdir, "workdir", "", "")
 	index := fs.Int("index", 1, "")
-	if fs.Parse(args) != nil || fs.NArg() < 2 {
+	if parseFlags(fs, args) != nil || fs.NArg() < 2 {
 		fs.Usage()
 		return 2
 	}
@@ -772,7 +772,7 @@ func (c *composeCtx) cmdRun(args []string) int {
 	build := fs.Bool("build", false, "")
 	fs.Bool("remove-orphans", false, "")
 	fs.Bool("quiet-pull", false, "")
-	if fs.Parse(args) != nil || fs.NArg() < 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() < 1 {
 		fs.Usage()
 		return 2
 	}
@@ -947,7 +947,7 @@ func (c *composeCtx) cmdBuild(args []string) int {
 	pull := fs.Bool("pull", false, "")
 	quiet := fs.Bool("q", false, "")
 	fs.BoolVar(quiet, "quiet", false, "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	ctx, stop := interruptible()
@@ -1049,7 +1049,7 @@ func (c *composeCtx) cmdPull(args []string) int {
 	quiet := fs.Bool("q", false, "")
 	fs.BoolVar(quiet, "quiet", false, "")
 	ignoreBuildable := fs.Bool("ignore-buildable", false, "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	ctx, stop := interruptible()
@@ -1133,7 +1133,7 @@ func (c *composeCtx) cmdPush(args []string) int {
 	fs := composeFlags("push", "Usage: runwhp compose push [-q] [SERVICE...]\n\nPush the images of services that have a build section and an image name.\n")
 	quiet := fs.Bool("q", false, "")
 	fs.BoolVar(quiet, "quiet", false, "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	ctx, stop := interruptible()

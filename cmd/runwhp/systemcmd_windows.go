@@ -152,7 +152,7 @@ func cmdSystemDf(args []string, stdout io.Writer) int {
 	fs.BoolVar(&verbose, "v", false, "")
 	fs.BoolVar(&verbose, "verbose", false, "")
 	fs.StringVar(&format, "format", "", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	_, u, ok := loadStore()
@@ -297,7 +297,7 @@ func cmdSystemPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs.BoolVar(&force, "f", false, "")
 	fs.BoolVar(&force, "force", false, "")
 	fs.Var(&filterArgs, "filter", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	// Each prune reads the filters as Docker's daemon does for it.

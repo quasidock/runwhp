@@ -55,7 +55,7 @@ func cmdStats(args []string, stdout io.Writer) int {
 	fs.BoolVar(&noStream, "no-stream", false, "")
 	fs.BoolVar(&noTrunc, "no-trunc", false, "")
 	fs.StringVar(&format, "format", "", "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	format = dockerfmt.Or(format, dockerfmt.StatsTable)

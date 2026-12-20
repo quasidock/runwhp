@@ -65,7 +65,7 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		fs.Var(&opts, "opt", "")
 		fs.Var(&opts, "o", "")
 		fs.Var(&labelArgs, "label", "")
-		if fs.Parse(args) != nil || fs.NArg() > 1 {
+		if parseFlags(fs, args) != nil || fs.NArg() > 1 {
 			return 2
 		}
 		size := int64(defaultDiskSize)
@@ -112,7 +112,7 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		fs.StringVar(&format, "format", "", "")
 		fs.Var(&filterArgs, "f", "")
 		fs.Var(&filterArgs, "filter", "")
-		if fs.Parse(args) != nil || fs.NArg() > 0 {
+		if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 			return 2
 		}
 		f, err := parseFilters(filterArgs, "name", "label", "driver", "dangling")
@@ -145,7 +145,7 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		var format string
 		fs.StringVar(&format, "f", "", "")
 		fs.StringVar(&format, "format", "", "")
-		if fs.Parse(args) != nil || fs.NArg() == 0 {
+		if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 			fs.Usage()
 			return 2
 		}
@@ -180,7 +180,7 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		return code
 	case "rm", "remove":
-		if fs.Parse(args) != nil || fs.NArg() == 0 {
+		if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 			fs.Usage()
 			return 2
 		}
@@ -207,7 +207,7 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		fs.BoolVar(&force, "f", false, "")
 		fs.BoolVar(&force, "force", false, "")
 		fs.Var(&filterArgs, "filter", "")
-		if fs.Parse(args) != nil || fs.NArg() > 0 {
+		if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 			return 2
 		}
 		// As Docker's CLI does, -a is an all=true filter.

@@ -314,7 +314,7 @@ Flags:
 func cmdRun(args []string) int {
 	var o runOptions
 	fs := runFlags(&o)
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}

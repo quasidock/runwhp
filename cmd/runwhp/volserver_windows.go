@@ -29,7 +29,7 @@ func cmdVolumeServer(args []string) int {
 	fs.Var(&modules, "module", "")
 	fs.StringVar(&initPath, "init", "", "")
 	fs.BoolVar(&debug, "debug", false, "")
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: runwhp __volume [--ready HANDLE] [--kernel PATH] [--module PATH]... [--init PATH] NAME")
 		return 2
 	}

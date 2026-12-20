@@ -43,7 +43,7 @@ func cmdLoad(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs.BoolVar(&quiet, "quiet", false, "")
 	var plat string
 	fs.StringVar(&plat, "platform", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}
@@ -157,7 +157,7 @@ func cmdImport(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs.StringVar(&message, "m", "", "")
 	fs.StringVar(&message, "message", "", "")
 	fs.StringVar(&plat, "platform", "", "")
-	if fs.Parse(args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
+	if parseFlags(fs, args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
 		fs.Usage()
 		return 2
 	}

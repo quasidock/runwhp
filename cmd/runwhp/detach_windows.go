@@ -209,7 +209,7 @@ func cmdSupervise(args []string) int {
 	fs.Uint64Var(&handedLock, "lock", 0, "")
 	fs.DurationVar(&restartAfter, "restart-after", 0, "")
 	fs.IntVar(&restarts, "restart-count", 0, "")
-	if fs.Parse(args) != nil || fs.NArg() != 1 || ready == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 || ready == 0 {
 		return 2
 	}
 	report := &readiness{f: os.NewFile(uintptr(ready), "ready")}

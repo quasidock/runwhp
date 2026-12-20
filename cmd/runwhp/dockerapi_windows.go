@@ -223,7 +223,7 @@ func dockerAPIStart(args []string) int {
 	fs.StringVar(&pipe, "pipe", "", "")
 	fs.BoolVar(&debugLog, "debug", false, "")
 	fs.BoolVar(&dockerEngine, "docker-engine", false, "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}
@@ -393,7 +393,7 @@ func dockerAPIStop(args []string) int {
 	fs := newFlags("docker-api stop", dockerAPIUsage)
 	var pipe string
 	fs.StringVar(&pipe, "pipe", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}
@@ -432,7 +432,7 @@ func dockerAPIStatus(args []string) int {
 	fs := newFlags("docker-api status", dockerAPIUsage)
 	var pipe string
 	fs.StringVar(&pipe, "pipe", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}
@@ -465,7 +465,7 @@ func dockerAPIServe(args []string) int {
 	fs.StringVar(&pipe, "pipe", "", "")
 	fs.BoolVar(&debugLog, "debug", false, "")
 	fs.BoolVar(&dockerEngine, "docker-engine", false, "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 0 {
 		return 2
 	}
 	var readyFile *os.File

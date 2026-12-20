@@ -27,7 +27,7 @@ func cmdTop(args []string, stdout io.Writer) int {
 	// ps's options are not flags of top's: everything after the
 	// container goes to ps, as with docker top.
 	if len(args) > 0 && strings.HasPrefix(args[0], "-") {
-		if fs.Parse(args) != nil || fs.NArg() < 1 {
+		if parseFlags(fs, args) != nil || fs.NArg() < 1 {
 			fs.Usage()
 			return 2
 		}

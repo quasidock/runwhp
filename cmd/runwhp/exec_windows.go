@@ -65,7 +65,7 @@ func cmdExec(args []string) int {
 	fs.StringVar(&user, "u", "", "")
 	fs.StringVar(&user, "user", "", "")
 	fs.BoolVar(&privileged, "privileged", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}

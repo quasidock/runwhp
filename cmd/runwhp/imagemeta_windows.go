@@ -55,7 +55,7 @@ func findImage(is *image.Store, arg string) (*image.Record, error) {
 // new record has no registry digest: it was not pulled by that name.
 func cmdTag(args []string) int {
 	fs := imageFlags("tag")
-	if fs.Parse(args) != nil || fs.NArg() != 2 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 2 {
 		return 2
 	}
 	src, dst := fs.Arg(0), fs.Arg(1)
@@ -125,7 +125,7 @@ func cmdHistory(args []string, stdout io.Writer) int {
 	fs.BoolVar(&quiet, "q", false, "")
 	fs.BoolVar(&quiet, "quiet", false, "")
 	fs.StringVar(&format, "format", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fs.Usage()
 		return 2
 	}

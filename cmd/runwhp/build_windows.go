@@ -117,7 +117,7 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	cpus := fs.String("cpus", "", "")
 	progressMode := fs.String("progress", "plain", "")
 	debug := fs.Bool("debug", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {

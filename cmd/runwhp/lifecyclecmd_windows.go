@@ -55,7 +55,7 @@ func cmdCreate(args []string) int {
 	var o runOptions
 	fs := runFlags(&o)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), createUsage) }
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
@@ -232,7 +232,7 @@ func cmdStart(args []string, stdout io.Writer) int {
 	fs.BoolVar(&interactive, "i", false, "")
 	fs.BoolVar(&interactive, "interactive", false, "")
 	fs.StringVar(&keys, "detach-keys", defaultDetachKeys, "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
@@ -410,7 +410,7 @@ container that has stopped already answers at once.
 
 func cmdWait(args []string, stdout io.Writer) int {
 	fs := newFlags("wait", waitUsage)
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
@@ -490,7 +490,7 @@ func cmdKill(args []string) int {
 	var all bool
 	fs.BoolVar(&all, "a", false, "")
 	fs.BoolVar(&all, "all", false, "")
-	if fs.Parse(args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
+	if parseFlags(fs, args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
 		fs.Usage()
 		return 2
 	}
@@ -565,7 +565,7 @@ func stopFlags(fs *flag.FlagSet) *int {
 func cmdStop(args []string, stdout io.Writer) int {
 	fs := newFlags("stop", stopUsage)
 	timeout := stopFlags(fs)
-	if fs.Parse(args) != nil || fs.NArg() == 0 || *timeout < -1 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 || *timeout < -1 {
 		fs.Usage()
 		return 2
 	}
@@ -640,7 +640,7 @@ Stop containers, as runwhp stop does, and start them again.
 func cmdRestart(args []string, stdout io.Writer) int {
 	fs := newFlags("restart", restartUsage)
 	timeout := stopFlags(fs)
-	if fs.Parse(args) != nil || fs.NArg() == 0 || *timeout < -1 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 || *timeout < -1 {
 		fs.Usage()
 		return 2
 	}
@@ -702,7 +702,7 @@ func cmdLogs(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&tail, "tail", "all", "")
 	fs.StringVar(&since, "since", "", "")
 	fs.StringVar(&until, "until", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fs.Usage()
 		return 2
 	}

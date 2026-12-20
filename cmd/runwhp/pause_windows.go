@@ -35,7 +35,7 @@ func cmdUnpause(args []string, stdout io.Writer) int {
 
 func pauseCommand(name, usage, op string, args []string, stdout io.Writer) int {
 	fs := newFlags(name, usage)
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}

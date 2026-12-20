@@ -85,7 +85,7 @@ func cmdInfo(args []string, stdout io.Writer) int {
 	var format string
 	fs.StringVar(&format, "f", "", "")
 	fs.StringVar(&format, "format", "", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		fs.Usage()
 		return 2
 	}
@@ -311,7 +311,7 @@ func cmdVersion(args []string, stdout io.Writer) int {
 	var format string
 	fs.StringVar(&format, "f", "", "")
 	fs.StringVar(&format, "format", "", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		fs.Usage()
 		return 2
 	}
@@ -409,7 +409,7 @@ func cmdEvents(args []string, stdout io.Writer) int {
 	fs.Var(&filterArgs, "f", "")
 	fs.Var(&filterArgs, "filter", "")
 	fs.StringVar(&format, "format", "", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		fs.Usage()
 		return 2
 	}

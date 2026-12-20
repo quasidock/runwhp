@@ -56,7 +56,7 @@ func cmdPs(args []string, stdout io.Writer) int {
 	fs.Var(&filterArgs, "f", "")
 	fs.Var(&filterArgs, "filter", "")
 	fs.StringVar(&format, "format", "", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	f, err := parseContainerFilters(filterArgs)
@@ -134,7 +134,7 @@ func cmdRm(args []string, stdout io.Writer) int {
 	fs.BoolVar(&volumes, "volumes", false, "")
 	fs.BoolVar(&link, "l", false, "")
 	fs.BoolVar(&link, "link", false, "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
@@ -200,7 +200,7 @@ func cmdInspect(args []string, stdout io.Writer) int {
 	fs.StringVar(&format, "format", "", "")
 	fs.BoolVar(&size, "s", false, "")
 	fs.BoolVar(&size, "size", false, "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}

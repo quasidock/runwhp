@@ -158,7 +158,7 @@ func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&ansi, "ansi", "auto", "")
 	fs.StringVar(&progress, "progress", "", "")
 	fs.Var(&insecure, "insecure-registry", "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	if fs.NArg() == 0 {
@@ -400,7 +400,7 @@ Compose's fields.
 	var statuses listFlag
 	fs.Var(&statuses, "status", "")
 	format := fs.String("format", "", "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	ctx := context.Background()
@@ -589,7 +589,7 @@ List projects: those with running containers, or all with -a.
 	quiet := fs.Bool("q", false, "")
 	fs.BoolVar(quiet, "quiet", false, "")
 	format := fs.String("format", "table", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	if !composeTableOrJSON(*format) {
@@ -665,7 +665,7 @@ Print the project as it is read: interpolated, merged and normalized.
 	networks := fs.Bool("networks", false, "")
 	images := fs.Bool("images", false, "")
 	format := fs.String("format", "yaml", "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	if err := c.open(context.Background(), true); err != nil {
@@ -772,7 +772,7 @@ List the images the project's containers use.
 	quiet := fs.Bool("q", false, "")
 	fs.BoolVar(quiet, "quiet", false, "")
 	format := fs.String("format", "table", "")
-	if fs.Parse(args) != nil {
+	if parseFlags(fs, args) != nil {
 		return 2
 	}
 	if !composeTableOrJSON(*format) {
@@ -864,7 +864,7 @@ Print the host address a container's port is published on.
 `)
 	index := fs.Int("index", 1, "")
 	protocol := fs.String("protocol", "tcp", "")
-	if fs.Parse(args) != nil || fs.NArg() != 2 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 2 {
 		fs.Usage()
 		return 2
 	}

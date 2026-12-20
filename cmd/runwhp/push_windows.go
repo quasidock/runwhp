@@ -41,7 +41,7 @@ func cmdPush(args []string, stdout io.Writer) int {
 	fs.BoolVar(&quiet, "q", false, "")
 	fs.BoolVar(&quiet, "quiet", false, "")
 	fs.BoolVar(&debug, "debug", false, "")
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fs.Usage()
 		return 2
 	}

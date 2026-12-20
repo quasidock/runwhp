@@ -61,7 +61,7 @@ func cmdList(args []string, stdout io.Writer) int {
 	fs.Var(&filterArgs, "f", "")
 	fs.Var(&filterArgs, "filter", "")
 	fs.StringVar(&format, "format", "table", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	if format != "table" && format != "json" {
@@ -127,7 +127,7 @@ fields added. CONTAINER is its ID, a unique prefix of it, or its name.
 
 func cmdState(args []string, stdout io.Writer) int {
 	fs := newFlags("state", stateUsage)
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 1 {
 		fs.Usage()
 		return 2
 	}
@@ -160,7 +160,7 @@ func cmdDelete(args []string, stdout io.Writer) int {
 	fs.BoolVar(&force, "force", false, "")
 	fs.BoolVar(&volumes, "v", false, "")
 	fs.BoolVar(&volumes, "volumes", false, "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
@@ -280,7 +280,7 @@ func cmdContainerInspect(args []string, stdout io.Writer) int {
 	fs.StringVar(&format, "format", "", "")
 	fs.BoolVar(&size, "s", false, "")
 	fs.BoolVar(&size, "size", false, "")
-	if fs.Parse(args) != nil || fs.NArg() == 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() == 0 {
 		fs.Usage()
 		return 2
 	}
@@ -299,7 +299,7 @@ func cmdContainerPrune(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs.BoolVar(&force, "f", false, "")
 	fs.BoolVar(&force, "force", false, "")
 	fs.Var(&filterArgs, "filter", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
+	if parseFlags(fs, args) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	f, ok := cliPruneFilter(filterArgs, kindContainers)
@@ -416,7 +416,7 @@ Give a container a new name.
 
 func cmdRename(args []string) int {
 	fs := newFlags("rename", renameUsage)
-	if fs.Parse(args) != nil || fs.NArg() != 2 {
+	if parseFlags(fs, args) != nil || fs.NArg() != 2 {
 		fs.Usage()
 		return 2
 	}
@@ -444,7 +444,7 @@ port is published.
 
 func cmdPort(args []string, stdout io.Writer) int {
 	fs := newFlags("port", portUsage)
-	if fs.Parse(args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
+	if parseFlags(fs, args) != nil || fs.NArg() < 1 || fs.NArg() > 2 {
 		fs.Usage()
 		return 2
 	}
