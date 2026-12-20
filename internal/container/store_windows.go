@@ -36,6 +36,17 @@ const creatingGrace = time.Minute
 // something other than a running runwhp holds one of its files.
 const removeRetry = 3 * time.Second
 
+// Waits for a container's lock: a moment, for a process that holds it to
+// look at the container or record how it ended; and longer once the runwhp
+// that held it has ended. Windows signals a killed process's end before it
+// has closed all its handles, and a scanner may open the lock as it
+// closes: a list right after a kill found the lock held, took the
+// container for running, and left a --rm container behind.
+const (
+	lockMoment = 200 * time.Millisecond
+	lockGone   = 2 * time.Second
+)
+
 // Store is the containers in one runwhp store:
 //
 //	containers\<id>\config.json   Config
@@ -396,7 +407,7 @@ func (s *Store) Ended(id string) (*Container, error) {
 		return nil, err
 	}
 	if c.State.Active() && !c.inUse() {
-		s.settle(c, true)
+		s.settle(c, lockMoment)
 	}
 	return c, nil
 }
@@ -405,20 +416,40 @@ func (s *Store) Ended(id string) (*Container, error) {
 // its lock. A container whose runwhp died without recording how it ended
 // is recorded as stopped.
 func (s *Store) refresh(c *Container) {
-	if !c.State.Active() || c.Locked() {
+	if !c.State.Active() {
 		return
 	}
-	s.settle(c, false)
+	var wait time.Duration
+	if ended(c.State.Pid) {
+		wait = lockGone
+	} else if c.Locked() {
+		return
+	}
+	s.settle(c, wait)
+}
+
+// ended reports whether the process pid has ended. A pid of 0, or one this
+// process may not open, is taken to be running.
+func ended(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+	}
+	defer windows.CloseHandle(h)
+	ev, err := windows.WaitForSingleObject(h, 0)
+	return err == nil && ev == windows.WAIT_OBJECT_0
 }
 
 // settle records how c ended, its runwhp gone, unless another process has;
-// with retry, it tries for the lock a few times, as another may hold it a
-// moment.
-func (s *Store) settle(c *Container, retry bool) {
+// it waits up to wait for the lock, as another may hold it a moment.
+func (s *Store) settle(c *Container, wait time.Duration) {
 	if c.State.Status == Creating && time.Since(c.Config.Created) < creatingGrace {
 		return
 	}
-	l, err := s.lock(c, retry)
+	l, err := s.lock(c, wait)
 	if err != nil {
 		return
 	}
@@ -636,25 +667,28 @@ type Lock struct {
 }
 
 // Lock takes c's lock, or returns ErrRunning if another runwhp holds it.
-func (s *Store) Lock(c *Container) (*Lock, error) { return s.lock(c, true) }
+func (s *Store) Lock(c *Container) (*Lock, error) { return s.lock(c, lockMoment) }
 
 // TryLock is Lock, but fails at once, with ErrRunning, while another holds
 // the lock, as a running container's runwhp does, rather than wait a while
 // for a runwhp that is ending to let go of it.
-func (s *Store) TryLock(c *Container) (*Lock, error) { return s.lock(c, false) }
+func (s *Store) TryLock(c *Container) (*Lock, error) { return s.lock(c, 0) }
 
-func (s *Store) lock(c *Container, retry bool) (*Lock, error) {
+// lock takes c's lock, trying for up to wait while another process holds
+// it.
+func (s *Store) lock(c *Container, wait time.Duration) (*Lock, error) {
 	p, err := windows.UTF16PtrFromString(c.lockPath())
 	if err != nil {
 		return nil, err
 	}
 	var h windows.Handle
-	for try := 0; ; try++ {
+	deadline := time.Now().Add(wait)
+	for delay := 10 * time.Millisecond; ; delay = min(2*delay, 100*time.Millisecond) {
 		h, err = windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
-		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !retry || try == 2 {
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !time.Now().Add(delay).Before(deadline) {
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(delay)
 	}
 	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 		return nil, fmt.Errorf("container %s: %w", c.Short(), ErrRunning)
