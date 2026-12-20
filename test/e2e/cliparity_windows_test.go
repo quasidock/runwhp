@@ -50,7 +50,6 @@ func TestDockerCLINames(t *testing.T) {
 		{"inspect", "--type", "image", alpine},
 		{"inspect", "pnet", "pvol"},
 		{"inspect", "-f", "{{.Name}} {{.State.Status}} {{json .Config.Labels}}", "web", "idle"},
-		{"images", "--format", "{{.ID}} {{.Repository}} {{.Tag}} {{.Size}}"},
 		{"network", "ls", "--filter", "label=e2e=1", "--format", "{{.ID}} {{.Name}} {{.Driver}} {{.Scope}} {{.Labels}}"},
 		{"volume", "ls", "--format", "{{.Name}} {{.Driver}} {{.Labels}}"},
 		{"info", "-f", "{{.ServerVersion}} {{.Containers}} {{.ContainersRunning}} {{.ContainersStopped}} {{.Images}} {{.Driver}} {{.NCPU}} {{.MemTotal}} {{.OSType}} {{json .SecurityOptions}}"},
@@ -58,6 +57,17 @@ func TestDockerCLINames(t *testing.T) {
 		{"stats", "--no-stream", "--format", "{{.Name}} {{.Container}}", "web"},
 	} {
 		same(args)
+	}
+	// An image of two names has a row for each, in the order docker/cli's
+	// map of them gives: any.
+	images := []string{"images", "--format", "{{.ID}} {{.Repository}} {{.Tag}} {{.Size}}"}
+	sortedLines := func(s string) string {
+		lines := strings.Split(s, "\n")
+		slices.Sort(lines)
+		return strings.Join(lines, "\n")
+	}
+	if r, want := d.cli("", images...), d.dok(images...); r.code != 0 || sortedLines(r.stdout) != sortedLines(want) {
+		t.Errorf("runwhp %q: exit %d, stderr %q\n%s\ndocker:\n%s", images, r.code, r.stderr, r.stdout, want)
 	}
 	// ps's JSON, but for the fields that tick between the two.
 	jsonRows := func(out string) []map[string]any {
