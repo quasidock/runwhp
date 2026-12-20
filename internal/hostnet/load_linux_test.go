@@ -20,6 +20,40 @@ import (
 // and a writable cgroup2 hierarchy, as in a privileged container, and
 // skips without. The gateway is the test's own non-loopback address, where
 // its "host" servers listen.
+// TestPrepareUnderSignals loads the programs while the process is sent
+// SIGURG every 50 µs or so, as Go's runtime preempts with it, if far less often, the more often the more CPUs
+// are busy: the verifier gives up with EAGAIN on a pending signal, which a
+// load must try again, as libbpf does. A build step on host networking
+// in a guest of 16 vCPUs failed so, and the failed Prepare then panicked.
+func TestPrepareUnderSignals(t *testing.T) {
+	gw := ownAddress(t)
+	if l, err := Prepare(Params{Gateway: gw}, false, true); err != nil {
+		t.Skipf("loading: %v", err)
+	} else {
+		l.Close()
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				unix.Kill(os.Getpid(), unix.SIGURG)
+				time.Sleep(50 * time.Microsecond)
+			}
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		l, err := Prepare(Params{Gateway: gw}, false, true)
+		if err != nil {
+			t.Fatalf("load %d: %v", i, err)
+		}
+		l.Close()
+	}
+}
+
 func TestLoadAttach(t *testing.T) {
 	gw := ownAddress(t)
 	dir := "/sys/fs/cgroup/hostnet-test-" + strconv.Itoa(os.Getpid())

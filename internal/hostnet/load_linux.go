@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -89,7 +90,17 @@ func loadProgram(p Program) (int, error) {
 			a.logLevel, a.logSize = 1, uint32(len(logBuf))
 			a.logBuf = uint64(uintptr(unsafe.Pointer(&logBuf[0])))
 		}
-		fd, err := bpf(cmdProgLoad, unsafe.Pointer(&a), unsafe.Sizeof(a))
+		// The verifier gives up with EAGAIN when a signal is pending, as
+		// Go's runtime sends SIGURG to preempt, the more often the more
+		// CPUs are busy; libbpf and cilium/ebpf try again too.
+		var fd int
+		var err error
+		for deadline := time.Now().Add(2 * time.Second); ; {
+			fd, err = bpf(cmdProgLoad, unsafe.Pointer(&a), unsafe.Sizeof(a))
+			if err != unix.EAGAIN && err != unix.EINTR || time.Now().After(deadline) {
+				break
+			}
+		}
 		runtime.KeepAlive(p.Code)
 		runtime.KeepAlive(logBuf)
 		return fd, err
@@ -100,8 +111,8 @@ func loadProgram(p Program) (int, error) {
 	}
 	// Again with the verifier's log, to say why.
 	log := make([]byte, 256<<10)
-	if _, err2 := load(log); err2 == nil {
-		return -1, fmt.Errorf("loading BPF program %s: %w, but not with its log", p.Name, err)
+	if fd, err2 := load(log); err2 == nil {
+		return fd, nil // it failed once, not again
 	}
 	text := strings.TrimRight(string(log[:max(0, strings.IndexByte(string(log), 0))]), "\n")
 	if lines := strings.Split(text, "\n"); len(lines) > 12 {
@@ -137,8 +148,8 @@ type loadedProgram struct {
 // Prepare creates the maps, and loads the programs, attached nowhere yet:
 // with track those that keep the listening sockets, with redirect those
 // that send loopback traffic to the gateway.
-func Prepare(p Params, track, redirect bool) (l *Loaded, err error) {
-	l = &Loaded{maps: Maps{Sockets: -1, Redirected: -1, Ring: -1, Auto: -1}}
+func Prepare(p Params, track, redirect bool) (_ *Loaded, err error) {
+	l := &Loaded{maps: Maps{Sockets: -1, Redirected: -1, Ring: -1, Auto: -1}}
 	defer func() {
 		if err != nil {
 			l.Close()
