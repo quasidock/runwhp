@@ -52,6 +52,8 @@ const heldVolumePorts = 0x2000_0000
 type ServeHeld struct {
 	Seq   uint64 `json:"seq"`
 	Index int    `json:"index"`
+	// Spin, in microseconds, is Spec.ServeSpin for the guest serving it.
+	Spin  int    `json:"spin,omitempty"`
 	Error string `json:"error,omitempty"`
 }
 

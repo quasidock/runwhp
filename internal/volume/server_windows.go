@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -97,6 +98,14 @@ func (v *Volume) storeRoot() string { return filepath.Dir(filepath.Dir(v.dir)) }
 
 // PipeName is the pipe the volume's server serves.
 func (v *Volume) PipeName() string { return PipeName(v.storeRoot(), v.Name) }
+
+// Serving reports whether something serves the volume's pipe now: a
+// running container that has its disk, or its server. It takes no
+// instance of the pipe.
+func (v *Volume) Serving() bool {
+	_, err := os.Stat(v.PipeName())
+	return !os.IsNotExist(err)
+}
 
 // Dir is the volume's directory, where its server keeps its lock and log.
 func (v *Volume) Dir() string { return v.dir }

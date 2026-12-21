@@ -64,7 +64,7 @@ func (g *guestVolumes) serve(ctx context.Context, i int) error {
 	default:
 	}
 	g.seq++
-	if !g.send(guestspec.Control{ServeVolume: &guestspec.ServeHeld{Seq: g.seq, Index: i}}) {
+	if !g.send(guestspec.Control{ServeVolume: &guestspec.ServeHeld{Seq: g.seq, Index: i, Spin: int(volumeSpin() / time.Microsecond)}}) {
 		return ErrNotRunning
 	}
 	timer := time.NewTimer(serveWait)

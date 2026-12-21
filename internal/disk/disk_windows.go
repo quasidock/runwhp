@@ -89,7 +89,7 @@ func Create(path string, size int64, m Mode) (*File, error) {
 	if m == ReadOnly {
 		return nil, errors.New("disk: cannot create a read-only file")
 	}
-	f, err := open(path, m, windows.CREATE_NEW)
+	f, err := open(path, m, windows.CREATE_NEW, sharingRetries)
 	if err != nil {
 		return nil, err
 	}
@@ -110,10 +110,17 @@ func Create(path string, size int64, m Mode) (*File, error) {
 
 // Open opens an existing file in mode m.
 func Open(path string, m Mode) (*File, error) {
-	return open(path, m, windows.OPEN_EXISTING)
+	return open(path, m, windows.OPEN_EXISTING, sharingRetries)
 }
 
-func open(path string, m Mode, disposition uint32) (*File, error) {
+// OpenOnce is Open, but reports ErrInUse at once, without giving another
+// process that may hold the file briefly time to let it go: for a caller
+// that knows of a holder that does not.
+func OpenOnce(path string, m Mode) (*File, error) {
+	return open(path, m, windows.OPEN_EXISTING, 0)
+}
+
+func open(path string, m Mode, disposition uint32, retries int) (*File, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -133,7 +140,7 @@ func open(path string, m Mode, disposition uint32) (*File, error) {
 	var h windows.Handle
 	for try := 0; ; try++ {
 		h, err = windows.CreateFile(p, access, share, nil, disposition, flags, 0)
-		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || try == sharingRetries {
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || try == retries {
 			break
 		}
 		time.Sleep(sharingDelay)

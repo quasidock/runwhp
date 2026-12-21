@@ -30,6 +30,9 @@ const heldCreators = 4
 var held = struct {
 	mu     sync.Mutex
 	served map[int]*heldVolume // by index in Spec's volumes
+	// spin keeps the vCPUs from halting while the volumes are asked, as
+	// a volume's own guest's do: made with the first volume served.
+	spin *spinner
 }{served: map[int]*heldVolume{}}
 
 type heldVolume struct {
@@ -150,7 +153,7 @@ func newToken() string {
 // serveHeld answers Control.ServeVolume.
 func serveHeld(req *guestspec.ServeHeld) guestspec.ServeHeld {
 	reply := guestspec.ServeHeld{Seq: req.Seq, Index: req.Index}
-	if err := startHeld(req.Index); err != nil {
+	if err := startHeld(req.Index, time.Duration(req.Spin)*time.Microsecond); err != nil {
 		reply.Error = err.Error()
 		logf("serving volume %d: %v", req.Index, err)
 	}
@@ -158,8 +161,8 @@ func serveHeld(req *guestspec.ServeHeld) guestspec.ServeHeld {
 }
 
 // startHeld serves volume i, whose disk the container has, on its port,
-// if this guest does not already.
-func startHeld(i int) error {
+// if this guest does not already, spinning for spin after each request.
+func startHeld(i int, spin time.Duration) error {
 	held.mu.Lock()
 	defer held.mu.Unlock()
 	if held.served[i] != nil {
@@ -193,7 +196,10 @@ func startHeld(i int) error {
 	}
 	hv := &heldVolume{vol: vol, lfd: lfd, sessions: map[*heldSession]bool{}}
 	held.served[i] = hv
-	go acceptSessions(lfd, vol, nil, hv)
+	if held.spin == nil && spin > 0 {
+		held.spin = newSpinner(spin)
+	}
+	go acceptSessions(lfd, vol, held.spin, hv)
 	debugf("serving volume %d to other containers", i)
 	return nil
 }

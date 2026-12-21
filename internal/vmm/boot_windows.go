@@ -789,7 +789,19 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		var f *disk.File
 		var conn io.ReadWriteCloser // to the guest serving it, a holder's
 		for !(v.ThroughServer() && sharable) && conn == nil {
-			f, err = disk.Open(v.Disk(), disk.Exclusive)
+			// A running container that has the disk serves it already: the
+			// open would only fail, after its retries for a scanner.
+			if sharable && !creating && v.Serving() {
+				if conn, err = connectServed(ctx, v, cfg.ID); err == nil {
+					break
+				}
+			}
+			// A container that has the disk keeps it: only another holder,
+			// such as a scanner, is given time to let it go.
+			f, err = disk.OpenOnce(v.Disk(), disk.Exclusive)
+			if errors.Is(err, disk.ErrInUse) && !findHolder(root, v.Name, cfg.ID).Found {
+				f, err = disk.Open(v.Disk(), disk.Exclusive)
+			}
 			if !errors.Is(err, disk.ErrInUse) {
 				break
 			}
