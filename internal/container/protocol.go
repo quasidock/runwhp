@@ -77,6 +77,12 @@ const (
 	// and answers with the member's share of what the guest's devices
 	// moved.
 	OpMember = "member"
+	// OpServeVolume, to the runwhp of a running container whose VM has the
+	// disk of the volume Volume names, has its guest serve the volume to
+	// other containers, on the volume's pipe, as a volume's own server
+	// would, until the container's guest stops. It replies once the pipe
+	// serves.
+	OpServeVolume = "serve-volume"
 )
 
 // MemberRequest is OpMember's.
@@ -184,6 +190,8 @@ type Request struct {
 	// Join is OpJoin's, and Member OpMember's.
 	Join   *JoinRequest   `json:"join,omitempty"`
 	Member *MemberRequest `json:"member,omitempty"`
+	// Volume is OpServeVolume's, a volume's name.
+	Volume string `json:"volume,omitempty"`
 }
 
 // Reply is a container's runwhp's answer to a Request.

@@ -76,6 +76,7 @@ func prepareVolumes(spec *guestspec.Spec) error {
 					return err
 				}
 				storage.volumes = append(storage.volumes, fd)
+				storage.volumeIndex = append(storage.volumeIndex, i)
 			}
 			err = os.Mkdir(filepath.Join(dir, guestspec.VolumeData), 0o755)
 			if err != nil && !os.IsExist(err) {

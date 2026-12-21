@@ -124,7 +124,7 @@ func (v *Volume) InUse() (bool, error) {
 	if err != nil {
 		return true, nil // a container's runwhp has the disk
 	}
-	return st.Clients > 0, nil
+	return st.Clients > 0 || st.Holder != "", nil
 }
 
 // Store is the volumes in one runwhp store.

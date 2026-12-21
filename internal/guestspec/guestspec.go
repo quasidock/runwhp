@@ -593,6 +593,10 @@ type Control struct {
 	// off the bus, which init's kernel let go of: init rescans the bus only
 	// once those it let go of have left it.
 	Unplugged []string `json:"unplugged,omitempty"`
+	// ServeVolume, when set, has init serve a volume whose disk the
+	// container has to other containers. Init answers with an Event whose
+	// ServeVolume has the same Seq.
+	ServeVolume *ServeHeld `json:"serveVolume,omitempty"`
 }
 
 // Freeze asks init to freeze or thaw the container's processes, and is
@@ -647,6 +651,8 @@ type Event struct {
 	// Listen, with Spec.HostNetwork.Publish, says which ports the
 	// container has started and stopped listening on.
 	Listen *ListenChange `json:"listen,omitempty"`
+	// ServeVolume answers Control.ServeVolume.
+	ServeVolume *ServeHeld `json:"serveVolume,omitempty"`
 }
 
 // HostNetwork is how a guest takes part in the host's network, on its

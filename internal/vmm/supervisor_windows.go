@@ -125,6 +125,10 @@ type vmBoot struct {
 	// final says the container cannot run again: a member whose host is
 	// no more. Its restart policy does not apply.
 	final bool
+	// served are the volumes, by lower-case name, the guest serves to
+	// other containers; serveMu orders the requests to serve one.
+	served  map[string]*heldServing
+	serveMu sync.Mutex
 }
 
 // streams has the container's output pass through the hub to attached
@@ -360,8 +364,11 @@ func (s *Supervisor) hooks(b *vmBoot, waitStart bool) bootHooks {
 		// Once the container has ended, its last output is not to wait for
 		// attached runwhps: the guest passes it on, and goes, at once, and
 		// they are sent it from here.
-		ended:   s.hub.release,
-		stopped: s.hub.release,
+		ended: s.hub.release,
+		stopped: func() {
+			s.hub.release()
+			s.unserveVolumes(b)
+		},
 	}
 }
 
@@ -453,6 +460,7 @@ func (s *Supervisor) endBoot(b *vmBoot, code int, err error) (restart bool, dela
 	if !s.rec.Config.AutoRemove {
 		s.persist()
 	}
+	s.unserveVolumes(b)
 	rep := s.reply()
 	s.mu.Lock()
 	b.exit = rep
@@ -1056,6 +1064,8 @@ func (s *Supervisor) handle(c net.Conn, answered func()) {
 			rep = s.Networks(req)
 		case container.OpReprepare:
 			rep = s.Reprepare()
+		case container.OpServeVolume:
+			rep = s.serveVolume(req)
 		case container.OpUpdate:
 			switch {
 			case req.Restart != nil && req.Resources != nil:

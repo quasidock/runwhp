@@ -160,23 +160,20 @@ func TestSharedVolume(t *testing.T) {
 }
 
 // TestSharedVolumeAutomatic: a container needing a volume a running one
-// has is refused, and the volume becomes shared, so that once the holder
-// starts again, both use it at once.
+// has gets it at once, the holder's guest serving it, and the volume is
+// not shared for good.
 func TestSharedVolumeAutomatic(t *testing.T) {
 	parallel(t)
 	v := newVolume(t)
 	a := newName(t)
 	detached(t, "--name", a, "-v", v+":/data", alpine, "sh", "-c", "echo from-a > /data/a; sleep 300")
-	r := run(t, "-v", v+":/data", alpine, "cat", "/data/a")
-	if r.code != 125 || !strings.Contains(r.stderr, "volume "+v+" is in use by container "+a) || !strings.Contains(r.stderr, "shared from now on") {
-		t.Fatalf("a second container while the first runs: %+v", r)
+	expect(t, execIn(t, a, "sh", "-c", "until [ -s /data/a ]; do sleep 0.05; done"), "", 0)
+	expect(t, run(t, "-v", v+":/data", alpine, "sh", "-c", "cat /data/a; echo from-b > /data/b"), "from-a\n", 0)
+	// The holder sees what the other wrote, at once.
+	expect(t, execIn(t, a, "cat", "/data/b"), "from-b\n", 0)
+	if info := inspectVolume(t, v); info.Shared {
+		t.Errorf("the volume is shared for good once its holder served it: %+v", info)
 	}
-	if info := inspectVolume(t, v); !info.Shared {
-		t.Fatalf("the volume is not shared after the refusal: %+v", info)
-	}
-	cli(t, "restart", "-t", "0", a)
-	waitStatus(t, a, "running", 15*time.Second)
-	expect(t, run(t, "-v", v+":/data", alpine, "cat", "/data/a"), "from-a\n", 0)
 }
 
 // TestSharedVolumeCreated: containers made one after another on a volume,

@@ -52,6 +52,7 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 		return err
 	}
 	storage.volumes = append(storage.volumes, fd)
+	storage.volumeIndex = append(storage.volumeIndex, 0)
 	vol, err := volfs.Open(sharedVolumeDir)
 	if err != nil {
 		return err
@@ -61,46 +62,45 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 	ctl.mem.Store(mem)
 	go mem.reclaimLoop(spec.Reclaim, nil)
 
-	lfd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	lfd, err := listenVsock(guestspec.VolumePort)
 	if err != nil {
-		return fmt.Errorf("vsock: %w", err)
-	}
-	if err := unix.Bind(lfd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: guestspec.VolumePort}); err != nil {
-		return fmt.Errorf("vsock: %w", err)
-	}
-	if err := unix.Listen(lfd, 64); err != nil {
 		return fmt.Errorf("vsock: %w", err)
 	}
 	var spin *spinner
 	if spec.ServeSpin > 0 {
 		spin = newSpinner(time.Duration(spec.ServeSpin) * time.Microsecond)
 	}
-	go func() {
-		for {
-			nfd, _, err := unix.Accept4(lfd, unix.SOCK_CLOEXEC)
-			if errors.Is(err, unix.EINTR) || errors.Is(err, unix.ECONNABORTED) {
-				continue
-			}
-			if err != nil {
-				logf("vsock: accept: %v", err)
-				return
-			}
-			// A buffer larger than vsock's 256 KiB keeps large reads
-			// and writes flowing while each side handles what came
-			// before.
-			unix.SetsockoptUint64(nfd, unix.AF_VSOCK, unix.SO_VM_SOCKETS_BUFFER_MAX_SIZE, vsockBuffer)
-			unix.SetsockoptUint64(nfd, unix.AF_VSOCK, unix.SO_VM_SOCKETS_BUFFER_SIZE, vsockBuffer)
-			// Blocking, so that the goroutine reading waits in read(2)
-			// itself and serves what it reads at once, rather than
-			// being woken by Go's poller, another hand-off.
-			go serveSession(vol, &sessionConn{File: os.NewFile(uintptr(nfd), "vsock"), fd: nfd, spin: spin})
-		}
-	}()
+	go acceptSessions(lfd, vol, spin)
 	debugf("serving the volume")
 	ctl.send(guestspec.Event{Ready: true})
 	ctl.waitShutdown()
 	debugf("shutting down")
 	return nil
+}
+
+// acceptSessions serves vol on each connection to lfd, a session of its
+// own, until lfd is closed.
+func acceptSessions(lfd int, vol *volfs.Volume, spin *spinner) {
+	for {
+		nfd, _, err := unix.Accept4(lfd, unix.SOCK_CLOEXEC)
+		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.ECONNABORTED) {
+			continue
+		}
+		if err != nil {
+			if !errors.Is(err, unix.EBADF) && !errors.Is(err, unix.EINVAL) {
+				logf("vsock: accept: %v", err)
+			}
+			return
+		}
+		// A buffer larger than vsock's 256 KiB keeps large reads and
+		// writes flowing while each side handles what came before.
+		unix.SetsockoptUint64(nfd, unix.AF_VSOCK, unix.SO_VM_SOCKETS_BUFFER_MAX_SIZE, vsockBuffer)
+		unix.SetsockoptUint64(nfd, unix.AF_VSOCK, unix.SO_VM_SOCKETS_BUFFER_SIZE, vsockBuffer)
+		// Blocking, so that the goroutine reading waits in read(2)
+		// itself and serves what it reads at once, rather than being
+		// woken by Go's poller, another hand-off.
+		go serveSession(vol, &sessionConn{File: os.NewFile(uintptr(nfd), "vsock"), fd: nfd, spin: spin})
+	}
 }
 
 // sessionConn is a session's blocking vsock socket. Closing a blocking

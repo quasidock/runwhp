@@ -31,6 +31,11 @@ import (
 // container's runwhp and the server's guest, for as long as the container's
 // guest runs; the server stops a while after its last such connection
 // ends.
+//
+// A running container's runwhp whose VM has the volume's disk may serve
+// the pipe too, its guest serving the volume, once another container
+// needs it: see container.OpServeVolume. It answers status with Holder
+// set, and refuses stop.
 
 // Server requests' ops.
 const (
@@ -59,6 +64,9 @@ type ServerReply struct {
 	PID        int      `json:"pid,omitempty"`
 	Clients    int      `json:"clients"`
 	Containers []string `json:"containers,omitempty"`
+	// Holder, for status, is the running container whose guest serves the
+	// volume, as its VM has the disk, if not a server of the volume's own.
+	Holder string `json:"holder,omitempty"`
 }
 
 // ErrNoServer means no server serves the volume.

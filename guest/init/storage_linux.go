@@ -16,6 +16,8 @@ var storage = struct {
 	shares    int   // the virtio-fs mount, or -1
 	delegated int   // the delegated shares' virtio-fs mount, or -1
 	volumes   []int // each volume's file system
+	// volumeIndex is each one's index in Spec's volumes.
+	volumeIndex []int
 	// sharedVolumes are the virtio-fs mounts of volumes served by their own
 	// guests.
 	sharedVolumes []int

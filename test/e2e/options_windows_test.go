@@ -174,14 +174,13 @@ func TestVolumesFrom(t *testing.T) {
 	}
 	expect(t, run(t, "--volumes-from", vf, alpine, "cat", "/data/x", "/bind/f"), "x\nbindfile\n", 0)
 
-	// A running container with a volume to itself is asked to restart.
+	// A running container with a volume to itself serves it.
 	vol := newName(t)
 	t.Cleanup(func() { cli(t, "volume", "rm", vol) }) // after src goes
 	src := newName(t)
 	detached(t, "--name", src, "-v", vol+":/v", alpine, "sleep", "60")
-	if r := run(t, "--volumes-from", src, alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "restart") {
-		t.Errorf("--volumes-from a running source: %+v", r)
-	}
+	expect(t, run(t, "--volumes-from", src, alpine, "sh", "-c", "echo from > /v/f; cat /v/f"), "from\n", 0)
+	expect(t, execIn(t, src, "cat", "/v/f"), "from\n", 0)
 
 	// compose's volumes_from: a service's container, and container:NAME.
 	s := newOwnStore(t)

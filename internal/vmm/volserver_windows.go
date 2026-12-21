@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"sync"
 	"syscall"
 	"time"
 
@@ -110,6 +109,19 @@ func connectVolume(ctx context.Context, root string, v *volume.Volume, cfg *cont
 					continue
 				}
 				logf("volume %s: booting container %s again: %v", v.Name, h.Name, err)
+			case heldServe:
+				// It runs: its guest serves the volume, which the next
+				// connect reaches.
+				actx, acancel := context.WithTimeout(ctx, volumeStart)
+				rep, err := container.Ask(actx, root, h.ID, container.Request{Op: container.OpServeVolume, Volume: v.Name})
+				acancel()
+				if err == nil {
+					err = container.ReplyError(rep)
+				}
+				if err == nil {
+					continue
+				}
+				logf("volume %s: asking container %s to serve it: %v", v.Name, h.Name, err)
 			case heldWait:
 				select {
 				case <-ctx.Done():
@@ -227,10 +239,7 @@ type VolumeServer struct {
 	// Log takes the server's diagnostics and its guest's console.
 	Log io.Writer
 
-	mu       sync.Mutex
-	clients  map[net.Conn]string // connection -> container
-	stopping bool
-	idle     chan struct{} // signalled when the last client goes
+	relay *volumeRelay
 }
 
 func (s *VolumeServer) logf(format string, a ...any) {
@@ -322,10 +331,11 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 		answer(volume.ServerReply{Busy: true})
 		return 0
 	}
-	s.clients = map[net.Conn]string{}
-	s.idle = make(chan struct{}, 1)
-	stops := make(chan net.Conn)
-	go s.accept(l, g, stops)
+	s.relay = newVolumeRelay(func(ctx context.Context) (io.ReadWriteCloser, error) {
+		return g.DialPort(ctx, guestspec.VolumePort)
+	}, s.logf, s.Debug)
+	s.relay.stops = make(chan net.Conn)
+	go s.relay.accept(l)
 	s.logf("serving volume %s, pid %d", v.Name, os.Getpid())
 	answer(volume.ServerReply{OK: true, PID: os.Getpid()})
 
@@ -337,30 +347,30 @@ loop:
 	for {
 		select {
 		case <-timer.C:
-			if s.beginStop() {
+			if s.relay.beginStop() {
 				s.logf("no container has used the volume for %v; stopping", grace)
 				break loop
 			}
-		case <-s.idle:
+		case <-s.relay.idle:
 			timer.Reset(grace)
-		case c := <-stops:
-			if s.beginStop() {
+		case c := <-s.relay.stops:
+			if s.relay.beginStop() {
 				s.logf("asked to stop")
 				stopConn = c
 				break loop
 			}
-			volume.WriteReply(c, volume.ServerReply{Clients: s.count()})
+			volume.WriteReply(c, volume.ServerReply{Clients: s.relay.count()})
 			c.Close()
 		case <-g.Exited():
 			s.logf("the guest serving the volume stopped unasked; its containers get I/O errors until they start again")
-			s.beginStop()
+			s.relay.beginStop()
 			code = 1
 			break loop
 		}
 	}
 	timer.Stop()
 	l.Close()
-	s.closeClients()
+	s.relay.closeClients()
 	g.Close()
 	lock.Close()
 	if stopConn != nil {
@@ -384,133 +394,6 @@ func (s *VolumeServer) lock(v *volume.Volume) (io.Closer, error) {
 			return nil, volume.ErrServerBusy
 		}
 		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-// beginStop marks the server stopping, unless it serves a container.
-func (s *VolumeServer) beginStop() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.clients) > 0 {
-		return false
-	}
-	s.stopping = true
-	return true
-}
-
-func (s *VolumeServer) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.clients)
-}
-
-func (s *VolumeServer) closeClients() {
-	s.mu.Lock()
-	s.stopping = true
-	for c := range s.clients {
-		c.Close()
-	}
-	s.mu.Unlock()
-}
-
-// accept takes connections to the pipe until it is closed.
-func (s *VolumeServer) accept(l net.Listener, g *Guest, stops chan<- net.Conn) {
-	for {
-		c, err := l.Accept()
-		if err != nil {
-			return
-		}
-		go s.handle(c, g, stops)
-	}
-}
-
-func (s *VolumeServer) handle(c net.Conn, g *Guest, stops chan<- net.Conn) {
-	c.SetDeadline(time.Now().Add(5 * time.Second))
-	req, err := volume.ReadRequest(c)
-	c.SetDeadline(time.Time{})
-	if err != nil {
-		c.Close()
-		return
-	}
-	switch req.Op {
-	case volume.OpStatus:
-		s.mu.Lock()
-		rep := volume.ServerReply{OK: true, PID: os.Getpid(), Clients: len(s.clients)}
-		for _, id := range s.clients {
-			rep.Containers = append(rep.Containers, id)
-		}
-		s.mu.Unlock()
-		volume.WriteReply(c, rep)
-		c.Close()
-	case volume.OpStop:
-		stops <- c
-	case volume.OpConnect:
-		s.connect(c, req.Container, g)
-	default:
-		volume.WriteReply(c, volume.ServerReply{Error: "unknown op " + strconv.Quote(req.Op)})
-		c.Close()
-	}
-}
-
-// connect carries a container's FUSE frames to the guest, and the replies
-// back, until either side ends.
-func (s *VolumeServer) connect(c net.Conn, id string, g *Guest) {
-	s.mu.Lock()
-	if s.stopping {
-		s.mu.Unlock()
-		volume.WriteReply(c, volume.ServerReply{Busy: true})
-		c.Close()
-		return
-	}
-	s.clients[c] = id
-	s.mu.Unlock()
-	defer func() {
-		c.Close()
-		s.mu.Lock()
-		delete(s.clients, c)
-		last := len(s.clients) == 0
-		s.mu.Unlock()
-		if last {
-			select {
-			case s.idle <- struct{}{}:
-			default:
-			}
-		}
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	gc, err := g.DialPort(ctx, guestspec.VolumePort)
-	cancel()
-	if err != nil {
-		s.logf("connecting container %s to the guest: %v", id, err)
-		volume.WriteReply(c, volume.ServerReply{Error: err.Error()})
-		return
-	}
-	defer gc.Close()
-	if err := volume.WriteReply(c, volume.ServerReply{OK: true}); err != nil {
-		return
-	}
-	if s.Debug {
-		s.logf("container %s connected", id)
-	}
-	done := make(chan struct{}, 2)
-	var fromPipe, toGuest io.Reader = c, gc
-	var toPipe, intoGuest io.Writer = c, gc
-	if fuse.Tracing {
-		fromPipe, toGuest = tracedReader{c, fuse.TraceSrvPipeRead}, tracedReader{gc, fuse.TraceSrvRxRead}
-		toPipe, intoGuest = tracedWriter{c, fuse.TraceSrvPipeWritten}, tracedWriter{gc, fuse.TraceSrvVsockWritten}
-	}
-	go func() {
-		io.CopyBuffer(intoGuest, fromPipe, make([]byte, frameSplice))
-		done <- struct{}{}
-	}()
-	go func() {
-		io.CopyBuffer(toPipe, toGuest, make([]byte, frameSplice))
-		done <- struct{}{}
-	}()
-	<-done
-	fuse.TraceFlush()
-	if s.Debug {
-		s.logf("container %s disconnected", id)
 	}
 }
 

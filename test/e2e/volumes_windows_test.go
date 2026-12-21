@@ -182,13 +182,11 @@ func TestVolumeInUse(t *testing.T) {
 	v := newVolume(t)
 	var stdout syncBuffer
 	var stderr bytes.Buffer
-	cmd, interrupt := interruptible(t, &stdout, &stderr, "--init", "-v", v+":/d", alpine, "sh", "-c", "echo ready; sleep 30")
+	cmd, interrupt := interruptible(t, &stdout, &stderr, "--init", "-v", v+":/d", alpine, "sh", "-c", "echo held > /d/f; echo ready; sleep 30")
 	defer cmd.Process.Kill()
 
-	r := run(t, "-v", v+":/x", alpine, "true")
-	if r.code != 125 || !strings.Contains(r.stderr, "volume "+v+" is in use") {
-		t.Errorf("a second container: exit %d, stderr %q", r.code, r.stderr)
-	}
+	// A second container uses it at once, its holder's guest serving it.
+	expect(t, run(t, "-v", v+":/x", alpine, "sh", "-c", "cat /x/f; echo client > /x/g"), "held\n", 0)
 	if r := volumeCmd(t, nil, "", "rm", v); r.code != 1 || !strings.Contains(r.stderr, "in use") {
 		t.Errorf("volume rm of a volume in use: exit %d, stderr %q", r.code, r.stderr)
 	}
@@ -200,7 +198,7 @@ func TestVolumeInUse(t *testing.T) {
 	if code := exitCode(waitGuarded(t, cmd)); code != 130 {
 		t.Errorf("exit %d after Ctrl+Break, want 130", code)
 	}
-	expect(t, run(t, "-v", v+":/x", alpine, "true"), "", 0)
+	expect(t, run(t, "-v", v+":/x", alpine, "cat", "/x/g"), "client\n", 0)
 }
 
 // TestVolumeAfterHardStop stops the VM at once, in the middle of writes:

@@ -329,3 +329,35 @@ func TestHold(t *testing.T) {
 		t.Errorf("a try after Hold: %v, want EAGAIN", err)
 	}
 }
+
+// A volume that keeps the process's umask still makes files with the mode
+// asked, and leaves the umask alone.
+func TestKeepUmask(t *testing.T) {
+	v, dir := volume(t)
+	if err := v.KeepUmask(2); err != nil {
+		t.Fatal(err)
+	}
+	old := unix.Umask(0o022)
+	defer unix.Umask(old)
+	s := session(t, v)
+	_, fh := create(t, s, root, fuse.RootID, "f", 0o666)
+	s.Release(0, fh)
+	if _, err := s.Mkdir(root, fuse.RootID, "d", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Mknod(root, fuse.RootID, "p", unix.S_IFIFO|0o666, 0); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]os.FileMode{"f": 0o666, "d": os.ModeDir | 0o777, "p": os.ModeNamedPipe | 0o666} {
+		fi, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode() != want {
+			t.Errorf("%s: mode %v, want %v", name, fi.Mode(), want)
+		}
+	}
+	if got := unix.Umask(0o022); got != 0o022 {
+		t.Errorf("the process's umask is %#o after serving, want 0o022", got)
+	}
+}

@@ -493,6 +493,14 @@ func (c *controller) listen(port *os.File) {
 			// Before any later change or member, which may rescan.
 			unplugged(m.Unplugged)
 		}
+		if sv := m.ServeVolume; sv != nil {
+			// Opening the volume takes a moment, which signals should not
+			// wait out.
+			go func() {
+				reply := serveHeld(sv)
+				c.send(guestspec.Event{ServeVolume: &reply})
+			}()
+		}
 		if mm := m.Member; mm != nil {
 			// Its devices take a while to appear, and it to start.
 			go c.member(mm)

@@ -180,7 +180,8 @@ func listenVsock(p uint32) (int, error) {
 		unix.Close(fd)
 		return -1, err
 	}
-	if err := unix.Listen(fd, 8); err != nil {
+	// Room for the containers connecting at once to a volume served.
+	if err := unix.Listen(fd, 64); err != nil {
 		unix.Close(fd)
 		return -1, err
 	}

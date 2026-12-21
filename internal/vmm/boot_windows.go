@@ -100,6 +100,8 @@ type vmHandles struct {
 	limiter *guestLimiter
 	// networker asks init to change the container's networks.
 	networker *guestNetworker
+	// volumes asks init to serve a volume whose disk the VM has.
+	volumes *guestVolumes
 	// logf is the VM's debug log.
 	logf func(string, ...any)
 	// plug, in a guest that grows, plugs its memory.
@@ -304,7 +306,9 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	}
 	guest, top := newGuestStats(proxy), newGuestTop(proxy)
 	freezer, limiter, networker := newGuestFreezer(proxy), newGuestLimiter(proxy), newGuestNetworker(proxy)
-	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver, onNetwork: networker.deliver}
+	volumes := newGuestVolumes(proxy)
+	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver, onNetwork: networker.deliver,
+		onServeVolume: volumes.deliver}
 	var plug *memPlug
 	if p := guestFiles.plug; p.size > 0 {
 		plug = newMemPlug(p, shape.Memory, logf)
@@ -363,7 +367,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	}
 	// Once the guest has stopped, its members have left it.
 	defer members.closeAll("the container it shares a network with stopped")
-	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker, logf: logf, plug: plug, cpus: cfg.VCPUs(), directVolumes: storage.direct, members: members}
+	handles := &vmHandles{vsock: vsock, probe: &vm.Probe{}, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker, volumes: volumes, logf: logf, plug: plug, cpus: cfg.VCPUs(), directVolumes: storage.direct, members: members}
 	// Init says when it has nothing left to do: what the container wrote
 	// has reached the host, and the rest is the kernel's reset.
 	status.onFinal = func() { handles.probe.Stop("init is done") }
@@ -763,7 +767,8 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		// itself, or it is a build cache's.
 		sharable := u.Root == "" && !u.Exclusive
 		var f *disk.File
-		for !(v.Shared && sharable) {
+		var conn io.ReadWriteCloser // to the guest serving it, a holder's
+		for !(v.Shared && sharable) && conn == nil {
 			f, err = disk.Open(v.Disk(), disk.Exclusive)
 			if !errors.Is(err, disk.ErrInUse) {
 				break
@@ -771,16 +776,17 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 			if !sharable {
 				return nil, &volume.InUseError{Name: v.Name}
 			}
-			// Another container has it: the volume becomes shared, if
-			// it can be.
-			if v, err = resolveHeld(ctx, root, v, cfg, creating, logf); err != nil {
+			// Another container has it: it serves the volume, or the
+			// volume becomes shared, if it can be.
+			if v, conn, err = resolveHeld(ctx, root, v, cfg, creating, logf); err != nil {
 				return nil, err
 			}
 		}
-		if v.Shared && sharable {
-			conn, err := connectVolume(ctx, root, v, cfg, logf)
-			if err != nil {
-				return nil, err
+		if conn != nil || v.Shared && sharable {
+			if conn == nil {
+				if conn, err = connectVolume(ctx, root, v, cfg, logf); err != nil {
+					return nil, err
+				}
 			}
 			fwd := fuse.NewForwarder(conn)
 			fwd.Logf = func(format string, a ...any) {
