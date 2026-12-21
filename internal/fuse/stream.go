@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,61 @@ const NoteBreak = 0x72770002
 // request frame whose unique is 0: an acknowledgement of breaks recalled.
 // It gets no reply; the server hands it to Server.OnNote.
 const NoteAck = 0x72770003
+
+// NoteMoved is a note's kind, as NoteRunwhp is: the server has handed the
+// stream's session on to another, and ends the stream after it. The note
+// carries the session's token, which the guest's side gives the new server;
+// see Forwarder.Resume. Every request the server read was answered before
+// the note, save those that waited, such as SETLKW, which get no reply; the
+// guest's side sends again, to the new server, every request still waiting
+// for one.
+const NoteMoved = 0x72770004
+
+// ErrMoving is what a request that waits, such as SETLKW, returns once its
+// session is being handed on: it gets no reply, and the guest's side sends
+// it again to the session's new server. See Move.
+var ErrMoving = errors.New("fuse: the session is moving")
+
+// ErrMoved is what ServeStreamMove returns once it has handed its session
+// on.
+var ErrMoved = errors.New("fuse: the session moved")
+
+// A Move hands a stream's session on to another server, as ServeStreamMove
+// serves the stream.
+type Move struct {
+	stop, hold func()
+	asked      atomic.Bool
+	mu         sync.Mutex
+	token      string
+}
+
+// NewMove makes a Move. stop must make the stream's reading end, at once
+// and from then on, as shutting a socket down for reading does; hold must
+// end the session's requests that wait with ErrMoving.
+func NewMove(stop, hold func()) *Move { return &Move{stop: stop, hold: hold} }
+
+// Ask has the stream's session handed on under token: ServeStreamMove stops
+// reading, and returns ErrMoved once the session is idle.
+func (m *Move) Ask(token string) {
+	m.mu.Lock()
+	if m.asked.Load() {
+		m.mu.Unlock()
+		return
+	}
+	m.token = token
+	m.asked.Store(true)
+	m.mu.Unlock()
+	m.stop()
+}
+
+func (m *Move) taken() (string, bool) {
+	if m == nil || !m.asked.Load() {
+		return "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.token, true
+}
 
 const (
 	frameHeaderLen = 8
@@ -246,6 +302,16 @@ func inline(op uint32, msg []byte) bool {
 // conn's Close, if it has one, must wake a Read waiting on it: ServeStream
 // closes conn when a reply cannot be written.
 func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
+	return ServeStreamMove(conn, s, abort, nil)
+}
+
+// ServeStreamMove serves as ServeStream does, and hands the session on once
+// m is asked to: it stops reading, ends the requests that wait with m's hold
+// rather than abort, and waits for the rest; then it sends a NoteMoved after
+// their replies and returns ErrMoved, and the caller exports the session for
+// its new server and closes conn. A frame read after m was asked is
+// dropped: the guest's side sends it again.
+func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error {
 	br := bufio.NewReaderSize(conn, streamBuffer)
 	cw := newCombiningWriter(conn, func(error) {
 		// Replies can no longer be sent: end the stream, which ends the
@@ -310,7 +376,7 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 		var msg []byte
 		var replyMax uint32
 		msg, replyMax, err = readFrame(br, &buf)
-		if err != nil {
+		if err != nil || m != nil && m.asked.Load() {
 			break
 		}
 		op := Opcode(msg)
@@ -358,10 +424,17 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 			pool.Put(bp)
 		}()
 	}
-	if abort != nil {
+	token, moved := m.taken()
+	if moved {
+		m.hold()
+	} else if abort != nil {
 		abort()
 	}
 	wg.Wait()
+	if moved {
+		cw.send(outFrame{msg: noteKindMessage(NoteMoved, []byte(token))})
+		return ErrMoved
+	}
 	if errors.Is(err, io.EOF) {
 		return nil
 	}
@@ -376,36 +449,72 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 //
 // Once the stream fails, every request waiting and every later one is
 // answered EIO: the server's nodes and file handles were its alone, and
-// cannot be taken up again on another stream.
+// cannot be taken up again on another stream, save when the server hands
+// the session on itself, with a NoteMoved. Then, with Resume set, the
+// Forwarder holds the requests that come, and once the stream ends, opens
+// one to the session's new server, and sends it every request still
+// waiting for a reply, in the order they came, then those it held. A
+// FORGET sent as the server stopped reading is lost, which only leaves the
+// server remembering a node longer.
 type Forwarder struct {
-	// Logf, when set, reports why the stream ended.
+	// Logf, when set, reports why the stream ended, and when the session
+	// moved.
 	Logf func(format string, a ...any)
+	// Resume, when set, opens a stream to the server a session was handed
+	// on to, given the token its NoteMoved carried. It may take long, as
+	// the new server may be starting; requests wait meanwhile.
+	Resume func(token string) (io.ReadWriteCloser, error)
 
-	conn   io.ReadWriteCloser
-	cw     *combiningWriter
 	notify atomic.Pointer[func([]byte)]
 	breaks atomic.Pointer[func([]byte)]
 
 	mu      sync.Mutex
+	conn    io.ReadWriteCloser
+	cw      *combiningWriter
+	gen     uint64 // counts the streams
 	pending map[uint64]forwarded
 	failed  error
+	// holding is set from a NoteMoved until the new server has been sent
+	// what was waiting; requests that come meanwhile are queued.
+	holding  bool
+	queue    []outFrame
+	movedGen uint64 // the stream whose NoteMoved came last
 
-	// Requests counts the requests forwarded, and Failed those answered
-	// EIO because the stream had ended.
-	Requests, Failed atomic.Uint64
+	// Requests counts the requests forwarded, Failed those answered EIO
+	// because the stream had ended, and Moves the times the session
+	// followed its server's hand-over.
+	Requests, Failed, Moves atomic.Uint64
 }
 
 type forwarded struct {
-	reply [][]byte
-	done  func(uint32)
+	req      []byte // to send again, should the session move
+	replyMax uint32
+	reply    [][]byte
+	done     func(uint32)
 }
+
+// writeGrace is how long a Forwarder that can follow its session waits,
+// after a write to its stream fails, for the stream's reading to end it:
+// a server handing the session on stops reading before its NoteMoved
+// comes.
+const writeGrace = 2 * time.Second
 
 // NewForwarder forwards requests over conn, which it owns from then on.
 func NewForwarder(conn io.ReadWriteCloser) *Forwarder {
-	f := &Forwarder{conn: conn, pending: make(map[uint64]forwarded)}
-	f.cw = newCombiningWriter(conn, func(err error) { f.fail(err) })
-	go f.read()
+	f := &Forwarder{pending: make(map[uint64]forwarded)}
+	f.start(conn)
 	return f
+}
+
+// start has f forward over conn from then on; f.mu must be held, or f not
+// yet shared.
+func (f *Forwarder) start(conn io.ReadWriteCloser) {
+	f.gen++
+	gen := f.gen
+	var cw *combiningWriter
+	cw = newCombiningWriter(conn, func(err error) { f.writeFailed(cw, err) })
+	f.conn, f.cw = conn, cw
+	go f.read(conn, gen)
 }
 
 // SetNotify has notify given each note the server sends, from then on; see
@@ -420,13 +529,33 @@ func (f *Forwarder) SetNotify(notify func(note []byte)) { f.notify.Store(&notify
 func (f *Forwarder) SetBreaks(breaks func(note []byte)) { f.breaks.Store(&breaks) }
 
 // SendNote sends note to the server as a NoteAck, and reports whether it
-// went.
+// went, or waits to go to the session's new server.
 func (f *Forwarder) SendNote(note []byte) bool {
 	m := make([]byte, inHeaderLen+len(note))
 	le.PutUint32(m[0:], uint32(len(m)))
 	le.PutUint32(m[4:], NoteAck)
 	copy(m[inHeaderLen:], note)
-	return f.cw.send(outFrame{msg: m})
+	cw, held := f.sender(outFrame{msg: m})
+	if cw == nil {
+		return held
+	}
+	return cw.send(outFrame{msg: m})
+}
+
+// sender returns the writer to send fr with, or nil if fr is not to be
+// sent now: held, for the session's new server, or dropped, as the stream
+// has failed.
+func (f *Forwarder) sender(fr outFrame) (cw *combiningWriter, held bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.failed != nil:
+		return nil, false
+	case f.holding:
+		f.queue = append(f.queue, fr)
+		return nil, true
+	}
+	return f.cw, false
 }
 
 // ServeAsync forwards one request; done is called with the length of its
@@ -441,10 +570,13 @@ func (f *Forwarder) ServeAsync(req []byte, reply [][]byte, done func(uint32)) {
 	unique := le.Uint64(req[8:])
 	Mark(TraceTaken, unique)
 	if replyless(op) {
-		f.cw.send(outFrame{msg: req})
+		if cw, _ := f.sender(outFrame{msg: req}); cw != nil {
+			cw.send(outFrame{msg: req})
+		}
 		done(0)
 		return
 	}
+	fr := outFrame{msg: req, replyMax: uint32(min(capacity(reply), MaxFrame))}
 	f.mu.Lock()
 	if err := f.failed; err != nil {
 		f.mu.Unlock()
@@ -452,11 +584,19 @@ func (f *Forwarder) ServeAsync(req []byte, reply [][]byte, done func(uint32)) {
 		done(errorReply(reply, unique, EIO))
 		return
 	}
-	f.pending[unique] = forwarded{reply, done}
+	f.pending[unique] = forwarded{req, fr.replyMax, reply, done}
+	if f.holding {
+		f.queue = append(f.queue, fr)
+		f.mu.Unlock()
+		return
+	}
+	cw := f.cw
 	f.mu.Unlock()
-	if !f.cw.send(outFrame{msg: req, replyMax: uint32(min(capacity(reply), MaxFrame))}) {
+	if !cw.send(fr) && f.Resume == nil {
 		f.fail(errors.New("fuse: forwarding stopped"))
 	}
+	// Else the request waits: for its stream's reading to end the stream,
+	// or for the session's new server.
 }
 
 // Serve forwards one request and waits for its reply, as virtio.FsHandler
@@ -467,12 +607,18 @@ func (f *Forwarder) Serve(req []byte, reply [][]byte) uint32 {
 	return <-got
 }
 
-func (f *Forwarder) read() {
-	br := bufio.NewReaderSize(f.conn, streamBuffer)
+// read reads the replies from conn, f's stream number gen.
+func (f *Forwarder) read(conn io.ReadWriteCloser, gen uint64) {
+	br := bufio.NewReaderSize(conn, streamBuffer)
 	var buf []byte
+	moved := "" // the token of the NoteMoved read
 	for {
 		msg, _, err := readFrame(br, &buf)
 		if err != nil {
+			if moved != "" && f.Resume != nil {
+				f.follow(moved)
+				return
+			}
 			f.fail(err)
 			return
 		}
@@ -490,6 +636,11 @@ func (f *Forwarder) read() {
 				}
 			case kind == NoteBreak && f.breaks.Load() != nil:
 				(*f.breaks.Load())(append([]byte(nil), msg[outHeaderLen:]...))
+			case kind == NoteMoved && f.Resume != nil && len(msg) > outHeaderLen:
+				moved = string(msg[outHeaderLen:])
+				f.mu.Lock()
+				f.holding, f.movedGen = true, gen
+				f.mu.Unlock()
 			default:
 				f.fail(fmt.Errorf("fuse: a note of kind %#x", kind))
 				return
@@ -514,6 +665,93 @@ func (f *Forwarder) read() {
 	}
 }
 
+// follow takes the session to the server it was handed on to, with token:
+// it opens a stream there, and sends it every request still waiting for a
+// reply, then those held meanwhile.
+func (f *Forwarder) follow(token string) {
+	f.mu.Lock()
+	old, oldConn := f.cw, f.conn
+	f.mu.Unlock()
+	old.stop()
+	oldConn.Close()
+	conn, err := f.Resume(token)
+	if err != nil {
+		f.fail(fmt.Errorf("fuse: following the session to its new server: %w", err))
+		return
+	}
+	f.mu.Lock()
+	if f.failed != nil {
+		f.mu.Unlock()
+		conn.Close()
+		return
+	}
+	// Those waiting that were sent to the old server go first, in the
+	// order they came, which their uniques give; then those held.
+	queued := map[uint64]bool{}
+	for _, fr := range f.queue {
+		if fr.replyMax != 0 {
+			queued[le.Uint64(fr.msg[8:])] = true
+		}
+	}
+	var again []uint64
+	for u := range f.pending {
+		if !queued[u] {
+			again = append(again, u)
+		}
+	}
+	slices.Sort(again)
+	frames := make([]outFrame, 0, len(again))
+	for _, u := range again {
+		p := f.pending[u]
+		frames = append(frames, outFrame{msg: p.req, replyMax: p.replyMax})
+	}
+	f.start(conn)
+	cw, gen := f.cw, f.gen
+	f.mu.Unlock()
+	resent, held := len(frames), 0
+	for {
+		for _, fr := range frames {
+			cw.send(fr)
+		}
+		f.mu.Lock()
+		frames, f.queue = f.queue, nil
+		if len(frames) == 0 || f.failed != nil {
+			// Hold on only if the new server has handed the session on
+			// already.
+			if f.movedGen != gen {
+				f.holding = false
+			}
+			f.mu.Unlock()
+			break
+		}
+		f.mu.Unlock()
+		held += len(frames)
+	}
+	f.Moves.Add(1)
+	if f.Logf != nil {
+		f.Logf("fuse: the session moved to its new server: %d requests sent again, %d held meanwhile", resent, held)
+	}
+}
+
+// writeFailed is called once a write to the stream cw writes has failed.
+// Without Resume, the stream ends then. With it, the stream's reading
+// decides, as a server handing the session on stops reading before its
+// NoteMoved comes; the stream ends if no NoteMoved comes soon.
+func (f *Forwarder) writeFailed(cw *combiningWriter, err error) {
+	if f.Resume == nil {
+		f.fail(err)
+		return
+	}
+	time.AfterFunc(writeGrace, func() {
+		f.mu.Lock()
+		still := f.cw == cw && !f.holding
+		f.mu.Unlock()
+		if still {
+			f.fail(err)
+		}
+	})
+}
+
 // fail ends the stream: every request waiting is answered EIO.
 func (f *Forwarder) fail(err error) {
 	f.mu.Lock()
@@ -524,13 +762,15 @@ func (f *Forwarder) fail(err error) {
 	f.failed = err
 	pending := f.pending
 	f.pending = nil
+	f.queue = nil
+	cw, conn := f.cw, f.conn
 	f.mu.Unlock()
 	if f.Logf != nil && !errors.Is(err, errAborted) {
 		f.Logf("fuse: forwarding ended, %d requests waiting: %v", len(pending), err)
 	}
 	TraceFlush()
-	f.cw.stop()
-	f.conn.Close()
+	cw.stop()
+	conn.Close()
 	for unique, p := range pending {
 		f.Failed.Add(1)
 		p.done(errorReply(p.reply, unique, EIO))
@@ -554,7 +794,11 @@ func (f *Forwarder) Stats() string {
 	f.mu.Lock()
 	waiting := len(f.pending)
 	f.mu.Unlock()
-	return fmt.Sprintf("fuse requests forwarded: %d, %d waiting, %d failed", f.Requests.Load(), waiting, f.Failed.Load())
+	s := fmt.Sprintf("fuse requests forwarded: %d, %d waiting, %d failed", f.Requests.Load(), waiting, f.Failed.Load())
+	if m := f.Moves.Load(); m != 0 {
+		s += fmt.Sprintf(", moved %d times", m)
+	}
+	return s
 }
 
 // noteMessage is a NoteRunwhp message carrying note.

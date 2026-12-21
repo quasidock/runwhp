@@ -134,6 +134,8 @@ func (s *Session) Setlk(c fuse.Context, id, fh, owner uint64, lk fuse.Lock, flag
 		case <-time.After(lockPoll):
 		case <-s.closed:
 			return fuse.EIO
+		case <-s.moving:
+			return fuse.ErrMoving
 		}
 	}
 }

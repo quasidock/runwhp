@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -284,5 +285,47 @@ func TestDropImported(t *testing.T) {
 	}
 	if v.Imported() != 1 || v.DropImported() != 1 || v.Imported() != 0 {
 		t.Error("the imported session was not dropped")
+	}
+}
+
+// Hold ends a session's lock waiters with ErrMoving, which gets them no
+// reply, so their guest sends them again to the session's new server.
+func TestHold(t *testing.T) {
+	v, _ := volume(t)
+	a, b := session(t, v), session(t, v)
+	e, fha := create(t, a, root, fuse.RootID, "f", 0o644)
+	eb, err := b.Lookup(root, fuse.RootID, "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fhb, err := b.Open(root, eb.Node, unix.O_RDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := fuse.Lock{Type: fuse.LockWrite, End: fuse.LockToEnd}
+	if err := a.Setlk(root, e.Node, fha, 1, whole, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	w := make(chan error, 1)
+	go func() { w <- b.Setlk(root, eb.Node, fhb, 2, whole, 0, true) }()
+	select {
+	case err := <-w:
+		t.Fatalf("the waiter returned while the lock was held: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	b.Hold()
+	select {
+	case err := <-w:
+		if !errors.Is(err, fuse.ErrMoving) {
+			t.Fatalf("the waiter of a session held: %v, want ErrMoving", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiter was not ended by Hold")
+	}
+	if err := b.Setlk(root, eb.Node, fhb, 2, whole, 0, true); !errors.Is(err, fuse.ErrMoving) {
+		t.Errorf("a wait after Hold: %v", err)
+	}
+	if err := b.Setlk(root, eb.Node, fhb, 2, whole, 0, false); !errors.Is(err, fuse.EAGAIN) {
+		t.Errorf("a try after Hold: %v, want EAGAIN", err)
 	}
 }

@@ -128,6 +128,8 @@ type Session struct {
 	handles map[uint64]*handle
 	nextFh  uint64
 	closed  chan struct{}
+	moving  chan struct{} // closed by Hold
+	holdOne sync.Once
 
 	// notes are the changes other sessions made, for the guest to replay,
 	// and note what is yet to go; intent is the replayer's; see
@@ -159,12 +161,18 @@ type handle struct {
 
 // NewSession starts a guest's session.
 func (v *Volume) NewSession() *Session {
-	s := &Session{v: v, nodes: map[uint64]*node{}, handles: map[uint64]*handle{}, closed: make(chan struct{}),
+	s := &Session{v: v, nodes: map[uint64]*node{}, handles: map[uint64]*handle{}, closed: make(chan struct{}), moving: make(chan struct{}),
 		notes: make(chan []byte), note: noted{modified: map[uint64]bool{}, wake: make(chan struct{}, 1)}}
 	s.nodes[fuse.RootID] = &node{id: fuse.RootID, fd: v.root, ino: v.ino, mode: fuse.ModeDir, lookup: 1, owners: map[uint64]int{}}
 	s.sessionLeases.init()
 	return s
 }
+
+// Hold ends the session's requests waiting for a lock with
+// fuse.ErrMoving, which gets them no reply, as the session is about to be
+// exported: the guest sends them again to the session's new server. Later
+// ones end so too.
+func (s *Session) Hold() { s.holdOne.Do(func() { close(s.moving) }) }
 
 // Close ends the session: its files are closed and its locks let go, and
 // its requests waiting for a lock fail.

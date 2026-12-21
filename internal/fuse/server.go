@@ -333,6 +333,9 @@ func (s *Server) Serve(req []byte, reply [][]byte) uint32 {
 		err = EINVAL
 		s.logf("fuse: %s request too short", opName(op))
 	}
+	if errors.Is(err, ErrMoving) {
+		return 0 // the guest sends it again to the session's new server
+	}
 	return s.reply(reply, unique, out, err, op)
 }
 
