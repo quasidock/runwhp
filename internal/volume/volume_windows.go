@@ -272,7 +272,7 @@ func (s *Store) SetServed(name string, served bool) error {
 
 // ThroughServer says containers reach the volume through its server, as
 // it is shared, or served for now.
-func (v *Volume) ThroughServer() bool { return v.Shared || v.Served }
+func (v *Volume) ThroughServer() bool { return v.Shared || v.Served || v.Kind() == KindTmpfs }
 
 // Create makes a new volume with a file system of size bytes. A volume
 // is made in the store's tmp directory and moved into place whole, so a

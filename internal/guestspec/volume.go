@@ -24,6 +24,14 @@ const ServeVolume = "volume"
 // serves its volume.
 const VolumePort = 1029
 
+// VolumeTmpfs is a tmpfs volume a guest serves: Options are the o option
+// of Docker's local driver, which tmpfs takes as mount options, as Docker
+// mounts it; mode, uid and gid are those of the volume's _data directory,
+// which containers see.
+type VolumeTmpfs struct {
+	Options string `json:"options,omitempty"`
+}
+
 // A volume a running container has the disk of is served to other
 // containers by that container's guest, as a volume's own guest serves
 // it: once the host sends Control.ServeVolume, init serves volume i's file

@@ -276,6 +276,9 @@ type Spec struct {
 	// reach their kernels. 0 lets them cache nothing.
 	ServeCache       int `json:"serveCache,omitempty"`
 	ServeCacheMargin int `json:"serveCacheMargin,omitempty"`
+	// ServeTmpfs, with ServeVolume, has init serve a tmpfs rather than a
+	// volume disk: a tmpfs volume's, whose files are in the guest's memory.
+	ServeTmpfs *VolumeTmpfs `json:"serveTmpfs,omitempty"`
 	// Member, when not 0, is the member's index, for a member init: its
 	// disks and file systems are MemberSerial's and MemberFSTag's, its
 	// ports MemberPort's, and its hostname and the files of /etc runwhp

@@ -40,3 +40,21 @@ func TestBoundMounts(t *testing.T) {
 		t.Errorf("volumeTarget: %q", got)
 	}
 }
+
+// TestTmpfsServerMemory: a tmpfs volume's guest has its size and 256 MiB,
+// in MiB, or a server's usual memory if the size is not in bytes.
+func TestTmpfsServerMemory(t *testing.T) {
+	for o, want := range map[string]uint64{
+		"":                    volumeMemory,
+		"uid=1000":            volumeMemory,
+		"size=10m,uid=1000":   (10 + 256) << 20,
+		"size=1g":             (1024 + 256) << 20,
+		"size=1000":           257 << 20,
+		"size=50%":            volumeMemory,
+		"mode=700,size=2048k": 258 << 20,
+	} {
+		if got := tmpfsServerMemory(o); got != want {
+			t.Errorf("%q: %d MiB, want %d", o, got>>20, want>>20)
+		}
+	}
+}

@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -33,21 +35,27 @@ const sharedVolumeDir = "/volume"
 func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 	// The guests asking apply their processes' umasks themselves.
 	syscall.Umask(0)
-	devices, err := waitDisks([]string{guestspec.VolumeSerial(0)})
-	if err != nil {
-		return err
-	}
-	dev := devices[guestspec.VolumeSerial(0)]
 	if err := os.MkdirAll(sharedVolumeDir, 0o755); err != nil {
 		return err
 	}
-	openRCUExpedited()
-	replay := needsRecovery(dev)
-	if err := syscall.Mount(dev, sharedVolumeDir, "ext4", 0, volumeMountOpts); err != nil {
-		return fmt.Errorf("mounting the volume disk (%s): %w", dev, err)
-	}
-	if replay {
-		logf("the volume's journal was replayed: it was last used by a guest that did not stop cleanly")
+	if t := spec.ServeTmpfs; t != nil {
+		if err := mountTmpfsVolume(t.Options); err != nil {
+			return err
+		}
+	} else {
+		devices, err := waitDisks([]string{guestspec.VolumeSerial(0)})
+		if err != nil {
+			return err
+		}
+		dev := devices[guestspec.VolumeSerial(0)]
+		openRCUExpedited()
+		replay := needsRecovery(dev)
+		if err := syscall.Mount(dev, sharedVolumeDir, "ext4", 0, volumeMountOpts); err != nil {
+			return fmt.Errorf("mounting the volume disk (%s): %w", dev, err)
+		}
+		if replay {
+			logf("the volume's journal was replayed: it was last used by a guest that did not stop cleanly")
+		}
 	}
 	fd, err := syscall.Open(sharedVolumeDir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
@@ -259,6 +267,42 @@ func cpuPause()
 
 // schedIdle is Linux's SCHED_IDLE.
 const schedIdle = 5
+
+// mountTmpfsVolume mounts a tmpfs volume's tmpfs, with options as tmpfs
+// takes them, and makes its _data directory, which containers see, with
+// the mode, owner and group the options give, as Docker's local driver's
+// tmpfs has them: 1777 and root's, unless they say otherwise.
+func mountTmpfsVolume(options string) error {
+	flags, data := tmpfsFlags(options)
+	if err := syscall.Mount("tmpfs", sharedVolumeDir, "tmpfs", flags, data); err != nil {
+		// As Docker words it.
+		return fmt.Errorf("failed to mount local volume: mount tmpfs, data: %s: %w", options, err)
+	}
+	mode, uid, gid := uint64(0o1777), 0, 0
+	for _, o := range strings.Split(options, ",") {
+		k, v, _ := strings.Cut(o, "=")
+		var err error
+		switch k {
+		case "mode":
+			mode, err = strconv.ParseUint(v, 8, 32)
+		case "uid":
+			uid, err = strconv.Atoi(v)
+		case "gid":
+			gid, err = strconv.Atoi(v)
+		}
+		if err != nil {
+			return fmt.Errorf("tmpfs option %s: %w", o, err)
+		}
+	}
+	dataDir := sharedVolumeDir + "/" + guestspec.VolumeData
+	if err := os.Mkdir(dataDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Lchown(dataDir, uid, gid); err != nil {
+		return err
+	}
+	return syscall.Chmod(dataDir, uint32(mode))
+}
 
 // serveSession serves one container's requests until its connection ends.
 // hv, if set, is the volume the container has the disk of, which the

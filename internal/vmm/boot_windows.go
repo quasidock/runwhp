@@ -184,6 +184,9 @@ type guestOpts struct {
 	// serves it as guestspec.Spec.Serve says until the host sends
 	// Shutdown.
 	serve string
+	// tmpfs, with serve ServeVolume, serves a tmpfs volume's tmpfs rather
+	// than the config's one volume.
+	tmpfs *guestspec.VolumeTmpfs
 	// noNIC leaves the network device out, though init names the network
 	// as the config says; noBalloon leaves the balloon out.
 	noNIC, noBalloon bool
@@ -577,6 +580,7 @@ func containerSpec(cfg *container.Config, storage *containerStorage, scratch, ke
 		spec.ServeSpin = int(volumeSpin() / time.Microsecond)
 		spec.ServeCache = int(envMillis("RUNWHP_VOLUME_CACHE_MS", volumeCache) / time.Millisecond)
 		spec.ServeCacheMargin = int(envMillis("RUNWHP_VOLUME_MARGIN_MS", volumeCacheMargin) / time.Millisecond)
+		spec.ServeTmpfs = opts.tmpfs
 	}
 	return spec
 }

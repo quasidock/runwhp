@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -343,17 +344,25 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 	defer lock.Close()
 
 	memory := uint64(volumeMemory)
+	opts := &guestOpts{serve: guestspec.ServeVolume, noNIC: true}
+	volumes := []container.Volume{{Name: v.Name, Exclusive: true}}
+	// What it serves once no container uses it: a tmpfs volume's files go
+	// as its last container stops, as Docker unmounts it.
+	idleGrace := envSeconds("RUNWHP_VOLUME_GRACE", volumeGrace)
+	if v.Kind() == volume.KindTmpfs {
+		o := v.Options["o"]
+		opts.tmpfs, volumes, memory, idleGrace = &guestspec.VolumeTmpfs{Options: o}, nil, tmpfsServerMemory(o), 0
+	}
 	if mib := envSeconds("RUNWHP_VOLUME_MEMORY", 0); mib > 0 {
 		memory = uint64(mib/time.Second) << 20
 	}
 	cfg := &container.Config{
 		ID:      "volume-" + v.Name,
-		Volumes: []container.Volume{{Name: v.Name, Exclusive: true}},
+		Volumes: volumes,
 		Memory:  memory,
 		CPUs:    min(int(cmp.Or(envSeconds("RUNWHP_VOLUME_CPUS", 0)/time.Second, volumeCPUs)), runtime.NumCPU()),
 		Kernel:  s.Kernel, Modules: s.Modules, GuestInit: s.Init, Debug: s.Debug,
 	}
-	opts := &guestOpts{serve: guestspec.ServeVolume, noNIC: true}
 	ctx, cancel := context.WithTimeout(context.Background(), volumeStart)
 	var g *Guest
 	// A container letting go of the disk, as one that had it alone does
@@ -410,6 +419,7 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 	s.logf("serving volume %s, pid %d", v.Name, os.Getpid())
 	answer(volume.ServerReply{OK: true, PID: os.Getpid()})
 
+	// Until its first container comes, it waits as long as any.
 	grace := envSeconds("RUNWHP_VOLUME_GRACE", volumeGrace)
 	timer := time.NewTimer(grace)
 	var stopConn net.Conn
@@ -423,6 +433,7 @@ loop:
 				break loop
 			}
 		case <-s.relay.idle:
+			grace = idleGrace
 			timer.Reset(grace)
 		case c := <-s.relay.stops:
 			if s.relay.beginStop() {
@@ -457,6 +468,41 @@ loop:
 	s.logf("stopped")
 	return code
 }
+
+// tmpfsServerMemory is the memory of the guest serving a tmpfs volume
+// mounted with options: its size, and what serving takes, or a volume
+// server's usual memory if they give no size in bytes, of which tmpfs
+// takes up to half.
+func tmpfsServerMemory(options string) uint64 {
+	for _, o := range strings.Split(options, ",") {
+		v, ok := strings.CutPrefix(o, "size=")
+		if !ok || v == "" {
+			continue
+		}
+		shift := 0
+		switch v[len(v)-1] {
+		case 'k', 'K':
+			shift = 10
+		case 'm', 'M':
+			shift = 20
+		case 'g', 'G':
+			shift = 30
+		}
+		if shift > 0 {
+			v = v[:len(v)-1]
+		}
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil || n == 0 || n > 1<<50>>shift {
+			break // a percentage, of the guest's memory
+		}
+		return (n<<shift+tmpfsServerSpare+1<<20-1)&^(1<<20-1)
+	}
+	return volumeMemory
+}
+
+// tmpfsServerSpare is the memory a tmpfs volume's guest has beside its
+// tmpfs: what init, the kernel and serving take.
+const tmpfsServerSpare = 256 << 20
 
 // handoverHeldWait is how long a server waits for a container that handed
 // it its sessions to let go of the disk.
