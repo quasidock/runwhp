@@ -189,8 +189,9 @@ func TestSharedVolumeCreated(t *testing.T) {
 	// The other waits for a's content, not its name: echo makes the file
 	// before it writes to it, and a look between finds it empty.
 	created(t, "--name", b, "-v", v+":/data", alpine, "sh", "-c", "until grep -q from-a /data/a 2>/dev/null; do sleep 0.1; done; cat /data/a; sleep 300")
-	if info := inspectVolume(t, v); !info.Shared {
-		t.Fatalf("the volume is not shared once two containers were made on it: %+v", info)
+	// Served, for as long as its server runs, not shared for good.
+	if info := inspectVolume(t, v); !info.Served || info.Shared {
+		t.Fatalf("the volume is not served once two containers were made on it: %+v", info)
 	}
 	if r := cli(t, "start", a, b); r.code != 0 {
 		t.Fatalf("start: %+v", r)

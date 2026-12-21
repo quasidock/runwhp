@@ -27,7 +27,7 @@ const (
 	// shortly.
 	heldWait heldAction = iota
 	// heldReprepare: the holder is created, its process not started:
-	// share the volume, and have the holder boot again, onto the server.
+	// serve the volume, and have the holder boot again, onto its server.
 	heldReprepare
 	// heldServe: the holder runs: its guest serves the volume to the
 	// container.

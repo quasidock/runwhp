@@ -24,8 +24,8 @@ const (
 // resolveHeld is called when the disk of v, which is not shared, is
 // another's, and container cfg needs v too. If the holder runs, its guest
 // serves v, and resolveHeld returns a connection to it. If the holder is
-// created, v becomes shared, the holder boots again onto v's server, and
-// resolveHeld returns v, shared, for cfg to reach through it. Or it returns
+// created, v becomes served, the holder boots again onto v's server, and
+// resolveHeld returns v, served, for cfg to reach through it. Or it returns
 // why cfg cannot have v now. While the container is only being created, a
 // running holder serves nothing: it may well have stopped by the time the
 // container is started, as when Docker Compose replaces a service's
@@ -85,10 +85,12 @@ func resolveHeld(ctx context.Context, root string, v *volume.Volume, cfg *contai
 			return nil, nil, &volume.InUseError{Name: v.Name, Holder: h.Name,
 				Hint: "the volume is shared from now on, so that containers can use it at once, from the next time " + h.Name + " starts: restart it, then try again"}
 		case heldReprepare:
-			if _, err := store.SetShared(v.Name); err != nil {
+			// Served until its server, idle, stops: then the next
+			// container alone on it has the disk again.
+			if err := store.SetServed(v.Name, true); err != nil {
 				return nil, nil, err
 			}
-			logf("volume %s: shared from now on; booting created container %s again to share it", v.Name, h.Name)
+			logf("volume %s: served while containers share it; booting created container %s again to share it", v.Name, h.Name)
 			actx, cancel := context.WithTimeout(ctx, volumeStart)
 			rep, err := container.Ask(actx, root, h.ID, container.Request{Op: container.OpReprepare})
 			cancel()
