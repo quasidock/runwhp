@@ -38,6 +38,8 @@ type Volume struct {
 
 	watchers watchers
 
+	imported imported
+
 	volumeLeases
 }
 
@@ -67,7 +69,14 @@ func Open(dir string) (*Volume, error) {
 		unix.Close(rd)
 		return nil, err
 	}
-	v := &Volume{root: root, rootRD: rd, dir: filepath.Clean(dir), ino: st.Ino, wakes: map[uint64]chan struct{}{},
+	// Where the kernel says it is, as it says where each node is: dir may
+	// be a descriptor's /proc path, as a container's guest serving a
+	// volume it has to itself names one its init cannot reach by path.
+	where := filepath.Clean(dir)
+	if link, err := readlink(procPath(rd)); err == nil {
+		where = link
+	}
+	v := &Volume{root: root, rootRD: rd, dir: where, ino: st.Ino, wakes: map[uint64]chan struct{}{},
 		watchers: watchers{list: map[*Session]bool{}}}
 	v.leases.init()
 	return v, nil
