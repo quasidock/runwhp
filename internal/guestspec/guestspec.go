@@ -201,8 +201,12 @@ type Spec struct {
 	// containers made to them, so that the servers may let it cache.
 	VolumeCache bool `json:"volumeCache,omitempty"`
 	// Volumes is how many volumes there are, each a disk with the serial
-	// VolumeSerial(i), unless SharedVolumes lists it.
+	// VolumeSerial(i), unless SharedVolumes or BoundVolumes lists it.
 	Volumes int `json:"volumes,omitempty"`
+	// BoundVolumes lists the volumes that are host folders, bind-backed
+	// volumes: they have no device, and their mounts are bind mounts of
+	// shares.
+	BoundVolumes []int `json:"boundVolumes,omitempty"`
 	// SharedVolumes lists the volumes that other containers use too: each
 	// is a virtio-fs device tagged VolumeFSTag(i), served by the volume's
 	// own guest, rather than a disk.

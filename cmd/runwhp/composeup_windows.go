@@ -584,8 +584,15 @@ func (c *composeCtx) ensureVolume(key string, v types.VolumeConfig) error {
 	}
 	labels := withLabels(v.Labels, map[string]string{compose.LabelProject: c.name, compose.LabelVolume: key,
 		compose.LabelVersion: compose.Version(), compose.LabelConfigHash: compose.ResourceHash(v)})
+	// Its driver_opts, Check found good: the local driver's are its,
+	// and shared is SharedVolumes's.
+	o, err := volumeOptions(v.DriverOpts)
+	if err != nil {
+		return fmt.Errorf("volume %s: %w", key, err)
+	}
+	o.Labels, o.Shared = labels, false
 	c.event("Volume", name, "Creating")
-	if _, _, err := vs.EnsureWith(name, defaultDiskSize, labels); err != nil {
+	if _, _, err := vs.EnsureOpts(name, o); err != nil {
 		return err
 	}
 	c.event("Volume", name, "Created")

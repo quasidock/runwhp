@@ -68,25 +68,10 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		if parseFlags(fs, args) != nil || fs.NArg() > 1 {
 			return 2
 		}
-		size := int64(defaultDiskSize)
-		var shared bool
+		given := map[string]string{}
 		for _, o := range opts {
 			k, v, _ := strings.Cut(o, "=")
-			switch k {
-			case "size":
-				if size, err = parseDiskSize(v); err != nil {
-					errorf("volume create: %v", err)
-					return 2
-				}
-			case "shared":
-				if shared, err = parseShared(v); err != nil {
-					errorf("volume create: %v", err)
-					return 2
-				}
-			default:
-				errorf("volume create: option %q is not supported; runwhp knows size=SIZE and shared=true", o)
-				return 2
-			}
+			given[k] = v
 		}
 		labels, err := parseLabels(labelArgs, nil)
 		if err != nil {
@@ -97,7 +82,14 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 		if name == "" {
 			name, labels = volume.NewName(), volume.AnonymousLabels(labels)
 		}
-		v, err := store.CreateOpts(name, volume.Options{Size: size, Labels: labels, Shared: shared})
+		o, err := volumeOptions(given)
+		if err != nil {
+			// As Docker words it.
+			errorf("create %s: %v", name, err)
+			return 1
+		}
+		o.Labels = labels
+		v, err := store.CreateOpts(name, o)
 		if err != nil {
 			errorf("%v", err)
 			return 1

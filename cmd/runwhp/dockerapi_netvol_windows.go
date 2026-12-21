@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -293,9 +294,13 @@ func (s *apiServer) postNetworkDisconnect(w http.ResponseWriter, r *http.Request
 // dockerVolume is a volume as Docker's API shows it.
 func dockerVolume(v *volume.Volume) dvolume.Volume {
 	dv := dvolume.Volume{
-		Name: v.Name, Driver: "local", Mountpoint: v.Disk(), Scope: "local",
+		Name: v.Name, Driver: "local", Mountpoint: v.Mountpoint(), Scope: "local",
 		CreatedAt: v.CreatedAt.UTC().Format(time.RFC3339), Labels: withLabels(map[string]string{}, v.Labels),
 		Options: map[string]string{"size": humanSize(v.Size)},
+	}
+	if v.Kind() != volume.KindDisk {
+		// Docker's options, exactly as given.
+		dv.Options = maps.Clone(v.Options)
 	}
 	if v.Shared {
 		dv.Options["shared"] = "true"
@@ -347,22 +352,6 @@ func (s *apiServer) postVolumeCreate(w http.ResponseWriter, r *http.Request) err
 	if req.ClusterVolumeSpec != nil {
 		return badRequest("cluster volumes are not supported")
 	}
-	size := int64(defaultDiskSize)
-	var shared bool
-	for k, v := range req.DriverOpts {
-		var err error
-		switch k {
-		case "size":
-			size, err = parseDiskSize(v)
-		case "shared":
-			shared, err = parseShared(v)
-		default:
-			return badRequest("volume option %s is not supported; runwhp knows size and shared", k)
-		}
-		if err != nil {
-			return badRequest("%v", err)
-		}
-	}
 	name := req.Name
 	if name == "" {
 		name, req.Labels = volume.NewName(), volume.AnonymousLabels(req.Labels)
@@ -370,8 +359,13 @@ func (s *apiServer) postVolumeCreate(w http.ResponseWriter, r *http.Request) err
 	if err := volume.CheckName(name); err != nil {
 		return badRequest("%v", err)
 	}
+	o, err := volumeOptions(req.DriverOpts)
+	if err != nil {
+		return badRequest("create %s: %v", name, err)
+	}
+	o.Labels = req.Labels
 	store := volume.Open(s.root)
-	v, created, err := store.EnsureOpts(name, volume.Options{Size: size, Labels: req.Labels, Shared: shared})
+	v, created, err := store.EnsureOpts(name, o)
 	if err != nil {
 		return err
 	}
@@ -437,6 +431,7 @@ func (s *apiServer) getSystemDF(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	dfVolumes(u)
 	rows := summarize(u)
 	row := func(typ string) dfRow {
 		for _, r := range rows {

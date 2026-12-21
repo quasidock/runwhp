@@ -13,6 +13,7 @@ import (
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/ext4"
 	"github.com/quasidock/runwhp/internal/storefile"
+	"github.com/quasidock/runwhp/internal/volume"
 )
 
 // defaultDiskSize is the size of a scratch disk or volume unless asked
@@ -67,6 +68,45 @@ func parseShared(s string) (bool, error) {
 		return false, fmt.Errorf("invalid shared=%q: give true or false", s)
 	}
 	return v, nil
+}
+
+// volumeOptions reads the options a volume is made with: runwhp's size
+// and shared, and the type, o and device of Docker's local driver, checked
+// as Docker checks them, in its words. A volume with a type has no size,
+// and is never a server's: containers use it at once anyway.
+func volumeOptions(opts map[string]string) (volume.Options, error) {
+	o := volume.Options{Size: defaultDiskSize}
+	for k, v := range opts {
+		var err error
+		switch k {
+		case "size":
+			o.Size, err = parseDiskSize(v)
+		case "shared":
+			o.Shared, err = parseShared(v)
+		default:
+			if o.Driver == nil {
+				o.Driver = map[string]string{}
+			}
+			o.Driver[k] = v
+		}
+		if err != nil {
+			return o, err
+		}
+	}
+	if o.Driver == nil {
+		return o, nil
+	}
+	if size, ok := opts["size"]; ok {
+		o.Driver["size"] = size // refused, as Docker refuses it
+	}
+	if err := volume.CheckDriverOptions(o.Driver); err != nil {
+		return o, err
+	}
+	if _, ok := opts["shared"]; ok {
+		return o, fmt.Errorf("invalid option: %q: a volume of type %s is shared already", "shared", o.Driver["type"])
+	}
+	o.Size = 0
+	return o, nil
 }
 
 // parseStorageOpts reads --storage-opt, of which runwhp knows size=SIZE:

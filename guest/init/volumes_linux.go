@@ -30,13 +30,16 @@ func prepareVolumes(spec *guestspec.Spec) error {
 	// made says which volumes' _data init made now: new volumes.
 	made := map[int]bool{}
 	if spec.Volumes > 0 {
-		shared := map[int]bool{}
+		shared, bound := map[int]bool{}, map[int]bool{}
 		for _, i := range spec.SharedVolumes {
 			shared[i] = true
 		}
+		for _, i := range spec.BoundVolumes {
+			bound[i] = true
+		}
 		var serials []string
 		for i := range spec.Volumes {
-			if !shared[i] {
+			if !shared[i] && !bound[i] {
 				serials = append(serials, serial(guestspec.VolumeSerial(i)))
 			}
 		}
@@ -46,6 +49,10 @@ func prepareVolumes(spec *guestspec.Spec) error {
 		}
 		openRCUExpedited()
 		for i := range spec.Volumes {
+			if bound[i] {
+				// A host folder: its mounts are binds of its share.
+				continue
+			}
 			dir := volumeDir(i)
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return err

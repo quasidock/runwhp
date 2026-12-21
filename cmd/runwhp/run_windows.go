@@ -845,7 +845,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 				return nil, err
 			}
 		}
-		v, created, err := volumes.EnsureOpts(u.name, volume.Options{Size: size, Labels: u.labels, Shared: u.shared})
+		v, created, err := volumes.EnsureOpts(u.name, volume.Options{Size: size, Labels: u.labels, Shared: u.shared, Driver: u.driver})
 		if err != nil {
 			return nil, err
 		}

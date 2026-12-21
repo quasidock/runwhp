@@ -467,18 +467,14 @@ func mountFromAPI(mt mount.Mount) (mountSpec, error) {
 				if d.Name != "" && d.Name != "local" {
 					return mountSpec{}, fmt.Errorf("%s: volume-driver=%s is not supported", what, d.Name)
 				}
-				for k, v := range d.Options {
-					switch k {
-					case "size":
-						m.size = v
-					case "shared":
-						shared, err := parseShared(v)
-						if err != nil {
-							return mountSpec{}, fmt.Errorf("%s: %v", what, err)
-						}
-						m.shared = shared
-					default:
-						return mountSpec{}, fmt.Errorf("%s: volume-opt=%s is not supported; runwhp knows volume-opt=size=SIZE and volume-opt=shared=true", what, k)
+				if len(d.Options) > 0 {
+					o, err := volumeOptions(d.Options)
+					if err != nil {
+						return mountSpec{}, fmt.Errorf("%s: %v", what, err)
+					}
+					m.shared, m.driver = o.Shared, o.Driver
+					if o.Driver == nil {
+						m.size = d.Options["size"]
 					}
 				}
 			}

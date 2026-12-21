@@ -494,7 +494,7 @@ func mountPointsOf(root string, c *container.Container) []dcontainer.MountPoint 
 		case guestspec.MountVolume:
 			mp.Type, mp.Name, mp.Driver, mp.Mode = mount.TypeVolume, m.Name, "local", "z"
 			if v, err := volume.Open(root).Get(m.Name); err == nil {
-				mp.Source = v.Disk()
+				mp.Source = v.Mountpoint()
 			}
 		case guestspec.MountAnon:
 			mp.Type, mp.Driver = mount.TypeVolume, "local"

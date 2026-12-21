@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/network"
+	"github.com/quasidock/runwhp/internal/volume"
 )
 
 const systemUsage = `Usage:
@@ -159,6 +161,7 @@ func cmdSystemDf(args []string, stdout io.Writer) int {
 	if !ok {
 		return 1
 	}
+	dfVolumes(u)
 	rows := summarize(u)
 	if verbose && format == "json" {
 		printJSON(stdout, dfJSON(u, rows))
@@ -177,6 +180,12 @@ func cmdSystemDf(args []string, stdout io.Writer) int {
 		dfVerbose(stdout, u)
 	}
 	return 0
+}
+
+// dfVolumes leaves out of u the volumes with Docker's local driver's
+// options, bind-backed and tmpfs, as Docker's system df leaves them out.
+func dfVolumes(u *gc.Usage) {
+	u.Volumes = slices.DeleteFunc(u.Volumes, func(v *gc.Volume) bool { return v.Kind() != volume.KindDisk })
 }
 
 // dfVerbose writes system df -v's tables, one for each kind of thing.

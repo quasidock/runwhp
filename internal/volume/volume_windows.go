@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -101,6 +102,10 @@ type Volume struct {
 	// server clears it as it stops, and the next container to use the
 	// volume alone has its disk again.
 	Served bool `json:"served,omitempty"`
+	// Options are the options of Docker's local driver it was made with,
+	// as given: type, o and device. A volume with a type has no disk; see
+	// Kind.
+	Options map[string]string `json:"options,omitempty"`
 
 	dir string
 }
@@ -110,17 +115,51 @@ type Options struct {
 	Size   int64
 	Labels map[string]string
 	Shared bool
+	// Driver are the options of Docker's local driver, which
+	// CheckDriverOptions takes; a volume with them has no size.
+	Driver map[string]string
 }
+
+// Kind says where the volume's files are: KindDisk, KindBind or KindTmpfs.
+func (v *Volume) Kind() string { return KindOf(v.Options) }
 
 // Disk is the path of the volume's disk image.
 func (v *Volume) Disk() string { return filepath.Join(v.dir, "disk.ext4") }
 
-// OnDisk returns how many bytes of the host's disk the volume takes.
-func (v *Volume) OnDisk() (int64, error) { return disk.Allocated(v.Disk()) }
+// Mountpoint is where the volume's files are on the host, as inspect
+// shows it: a disk volume's disk image, a bind-backed volume's folder, as
+// given, and a tmpfs volume's directory in the store, as its files are in
+// a guest's memory.
+func (v *Volume) Mountpoint() string {
+	switch v.Kind() {
+	case KindBind:
+		return v.Options["device"]
+	case KindTmpfs:
+		return v.dir
+	}
+	return v.Disk()
+}
+
+// OnDisk returns how many bytes of the host's disk the volume takes: none
+// for a volume without a disk.
+func (v *Volume) OnDisk() (int64, error) {
+	if v.Kind() != KindDisk {
+		return 0, nil
+	}
+	return disk.Allocated(v.Disk())
+}
 
 // InUse reports whether a running container is using the volume: one
-// holding its disk, or the volume's server serving any.
+// holding its disk, or the volume's server serving any. Containers using
+// a bind-backed volume use its folder, and leave no mark on the volume.
 func (v *Volume) InUse() (bool, error) {
+	switch v.Kind() {
+	case KindBind:
+		return false, nil
+	case KindTmpfs:
+		st, err := v.ServerStatus()
+		return err == nil && st.Clients > 0, nil
+	}
 	busy, err := disk.InUse(v.Disk())
 	if err != nil || !busy {
 		return busy, err
@@ -201,7 +240,9 @@ func (s *Store) SetShared(name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if v.Shared {
+	// A volume without a disk is never a server's: containers use a
+	// bind-backed one's folder at once, and a tmpfs one's guest always.
+	if v.Shared || v.Kind() != KindDisk {
 		return false, nil
 	}
 	v.Shared = true
@@ -251,6 +292,13 @@ func (s *Store) CreateOpts(name string, o Options) (*Volume, error) {
 	if err := CheckName(name); err != nil {
 		return nil, err
 	}
+	if err := CheckDriverOptions(o.Driver); err != nil {
+		return nil, fmt.Errorf("create %s: %w", name, err)
+	}
+	kind := KindOf(o.Driver)
+	if kind != KindDisk {
+		size = 0
+	}
 	if _, err := s.Get(name); err == nil {
 		return nil, fmt.Errorf("%s: %w", name, ErrExists)
 	}
@@ -266,22 +314,14 @@ func (s *Store) CreateOpts(name string, o Options) (*Volume, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(work)
-	v := &Volume{Name: name, CreatedAt: time.Now().UTC().Truncate(time.Second), Size: size, Labels: labels, Shared: o.Shared, dir: work}
-	f, err := disk.Create(v.Disk(), size, disk.Exclusive)
-	if err != nil {
-		return nil, fmt.Errorf("creating volume %s: %w", name, err)
+	v := &Volume{Name: name, CreatedAt: time.Now().UTC().Truncate(time.Second), Size: size, Labels: labels, Shared: o.Shared && kind == KindDisk, dir: work}
+	if len(o.Driver) > 0 {
+		v.Options = maps.Clone(o.Driver)
 	}
-	label := name
-	if len(label) > 16 {
-		label = label[:16]
-	}
-	err = ext4.Format(f, size, ext4.Options{Journal: true, Label: label})
-	if err == nil {
-		err = f.Sync()
-	}
-	f.Close()
-	if err != nil {
-		return nil, fmt.Errorf("formatting volume %s: %w", name, err)
+	if kind == KindDisk {
+		if err := makeDisk(v); err != nil {
+			return nil, err
+		}
 	}
 	data, _ := json.MarshalIndent(v, "", "  ")
 	if err := os.WriteFile(filepath.Join(work, "volume.json"), append(data, '\n'), 0o644); err != nil {
@@ -297,6 +337,27 @@ func (s *Store) CreateOpts(name string, o Options) (*Volume, error) {
 	return v, nil
 }
 
+// makeDisk makes the disk image of v, with a file system of v.Size bytes.
+func makeDisk(v *Volume) error {
+	f, err := disk.Create(v.Disk(), v.Size, disk.Exclusive)
+	if err != nil {
+		return fmt.Errorf("creating volume %s: %w", v.Name, err)
+	}
+	label := v.Name
+	if len(label) > 16 {
+		label = label[:16]
+	}
+	err = ext4.Format(f, v.Size, ext4.Options{Journal: true, Label: label})
+	if err == nil {
+		err = f.Sync()
+	}
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("formatting volume %s: %w", v.Name, err)
+	}
+	return nil
+}
+
 // Ensure returns the volume called name, creating it with a file system of
 // size bytes if there is none, and reports whether it did.
 func (s *Store) Ensure(name string, size int64) (*Volume, bool, error) {
@@ -310,11 +371,12 @@ func (s *Store) EnsureWith(name string, size int64, labels map[string]string) (*
 
 // EnsureOpts returns the volume called name, making it as o says if there
 // is none, and reports whether it did. An existing volume o asks to share
-// is marked shared.
+// is marked shared, if it has a disk; o's driver options are not its, as
+// Docker leaves them.
 func (s *Store) EnsureOpts(name string, o Options) (*Volume, bool, error) {
 	v, err := s.Get(name)
 	if err == nil {
-		if o.Shared && !v.Shared {
+		if o.Shared && !v.Shared && v.Kind() == KindDisk {
 			if _, err := s.SetShared(name); err != nil {
 				return nil, false, err
 			}

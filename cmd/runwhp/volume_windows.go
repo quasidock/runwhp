@@ -39,7 +39,10 @@ type mountSpec struct {
 	size      string            // volume: its size, should it be created
 	shared    bool              // volume: make it shared
 	labels    map[string]string // volume: its labels, should it be created
-	options   string            // tmpfs: mount options
+	// driver are a volume's options for Docker's local driver, should it
+	// be created: type, o and device.
+	driver  map[string]string
+	options string // tmpfs: mount options
 }
 
 // parseVolume reads -v SOURCE:CONTAINERPATH[:OPTIONS], where SOURCE is a
@@ -125,6 +128,7 @@ func parseMount(s, cwd string) (mountSpec, error) {
 	var m mountSpec
 	var typ, src, dst string
 	var tmpfsOpts []string
+	var volumeOpts map[string]string
 	only := map[string]string{} // option -> the type it belongs to
 	for _, f := range fields {
 		key, val, hasVal := strings.Cut(f, "=")
@@ -171,19 +175,10 @@ func parseMount(s, cwd string) (mountSpec, error) {
 		case "volume-opt":
 			only[key] = "volume"
 			k, v, _ := strings.Cut(val, "=")
-			switch k {
-			case "size":
-				if _, err := parseDiskSize(v); err != nil {
-					return bad("%v", err)
-				}
-				m.size = v
-			case "shared":
-				if m.shared, err = parseShared(v); err != nil {
-					return bad("%v", err)
-				}
-			default:
-				return bad("volume-opt=%s is not supported; runwhp knows volume-opt=size=SIZE and volume-opt=shared=true", val)
+			if volumeOpts == nil {
+				volumeOpts = map[string]string{}
 			}
+			volumeOpts[k] = v
 		case "volume-driver":
 			only[key] = "volume"
 			if val != "local" {
@@ -244,6 +239,16 @@ func parseMount(s, cwd string) (mountSpec, error) {
 				return bad("%v", err)
 			}
 			m.source = src
+		}
+		if volumeOpts != nil {
+			o, err := volumeOptions(volumeOpts)
+			if err != nil {
+				return bad("%v", err)
+			}
+			m.shared, m.driver = o.Shared, o.Driver
+			if o.Driver == nil {
+				m.size = volumeOpts["size"]
+			}
 		}
 	case "tmpfs":
 		if src != "" {
@@ -463,6 +468,7 @@ type volumeUse struct {
 	size   string            // if it has to be created; empty means the default
 	labels map[string]string // if it has to be created
 	shared bool              // make it shared, if it is not
+	driver map[string]string // Docker's local driver's options, if it has to be created
 	// anonymous says the mount names no volume: this one was made up for
 	// it, or is the one the container it replaces had there.
 	anonymous bool
@@ -655,7 +661,7 @@ func (plan *mountPlan) add(specs ...mountSpec) error {
 				name = volume.NewName()
 			}
 			gm.Volume, gm.Name = len(plan.volumes), name
-			plan.volumes = append(plan.volumes, volumeUse{name: name, size: m.size, labels: volume.AnonymousLabels(m.labels), shared: m.shared, anonymous: true})
+			plan.volumes = append(plan.volumes, volumeUse{name: name, size: m.size, labels: volume.AnonymousLabels(m.labels), shared: m.shared, driver: m.driver, anonymous: true})
 		case m.kind == guestspec.MountVolume:
 			key := strings.ToLower(m.source)
 			i, ok := plan.disks[key]
@@ -669,6 +675,9 @@ func (plan *mountPlan) add(specs ...mountSpec) error {
 			}
 			if plan.volumes[i].labels == nil {
 				plan.volumes[i].labels = m.labels
+			}
+			if plan.volumes[i].driver == nil {
+				plan.volumes[i].driver = m.driver
 			}
 			plan.volumes[i].shared = plan.volumes[i].shared || m.shared
 			gm.Volume, gm.Name = i, m.source

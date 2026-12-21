@@ -530,8 +530,8 @@ func containerSpec(cfg *container.Config, storage *containerStorage, scratch, ke
 	spec := guestspec.Spec{
 		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
 		Hostname: cfg.Hostname, Domainname: cfg.Domainname, Hosts: cfg.Hosts, Layers: storage.layerCount, ExtraLayers: storage.extraLayers, LayerDisk: storage.layerDisk, Scratch: scratch, KeepLayer: keep,
-		Volumes: len(storage.volumes), SharedVolumes: storage.shared, Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
-		Mounts: cfg.Mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
+		Volumes: len(storage.volumes) + len(storage.bound), SharedVolumes: storage.shared, BoundVolumes: storage.boundIndexes(), Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
+		Mounts: storage.mounts(cfg.Mounts), BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
 		WaitStart: hooks.waitStart, StepEnd: hooks.stepEnded != nil && opts.serve == "", Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
 		Privileged: cfg.Privileged, Caps: cfg.Caps(), NoNewPrivileges: cfg.NoNewPrivileges, Init: cfg.Init,
 		Seccomp: cfg.Seccomp(), Devices: cfg.Devices(),
@@ -725,6 +725,9 @@ type containerStorage struct {
 	// container has.
 	shared []int
 	direct []string
+	// bound are the bind-backed volumes, host folders, each a share of
+	// the bind mounts' file system, after cfg's own.
+	bound []boundVolume
 	// watched are the shares' file systems, whose host changes reach init.
 	watched []*hostfs.FS
 	// forwarders are the shared volumes' streams to their servers, by
@@ -765,6 +768,14 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		v, _, err := store.Ensure(u.Name, u.Size)
 		if err != nil {
 			return nil, err
+		}
+		if v.Kind() == volume.KindBind {
+			path, ro, err := volume.BindSource(v.Name, v.Options)
+			if err != nil {
+				return nil, err
+			}
+			s.bound = append(s.bound, boundVolume{index: i, share: container.Share{Path: path, ReadOnly: ro, Target: volumeTarget(cfg.Mounts, i)}})
+			continue
 		}
 		// A volume can be shared unless the container needs its disk to
 		// itself, or it is a build cache's.
@@ -837,6 +848,12 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		for _, sh := range cfg.Shares {
 			if sh.Delegated == delegated {
 				group = append(group, sh)
+			}
+		}
+		if !delegated {
+			for k := range s.bound {
+				s.bound[k].shareIndex = len(group)
+				group = append(group, s.bound[k].share)
 			}
 		}
 		if len(group) == 0 {
@@ -1006,6 +1023,59 @@ func readInit(path string) ([]byte, error) {
 		return nil, fmt.Errorf("reading the guest init program: %w", err)
 	}
 	return data, nil
+}
+
+// boundVolume is a bind-backed volume a container mounts: its index among
+// the container's volumes, and its folder, the bind mounts' share
+// shareIndex.
+type boundVolume struct {
+	index      int
+	share      container.Share
+	shareIndex int
+}
+
+// volumeTarget is where mounts first mount volume i, for messages.
+func volumeTarget(mounts []guestspec.Mount, i int) string {
+	for _, m := range mounts {
+		if m.Kind == guestspec.MountVolume && m.Volume == i {
+			return m.Target
+		}
+	}
+	return ""
+}
+
+// boundIndexes lists the indexes of the bind-backed volumes.
+func (s *containerStorage) boundIndexes() []int {
+	var out []int
+	for _, b := range s.bound {
+		out = append(out, b.index)
+	}
+	return out
+}
+
+// mounts are mounts as the guest makes them: a bind-backed volume's are
+// bind mounts of its share, filled from the image while it is empty, as
+// Docker fills the folder, and read-only if the volume is.
+func (s *containerStorage) mounts(mounts []guestspec.Mount) []guestspec.Mount {
+	if len(s.bound) == 0 {
+		return mounts
+	}
+	out := slices.Clone(mounts)
+	for j, m := range out {
+		if m.Kind != guestspec.MountVolume {
+			continue
+		}
+		for _, b := range s.bound {
+			if b.index == m.Volume {
+				m.Kind, m.Share, m.Delegated, m.File = guestspec.MountBind, b.shareIndex, false, false
+				m.ReadOnly = m.ReadOnly || b.share.ReadOnly
+				m.CopyUp = !m.NoCopy
+				out[j] = m
+				break
+			}
+		}
+	}
+	return out
 }
 
 // hostShares returns the shares for hostfs, first making again any missing

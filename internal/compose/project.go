@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
+
+	"github.com/quasidock/runwhp/internal/volume"
 )
 
 // ConfigHash is the hash a container's config-hash label records, from
@@ -62,15 +64,21 @@ func Check(p *types.Project, services []string, pr *Problems) {
 			continue
 		}
 		if v.Driver != "" && v.Driver != "local" {
-			pr.refuse("volume %s: driver %s is not supported: runwhp's volumes are disk images in its store", key, v.Driver)
+			pr.refuse("volume %s: driver %s is not supported: runwhp's volumes are local", key, v.Driver)
 		}
+		// runwhp's shared, and the local driver's type, o and device.
+		driver := map[string]string{}
 		for opt, val := range v.DriverOpts {
-			switch {
-			case opt != "shared":
-				pr.refuse("volume %s: driver_opts %s is not supported; runwhp knows shared", key, opt)
-			case !validBool(val):
+			if opt != "shared" {
+				driver[opt] = val
+			} else if !validBool(val) {
 				pr.refuse("volume %s: driver_opts shared=%q: give true or false", key, val)
 			}
+		}
+		if err := volume.CheckDriverOptions(driver); err != nil {
+			pr.refuse("volume %s: driver_opts: %v", key, err)
+		} else if _, ok := v.DriverOpts["shared"]; ok && len(driver) > 0 {
+			pr.refuse("volume %s: driver_opts shared: a volume of type %s is shared already", key, driver["type"])
 		}
 	}
 }
@@ -107,6 +115,11 @@ func SharedVolumes(p *types.Project, services []string, scale func(service strin
 				}
 				if on, _ := strconv.ParseBool(vc.DriverOpts["shared"]); on {
 					shared[vol] = true
+				}
+				if vc.DriverOpts["type"] != "" {
+					// A host folder, or a tmpfs: containers use it at
+					// once, with no server's sharing.
+					continue
 				}
 			}
 			if seen[vol] {

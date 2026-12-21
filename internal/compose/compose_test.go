@@ -691,7 +691,7 @@ volumes: {data: {}, seed: {}, solo: {}, asked: {driver_opts: {shared: "true"}}, 
 	if !slices.Equal(got, []string{"myapp_x_alone", "myapp_x_asked"}) {
 		t.Errorf("scaled up: %v", got)
 	}
-	// driver_opts other than shared are refused.
+	// driver_opts other than shared and the local driver's are refused.
 	p2, _ := project(t, map[string]string{"compose.yaml": `
 services:
   a: {image: a, volumes: ["v:/v", "w:/w"]}
@@ -699,7 +699,7 @@ volumes: {v: {driver_opts: {type: nfs}}, w: {driver_opts: {shared: "maybe"}}}
 `}, LoadOptions{})
 	pr = Problems{}
 	Check(p2, ServicesOf(p2, nil), &pr)
-	if err := pr.Err(); err == nil || !strings.Contains(err.Error(), "driver_opts type is not supported") || !strings.Contains(err.Error(), `shared="maybe"`) {
+	if err := pr.Err(); err == nil || !strings.Contains(err.Error(), "driver_opts: type=nfs is not supported") || !strings.Contains(err.Error(), `shared="maybe"`) {
 		t.Errorf("driver_opts: %v", err)
 	}
 }
