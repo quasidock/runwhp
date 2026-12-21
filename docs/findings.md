@@ -2178,3 +2178,56 @@
   exported method of a type a template may reach; `inittrace` showed the
   template packages' init at 0 ms, and `run` and `exec` within about a
   millisecond of iteration 53's.
+- **Docker 29's volumes are shared at once, in one kernel.** Two
+  containers on one volume see each other's files at once, `flock -n` from
+  one fails while the other holds the lock, inotify in one sees the
+  other's `touch`, and `docker cp` into a created container's volume while
+  another runs works.
+- **Docker's local driver checks its options at create, and the device at
+  mount.** An unknown key is `invalid option: "foo"`, `size` is "quota size
+  requested but no quota support", `o` or `device` without `type` "missing
+  required option: "type"", and `type=tmpfs` without `device` "missing
+  required option: "device""; `type=none` without `o=bind`, or without a
+  device, is taken. A missing or relative device fails the mount, `./rel`
+  included, which Docker Compose 5.8.1 passes on unresolved from
+  `driver_opts: {device: ./data}`. An empty folder is filled from the
+  image; `inspect` gives the options exactly as given; `volume rm` leaves
+  the folder; `system df -v` lists no volume with options. A tmpfs volume
+  is shared by containers running at once and empty again once the last
+  stops; `o=size=10m,uid=1000` gives a directory `drwxrwxrwt 1000 root`,
+  without `noexec`, `nosuid` or `nodev`, and a bad `o` fails at mount with
+  "invalid argument".
+- **A session can move between guests by file handle.** On ext4,
+  `name_to_handle_at` on an `O_PATH` descriptor gives an 8-byte handle,
+  and `open_by_handle_at` on another mount of the same disk, after an
+  unmount, reopens files and directories, given a mount descriptor that is
+  not `O_PATH`. A file reopened so is a disconnected dentry, whose
+  `/proc/self/fd` link reads "/", so volfs exports each node's path too,
+  and reopens by path when it still names the same inode. An orphan,
+  open and unlinked at the unmount, answers ESTALE. ext4's directory
+  offsets carry over: reading on from a recorded offset after the remount
+  gave the remaining names, none twice. `F_GETFL` gives a descriptor's
+  flags, with `O_NOFOLLOW` kept, which a reopen by path must drop.
+- **A running container's guest can serve its volume without changing
+  what its processes inherit.** A volume's server sets init's umask to 0
+  for the processes asking; a container's init cannot, as execs inherit
+  it. Creations run instead on locked threads that called
+  `unshare(CLONE_FS)` and set a umask of 0 there, and the container's
+  `exec umask` stays 0022.
+- **Shutting a vsock down for reading stops the host's writes, not its
+  reads.** runwhp's vsock device answers the host's writes with EPIPE once
+  the guest shuts its socket for reading, and goes on delivering what the
+  guest sends: a guest handing a session on stops reading, sends its last
+  replies and a note, then closes, and the relay drops what the container
+  sends meanwhile, which the container sends again to the new server.
+- **A request through a container's guest costs a halted vCPU's wake.** A
+  lookup of a name that is not there took 596 us through a holder that
+  let its vCPUs halt, 322 us through a volume's server that spins them for
+  500 us after each request, and 494-620 us through a server with its
+  spinning off; spinning in the holder too, 312 us.
+- **`disk.Open`'s retries cost a start on a held volume 300 ms.** The
+  exclusive open of a disk another process has retries three times, 100
+  ms apart, for a scanner that holds it a moment; for a disk a running
+  container has, that only waited. The open now tries once when a
+  container has the disk, and a start on a held volume takes 177 ms, 10
+  more than on a free one.

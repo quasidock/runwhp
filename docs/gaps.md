@@ -77,9 +77,18 @@
   with `--module`.
 - Volumes cannot be resized. `runwhp volume` cannot copy files in or out:
   `cp` reaches a volume only through a container that mounts it.
-- A volume a running container has to itself cannot be shared until it
-  starts again: a second container needing it is refused, and the volume
-  is shared from then on. Docker shares any volume at any time.
+- A volume a running container has the disk of is served to the others
+  by its guest, uncached: they cache nothing of it past an open, so each
+  of their requests is a round trip, about 0.3 ms for a name that is not
+  there, and the holder's changes raise no inotify event in them. The
+  others' changes do in the holder, as in one kernel.
+- When that holder ends, its clients' sessions move to the volume's own
+  server: a file they hold open that was removed (an orphan) cannot be
+  reopened there, and answers ESTALE; a lock request that was waiting is
+  asked again. A holder killed outright, its runwhp or VM gone, hands
+  nothing on: its clients get I/O errors from the volume until each starts
+  again, as when a server dies. A volume the guest of a `container:NAME`
+  member has is refused to other containers, as before.
 - Each request to a shared volume crosses two processes and two guests,
   about 0.2 ms on the test machine, against about 0.1 ms to a bind mount
   and none to a volume a container has alone. A container caches the
@@ -103,15 +112,31 @@
   it lasts until its lease ends, a second after the other's change, as
   do a directory's times, size and link count, which names coming and
   going in it do not recall. atime is not kept as Linux would.
-- A shared volume's server keeps its vCPUs busy for 500 µs after each
-  request, at the lowest priority: a container asking every millisecond
-  or so keeps two of the host's cores busy for as long as it does.
+- A shared volume's server, and a running container's guest serving its
+  volume, keep their vCPUs busy for 500 µs after each request, at the
+  lowest priority: a container asking every millisecond or so keeps two
+  of the host's cores busy for as long as it does, or the holder's
+  guest's every vCPU.
 - A container sees other containers' writes to a shared volume through
   shared memory mappings only once they sync them, and no inotify event
   for them. The events for their other changes come in batches, every
   20 ms at most, tens of milliseconds after the change.
-- A shared volume stays shared: it cannot be made a container's alone
-  again but by making it anew.
+- A volume shared with `shared=true`, by compose's pre-sharing, or before
+  iteration 55 by a running container's refusal, stays shared: it cannot be
+  made a container's alone again but by making it anew. One shared since,
+  as a holder hands it on or a created holder boots again onto its server,
+  is a container's alone again once its server stops, idle.
+- A tmpfs volume's files are in its own guest's memory, served through
+  FUSE as a shared volume is: `tar -x` of 10,000 files into one takes 28 s,
+  against 0.5 s into `--tmpfs`, and 200 MB move at 240-290 MB/s. Without a
+  size in its `o`, it holds at most 512 MiB, half its guest's memory,
+  where Docker's holds half the host's. Every start on one when no other
+  container uses it boots that guest, about 90 ms.
+- A bind-backed volume's folder is a bind mount's share: its files have
+  the owner and modes a bind mount's have, not those of a Linux host's, and a
+  folder removed while a container runs is found missing only at the next
+  start. Its `device` must be an absolute Windows path, and `o` takes only
+  `bind`, `rbind`, `ro` and `rw`.
 - When a shared volume's server dies, its containers get I/O errors from
   the volume until each starts again, which starts a new server: the
   server's nodes and files were their sessions', and are not taken up
@@ -444,7 +469,9 @@
   too, about 0.6 s rather than 50 ms. On the default network, a new
   container whose port the old one holds waits for its start to boot, and
   so is down as long.
-- `compose` takes no volume driver option but `shared`.
+- `compose` takes no volume driver option but `shared` and the local
+  driver's `type`, `o` and `device` for a host folder or a tmpfs; NFS and
+  CIFS volumes are refused.
 - `compose` publishes ports on 127.0.0.1, or `RUNWHP_PUBLISH_ADDRESS`,
   unless an address is given, where Docker publishes them on every
   address.
@@ -825,9 +852,10 @@
   so it differs from Docker's for the same image.
 - `system prune` removes every kernel but the one this runwhp boots, so
   a runwhp of another version sharing the store fetches its kernel again.
-- `cp`, `export` and `diff` of a created container that waits for a volume,
-  port or address a running one has fail, saying what holds it, where
-  Docker's work.
+- `cp`, `export` and `diff` of a created container that waits for a port
+  or address a running one has fail, saying what holds it, where Docker's
+  work; one that waits for a volume another runs with is served it by that
+  container's guest.
 - `container prune` stops the VMs of created containers to remove them,
   since a created container's VM is already booted.
 - Nothing is pruned on its own: the store grows until a prune or `rmi`.
@@ -852,10 +880,8 @@
   starts again, where Docker's grows at once. A container on another's
   network shares its guest, and is refused a set. `--cpuset-mems` is
   checked, not applied: a guest's memory is not placed by NUMA node.
-- `--volumes-from` refuses a volume a running source has to itself, which
-  becomes shared from the source's next start, where Docker shares it at
-  once; and a `--rm` source's anonymous volumes, which are directories in
-  its writable layer. The API's inspect gives the copied bind mounts in
+- `--volumes-from` refuses a `--rm` source's anonymous volumes, which are
+  directories in its writable layer. The API's inspect gives the copied bind mounts in
   `HostConfig.Binds` beside the container's own, where Docker's lists them
   in `Mounts` alone.
 - A new container's writable layer, an ext4 file system of its own, takes

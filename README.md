@@ -240,7 +240,7 @@ A container's files:
 | `--dns-search` | | A search domain for `/etc/resolv.conf`, or `.` for none; repeatable |
 | `--dns-option` | | A `/etc/resolv.conf` option, such as `ndots:2`; repeatable |
 | `-v`, `--volume` | | `HOSTPATH:PATH[:ro][,delegated]`: bind a host directory or file at `PATH`; a missing `HOSTPATH` is made as a directory, and `delegated` lets the guest cache writes; see [Delegated mounts](#delegated-mounts). `NAME:PATH[:ro][,nocopy]`: mount the named volume `NAME`, made if missing. `PATH` alone: an anonymous volume, removed with the container. Repeatable. See [Host files](#host-files) and [Volumes](#volumes) |
-| `--mount` | | Docker's long form of `-v` and `--tmpfs`: `type=bind,source=HOSTPATH,target=PATH[,readonly][,consistency=delegated]`, where `HOSTPATH` must exist; `type=volume[,source=NAME],target=PATH[,readonly][,volume-nocopy][,volume-opt=size=SIZE]`; `type=tmpfs,target=PATH[,tmpfs-size=SIZE][,tmpfs-mode=MODE]` |
+| `--mount` | | Docker's long form of `-v` and `--tmpfs`: `type=bind,source=HOSTPATH,target=PATH[,readonly][,consistency=delegated]`, where `HOSTPATH` must exist; `type=volume[,source=NAME],target=PATH[,readonly][,volume-nocopy][,volume-opt=size=SIZE]`, and `volume-opt=` with [Docker's local driver options](#dockers-local-driver-options) for a volume it makes; `type=tmpfs,target=PATH[,tmpfs-size=SIZE][,tmpfs-mode=MODE]` |
 | `--tmpfs` | | `PATH[:OPTIONS]`: mount a tmpfs, `noexec`, `nosuid` and `nodev` unless the options say `exec`, `suid` or `dev`; repeatable. See [Volumes](#volumes) |
 | `--volumes-from` | | `CONTAINER[:ro\|:rw]`: mount CONTAINER's bind mounts and volumes where it mounts them, all read-only with `:ro`; not its tmpfs. `-v` and `--mount` win at the same path; repeatable. See **Another container's volumes** under [Volumes](#volumes) |
 | `--storage-opt` | `size=64g` | `size=SIZE`: how large the container's writable layer may grow, `1g` to `16t`. See [Storage](#storage) |
@@ -1610,7 +1610,9 @@ the default 64 GiB with `--opt size=`, labelled with `--label`, which
 `volume inspect` shows and `volume ls -f label=` filters on, as `name`,
 `driver` and `dangling` do. A volume is a directory in the
 store's `volumes` directory holding a sparse ext4 disk image, `disk.ext4`,
-which the container gets as a disk of its own.
+which the container gets as a disk of its own; or, made with the options
+of Docker's local driver, a host folder or a tmpfs: see [Docker's local
+driver options](#dockers-local-driver-options).
 
 - **Filled from the image.** A new volume mounted where the image has files
   gets a copy of them, as with Docker: owners, modes, times, links, device
@@ -1621,10 +1623,13 @@ which the container gets as a disk of its own.
   `_data` directory, so `lost+found` never shows.
 - **Alone, or shared.** A container alone on a volume has its disk: its
   runwhp opens the disk image exclusively and gives it to the guest, at the
-  guest's own disk speed. Once containers need a volume at once, it is
-  shared from then on: a guest of its own, the volume's server, has the
-  disk, and serves its file system to every container using it; see
-  [Shared volumes](#shared-volumes). One container can mount a volume at
+  guest's own disk speed. Any number of containers can use a volume at
+  once, as with Docker: a container started while another runs with the
+  volume's disk is served the volume by that container's guest, and when
+  that container ends, a guest of the volume's own, its server, takes the
+  others' sessions up and serves them until the last goes; then the next
+  container alone on the volume has its disk again. See [Shared
+  volumes](#shared-volumes). One container can mount a volume at
   several paths. `volume rm` and `volume prune` leave alone a volume that a
   container mounts, running or stopped, as Docker does.
 - **Kept safe.** The file system has a journal. When the container ends,
@@ -1641,27 +1646,7 @@ which the container gets as a disk of its own.
   `disk.ext4` on a directory.
 
 `-v PATH` alone, or `--mount type=volume` without a source, makes an
-**Another container's volumes.** `--volumes-from SRC` mounts what SRC
-mounts, where it mounts it: its bind mounts, read-only ones staying
-read-only, its named and anonymous volumes, and its sockets and pipes, but
-not its tmpfs, as Docker's does. `:ro` makes them all read-only, `:rw`
-keeps SRC's modes; `-v` and `--mount` at the same path win, and a chain of
-them works. `inspect` gives SRC in `HostConfig.VolumesFrom`, and the
-copies in `Mounts`. The data-container pattern works:
-
-```powershell
-.\out\runwhp.exe create -v /data --name data alpine:3.20
-.\out\runwhp.exe run --rm --volumes-from data alpine:3.20 sh -c 'echo hi > /data/x'
-```
-
-A volume SRC uses alone is SRC's guest's disk. If SRC is created and
-never started, the volume becomes shared, and SRC's waiting VM boots again
-onto the volume's server; if SRC runs, the start is refused, naming SRC,
-and the volume is shared from SRC's next start: restart it and try again.
-Docker shares it at once. A `--rm` container's anonymous volumes are
-directories in its writable layer, and refused. Compose's `volumes_from`,
-with a service or `container:NAME`, takes them too.
-
+**anonymous volume** for the path it is
 mounted on: a volume as any other, filled from the image in the same way,
 with 64 hexadecimal digits for a name. `postgres` or `redis` run without
 `-v` keeps its data there. Under a bind mount, as in
@@ -1675,6 +1660,26 @@ mounted by its name, with `-v NAME:PATH`, is not the container's to
 remove. With `--rm` they are directories in the container's writable layer
 instead, which cost nothing to make and go with it, and so is a `VOLUME`
 the guest has no device left for, with a warning.
+
+**Another container's volumes.** `--volumes-from SRC` mounts what SRC
+mounts, where it mounts it: its bind mounts, read-only ones staying
+read-only, its named and anonymous volumes, and its sockets and pipes, but
+not its tmpfs, as Docker's does. `:ro` makes them all read-only, `:rw`
+keeps SRC's modes; `-v` and `--mount` at the same path win, and a chain of
+them works. `inspect` gives SRC in `HostConfig.VolumesFrom`, and the
+copies in `Mounts`. The data-container pattern works:
+
+```powershell
+.\out\runwhp.exe create -v /data --name data alpine:3.20
+.\out\runwhp.exe run --rm --volumes-from data alpine:3.20 sh -c 'echo hi > /data/x'
+```
+
+A volume SRC uses alone is SRC's guest's disk. If SRC runs, its guest
+serves the volume to the container, as Docker shares it; if SRC is created
+and never started, SRC's waiting VM boots again onto the volume's server.
+A `--rm` container's anonymous volumes are directories in its writable
+layer, and refused. Compose's `volumes_from`,
+with a service or `container:NAME`, takes them too.
 
 A `VOLUME` below a directory you mount is mounted over it, as in Docker.
 With `postgres:16`, whose `VOLUME` is `/var/lib/postgresql/data`, mount your
@@ -1693,11 +1698,44 @@ takes them. What it holds counts against `--memory`.
 
 | `runwhp volume` | |
 | --- | --- |
-| `create [--opt size=SIZE] [--opt shared=true] [NAME]` | Make a volume, from `1g` to `16t`; without a name, an anonymous one; shared from the start with `shared=true` |
+| `create [-o size=SIZE] [-o shared=true] [-o type=TYPE -o o=OPTS -o device=DEVICE] [NAME]` | Make a volume, from `1g` to `16t`; without a name, an anonymous one; shared from the start with `shared=true`; a host folder or a tmpfs with [Docker's local driver options](#dockers-local-driver-options) |
 | `ls [-q] [-f FILTER]... [--format FORMAT]` | List volumes, as Docker's `volume ls` does, or those that match `name`, `label`, `driver` or `dangling` |
-| `inspect [-f FORMAT] NAME...` | Describe volumes as JSON, in Docker's shape, with runwhp's own fields in `Status`: the size limit (`Size`), what it takes on disk (`OnDisk`), whether a container is using it (`InUse`), whether it is shared (`Shared`), and the containers its server serves (`Containers`) |
+| `inspect [-f FORMAT] NAME...` | Describe volumes as JSON, in Docker's shape, with runwhp's own fields in `Status`: the size limit (`Size`), what it takes on disk (`OnDisk`), whether a container is using it (`InUse`), whether it is shared for good (`Shared`) or while its server runs (`Served`), the running container whose guest serves it (`ServedBy`), and the containers it serves (`Containers`) |
 | `rm NAME...` | Remove volumes and all they hold |
 | `prune [-a] [-f] [--filter FILTER]...` | Remove the anonymous volumes no container uses, or with `-a` every volume none uses, or those of them that match `label` and `label!`, after asking unless `-f` |
+
+#### Docker's local driver options
+
+`volume create -o`, the Engine API's `DriverOpts`, `--mount`'s
+`volume-opt=` (and the API's `VolumeOptions.DriverConfig`) and compose's
+`driver_opts`, runwhp's and Docker Compose's, take the options of Docker's
+local driver beside runwhp's `size` and `shared`, checked as Docker checks
+them, in its words: `type`, `o` and `device`. Of the types, runwhp takes
+two, which have no disk image:
+
+- **A host folder:** `type=none,o=bind,device=PATH`, `PATH` an absolute
+  Windows path. Each container using the volume has the folder as a bind
+  mount, at once with any others; it is filled from the image while it is
+  empty, as a new volume is, and read-only with `o=bind,ro`. The folder is
+  checked as a container starts, as Docker checks it at mount: a missing
+  or relative one fails the start, as Docker's does, so give compose an
+  absolute `device`, as Docker Compose passes `./data` unchanged. `volume
+  rm` leaves the folder and its files; `inspect` shows the options as given
+  and the folder as `Mountpoint` and as the mount's `Source`.
+- **A tmpfs:** `type=tmpfs,device=tmpfs[,o=OPTIONS]`, `OPTIONS` as tmpfs
+  takes them: `size`, `mode`, `uid`, `gid`, `nr_inodes`. A guest of the
+  volume's own holds the tmpfs and serves it to every container using it,
+  as a shared volume's server serves its disk; the directory containers
+  see has mode 1777 and root's owner unless `o` says otherwise, as
+  Docker's. The guest has the tmpfs's size and 256 MiB, or 1 GiB, half of
+  which tmpfs takes at most, without a size. It stops as the last
+  container using the volume does, and the files go with it, as Docker
+  unmounts it; so a start on it boots that guest, about 90 ms more.
+  Files there move at a shared volume's speed, not memory's: use `--tmpfs`
+  for a container's own.
+
+Other types, NFS's and CIFS's among them, are refused. `system df` leaves
+these volumes out, as Docker's does.
 
 #### Shared volumes
 
@@ -1721,26 +1759,46 @@ as between processes, so that SQLite, say, can have writers in two
 containers.
 
 - **When a volume is shared.** A container alone on a volume has its disk.
-  A volume becomes shared, and stays so, when containers need it at once:
-  - `compose` shares a volume two services mount, or a service with
-    replicas, before it makes their containers. A running container of the
-    project's that has the volume's disk, as `up --scale` finds the first
-    replica, is started again.
+  When containers need it at once:
+  - **A running container serves it.** A container started while another
+    runs with the volume's disk, or a `cp` into one made meanwhile, is
+    served the volume by that container's guest, through its runwhp, on
+    the volume's pipe; `volume inspect` names it in `ServedBy`, and
+    `volume rm` says it is in use. The holder's processes keep the disk's
+    speed. What they change, the others see at their next request, as
+    they cache nothing of it past an open, and no inotify event; what the
+    others change, the holder sees at once, events included. Locks hold
+    between all of them.
+  - **The holder hands on.** When that container ends, by `stop`, `kill`,
+    its process's exit, `restart` or `--rm`, its init stops taking the
+    others' requests, lets those it took finish, and hands their sessions
+    to the volume's own server, which boots as the disk is let go: their
+    open files, locks and directories' places go with them, and their
+    runwhps send again what was not answered, so a process writing in a
+    loop sees no error and loses no write. On the test machine, its
+    longest wait is about 0.15 s, and the holder's stop takes 25 ms more.
+    The volume is marked `Served` until its server stops, idle; then the
+    next container alone on it has its disk again. A container that
+    started again, as `restart` does, is the server's client meanwhile.
+  - **compose** shares a volume two services mount, or a service with
+    replicas, before it makes their containers, for good. A running
+    container of the project's that has the volume's disk, as `up
+    --scale` finds the first replica, is started again.
   - A container made while a created container, whose process has not
     started, has the volume's disk boots that one again onto the volume's
-    server, as `network connect` boots a created container again. Docker
-    Compose through the [Engine API](#docker-engine-api), which makes a
-    project's containers before starting any, shares so.
-  - A container started while a running one has the volume is refused, but
-    the volume is shared from then on: once the running one starts again,
-    both can use it. One only created meanwhile waits, and shares nothing.
+    server, as `network connect` boots a created container again, and the
+    volume is `Served` while its server runs. Docker Compose through the
+    [Engine API](#docker-engine-api), which makes a project's containers
+    before starting any, shares so. One only created while a running
+    container has the volume waits for its start, and shares nothing.
   - `volume create --opt shared=true`, `--mount volume-opt=shared=true`,
     compose's `driver_opts: {shared: "true"}` and the API's driver option
-    `shared` share a volume from the start.
+    `shared` share a volume from the start, for good.
 
   The BuildKit builder's volume is never shared: its overlayfs cannot have
-  its upper layer on a shared volume. A volume shared cannot be made a
-  container's alone again, but by making it anew.
+  its upper layer on a shared volume. A volume shared for good cannot be
+  made a container's alone again, but by making it anew; one shared before
+  iteration 55 by a running container's refusal stays so.
 - **The server.** The first container to need it starts it, which adds
   about 0.1 s to its start, and it stops 10 seconds after the last container's guest
   stops, freezing the file system first, as a container's guest freezes
@@ -2318,8 +2376,8 @@ which Docker Compose's do not.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` and `external_links` (as `--link`), `volumes_from` (a service's first container, or `container:NAME`), `mac_address`, a network's `mac_address`, `cpuset`, `domainname`, `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add`, `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `init`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
-| Refused, before anything is made | `network_mode` other than `none`, `bridge`, `host`, `service:` and `container:`; `devices`, `gpus`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers and `driver_opts`; a volume two services would mount at once; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` and `external_links` (as `--link`), `volumes_from` (a service's first container, or `container:NAME`), a volume's `driver_opts` ([Docker's local driver options](#dockers-local-driver-options), and `shared`), `mac_address`, a network's `mac_address`, `cpuset`, `domainname`, `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add`, `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `init`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
+| Refused, before anything is made | `network_mode` other than `none`, `bridge`, `host`, `service:` and `container:`; `devices`, `gpus`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers but `local`, and `driver_opts` but the local driver's `type` (`none` with `o=bind`, or `tmpfs`), `o` and `device`, and `shared`; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
 | Ignored, with a warning | AppArmor profiles in `security_opt`, `userns_mode`, the `oom_*`, the CPU shares and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
@@ -2388,8 +2446,8 @@ prints a create's warnings:
 
 | | |
 | --- | --- |
-| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `--domainname`, `--link` and an endpoint's `Links` on a user-defined network, `--volumes-from`, `--mac-address` (`Config.MacAddress` and an endpoint's `MacAddress`), `--cpuset-cpus` and `--cpuset-mems`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network, and `host` the [host network](#host-network)) with `--network-alias`, `--ip` and `--ip6`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, CPU set, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
-| Refused | `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--link` on runwhp's default network, volume drivers, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--link-local-ip`, relative bind paths |
+| Taken | image, command, `--entrypoint`, `-e`, `-w`, `-u`, `--group-add`, `--cap-add`, `--cap-drop`, `--read-only`, `--shm-size`, `--sysctl`, `--ulimit`, `--hostname`, `--domainname`, `--link` and an endpoint's `Links` on a user-defined network, `--volumes-from`, `--mac-address` (`Config.MacAddress` and an endpoint's `MacAddress`), `--cpuset-cpus` and `--cpuset-mems`, `-i`, `-t`, `-l`, `--stop-signal`, `--stop-timeout`, the `--health-*` flags, `-m`, `--cpus`, `--cpu-quota` and `--cpu-period`, `--pids-limit`, `--network` (Docker's `bridge` and `default` are runwhp's default network, and `host` the [host network](#host-network)) with `--network-alias`, `--ip` and `--ip6`, `-p`, TCP and UDP (on the server's `RUNWHP_PUBLISH_ADDRESS`, or 127.0.0.1 and ::1, unless an address is given; without a host port, or with `0`, on a free one), `-P` and `--expose`, `--add-host`, `--dns`, `--dns-search` and `--dns-option`, `-v`, `--mount` (Docker's socket and named pipes as [host pipes](#host-pipes)), `--tmpfs`, anonymous volumes, `volume create -o` with [Docker's local driver options](#dockers-local-driver-options), `--restart`, `--rm`, `--privileged`, `--security-opt no-new-privileges` and `systempaths=unconfined`, `seccomp=` with a profile's JSON (as the docker CLI sends a file's), `builtin` or `unconfined`, `label=...` (SELinux's, which change nothing), and `apparmor=unconfined` (the container has no AppArmor), `--device-cgroup-rule`, `exec --privileged`, `update` of the restart policy, CPUs, CPU set, pids limit and memory, `--log-driver json-file` (Docker's default, and the API's: runwhp's own log under Docker's name), `local` or `none` with `--log-opt`, `--storage-opt size` |
+| Refused | `--device`, `--gpus`, `--pid`, `--ipc`, `--uts` and `--userns` of the host, `--link` on runwhp's default network, volume drivers but `local`, and its types but `none` (with `o=bind`) and `tmpfs`, `--security-opt` with an AppArmor profile, or a seccomp profile with `SCMP_ACT_NOTIFY`, `--runtime` other than runwhp, SCTP ports, `--link-local-ip`, relative bind paths |
 | Warned of | `--oom-score-adj`, `--memory-swap`, `--cpu-shares`, `--blkio-weight`, `--cgroupns` |
 
 A missing image is a 404, as Docker's daemon answers it, and the docker CLI

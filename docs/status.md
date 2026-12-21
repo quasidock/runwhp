@@ -1,5 +1,24 @@
 # Status
 
+- **Iteration 55** (2026-12-21): Volumes. Any number of containers use
+  a volume at once, as on Docker: a container started while another runs
+  with the volume's disk is served the volume by that container's guest,
+  whose processes keep the disk's speed, with locks holding between all of
+  them; when that container ends, by `stop`, `kill`, exit, `restart` or
+  `--rm`, its init hands the others' sessions, open files and locks
+  included, to the volume's own server, and a process writing in a loop
+  meanwhile sees no error and loses no write, waiting about 0.15 s at
+  most. Sharing so lasts until the server stops, idle; then the next
+  container alone has the disk again. A `cp` into a container made
+  meanwhile reaches the volume too. Docker's local driver options are
+  taken, by `volume create -o`, the Engine API, `--mount volume-opt=` and
+  both composes' `driver_opts`, checked in Docker's words:
+  `type=none,o=bind,device=PATH` is a host folder, a bind mount of each
+  container using it, filled from the image while empty and left by
+  `volume rm`, and `type=tmpfs` a tmpfs that a guest of its own serves and
+  drops with its last container. `run` costs as before; a start on a held
+  volume 10 ms more than on a free one.
+  See [Iteration 55 results](#iteration-55-results).
 - **Iteration 54** (2026-12-21): CLI and API parity. Prunes take
   Docker's filters, `until` and `label`, through the Engine API and
   runwhp's own `--filter`, so `docker system prune --filter until=24h`
@@ -5755,3 +5774,104 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 55 results
+
+Iteration 55 took on volumes, as the user chose, over memory density,
+build parity, and daemon and Windows loose ends. The user chose live
+sharing of a volume a running container has, and Docker's local driver
+options for host folders and tmpfs; NFS and CIFS volumes, which need a
+kernel with their clients, shared-volume speed and volume export, import
+and resizing were left out. They chose that a holder's clients move to a
+dedicated server as it ends, with no I/O errors, rather than failing;
+that the holder serve them uncached, with leases again once a server
+serves; that sharing stop being for good, `shared=true` and compose's
+pre-sharing apart; and that tmpfs volumes live in a guest of their own,
+gone with their last container.
+
+- **Docker as the reference.** Docker 29.10.2 in WSL and Docker Compose
+  5.8.1 set the texts and behaviour of live sharing and of the local
+  driver's options; see [findings](findings.md).
+- **Moving a session.** volfs exports a session, its nodes by file handle
+  and path, its open files and directory places, its locks from what it
+  granted, and the FUSE server's per-stream state, and imports it on
+  another mount of the disk, reopening by path when it still names the
+  inode, by handle otherwise. The container's forwarder, told a session
+  moved, holds new requests, reconnects with the token it was given, and
+  sends again what was not answered, in order.
+- **A holder serves.** On `OpServeVolume` the holder's init serves the
+  volume's file system on a vsock port of its own, uncached, creating on
+  threads of their own with a umask of 0 so that the container's processes
+  keep theirs, and its runwhp takes the volume's server lock and relays
+  the volume's pipe to it. A claimant connects to a served pipe at once,
+  asks a running holder to serve, boots a created one again, or waits, as
+  before, for one being made. `volume inspect` shows `Served` and
+  `ServedBy`.
+- **Handing on.** Before init freezes the container's storage at its end,
+  it stops each client session reading, lets the requests it took finish,
+  exports the sessions and sends each a note after its last reply; the
+  holder's runwhp writes them beside the volume and starts the volume's
+  server, which boots once the disk is free, imports them, and keeps them
+  a minute for their containers to take up. A client retries any failure
+  to resume until its server comes, starting one after 2 s.
+- **Local driver options.** A volume keeps its `type`, `o` and `device` as
+  given, and has no disk. A host folder's mounts become bind mounts of a
+  share at boot, with copy-up from the image; a tmpfs volume's server
+  mounts a tmpfs with `o` and makes its directory with `o`'s owner and
+  mode, in a guest sized for it, and stops with its last client.
+- **Found, and fixed:**
+  - Under the parallel e2e run, a client resuming its session gave up on
+    the first failure other than "no server", such as the holder's pipe
+    closing between its dial and its answer, and its container got I/O
+    errors; and the e2e store's clean-up stopped only shared volumes'
+    servers, missing a served one still booting.
+  - A `cp` into a container made while a running one had its volume
+    booted it as created, which a holder serves nothing; it is now served,
+    its ports still waiting for its start. A port another holds still
+    fails such a `cp` on the default network, which TestCreateHeld now
+    expects, and gaps.md records.
+  - A start on a held volume took 469 ms, against 161 on a free one:
+    the disk's exclusive open retried three times, 100 ms apart, for a
+    scanner. It now connects to a served pipe first, and retries only when
+    no container has the disk: 177 against 167 ms, and the first start
+    beside a holder 180 ms, from 480.
+  - A lookup through a holder took 596 us against a server's 322: the
+    holder's guest let its vCPUs halt. It spins them as a server does, and
+    takes 312 us.
+- **Tests.** volfs export and import on loop-mounted ext4, the forwarder's
+  hand-over with a fake server, the claim table, the relay, the options'
+  checks, the bind mounts' rewrite and the tmpfs guest's memory, in unit
+  tests; TestVolumeLive, TestVolumeLiveHandover (stop, kill, exit, `--rm`),
+  TestVolumeLiveRestart, TestVolumeLiveSQLite, TestVolumeLiveCompose,
+  TestVolumeBind, TestVolumeBindCompose and TestVolumeTmpfs in the e2e
+  suite, with TestVolumeInUse, TestSharedVolumeAutomatic,
+  TestSharedVolumeCreated, TestVolumesFrom and TestCreateHeld changed.
+
+Benches, `out/bench/i55.sh` against iteration 54's build, on the e2e
+store; the numbers are in `out/bench/i55/results.txt`:
+- `run --rm -m 512m` 155.3 against 155.2 ms, and on a free volume 166.0
+  against 165.7 ms: met.
+- A start on a held volume within 30 ms of one on a free volume: 177 and
+  167 ms, met after the fix above.
+- A lookup through a holder within 0.1 ms of an uncached server's: 312
+  and 318 us, met after the fix above. 200 MB through the holder: 168-183
+  MB/s written and 164-174 read, met.
+- The holder's `tar -x` of 10,000 files with a client connected within
+  5 % of it alone: 270 and 280 ms, met.
+- A client writer's longest wait as its holder stops under 0.5 s: 140 ms,
+  the median of 10, with no write failed; and the holder's `stop -t 0`
+  with a client within 0.3 s of without: 110 and 87 ms, met.
+- A host folder's volume within 5 % of a bind mount: `ls -lR` 300 and 300
+  ms, `tar -x` 19.4 and 19.2 s on E:, met.
+- A tmpfs volume's first start within 150 ms of none: 250 and 158 ms,
+  met. Recorded: `tar -x` of 10,000 files into one 28.5-28.9 s against
+  0.5 s into `--tmpfs`, as into any shared volume (28.6 s), and 200 MB
+  written in 0.83 s and read in 0.72 s, against 0.12 and 0.02 s.
+
+The matrix ran clean three times in a row (m55-1 to m55-3), each with
+the default kernel, one vCPU, 16 vCPUs and WSL's kernel, and nerdctl in
+each: 390 tests passed and 2 skipped with runwhp's kernel, 380 and 12
+with WSL's, and nerdctl's 7 every time, the eight new tests among them
+(m54-6's log, counted the same way, has 382). Runs took 380 to 412 s by
+default, 380 to 384 s with one vCPU, 487 to 520 s with 16 and 419 to
+428 s with WSL's kernel, against iteration 54's 377 to 499 s.
