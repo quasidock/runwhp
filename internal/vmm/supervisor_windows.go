@@ -117,10 +117,12 @@ type vmBoot struct {
 	// parked, once set, is what a created container is without, which
 	// another has: a volume's disk, a published port, or an address. It has
 	// no VM then, and stays created, until its start, or a cp, has it boot
-	// again. toStart says it is booting for its start; parkSignal is the
-	// signal that ended it as it was parked.
+	// again. toStart says it is booting for its start, and toReach for its
+	// files, which a running container that has a volume's disk serves it
+	// then; parkSignal is the signal that ended it as it was parked.
 	parked     error
 	toStart    bool
+	toReach    bool
 	parkSignal int
 	// final says the container cannot run again: a member whose host is
 	// no more. Its restart policy does not apply.
@@ -768,7 +770,7 @@ func (s *Supervisor) unpark(toStart bool) (*vmBoot, container.Reply) {
 		s.mu.Unlock()
 		return b, container.Reply{OK: true}
 	}
-	b.toStart = b.toStart || toStart
+	b.toStart, b.toReach = b.toStart || toStart, b.toReach || !toStart
 	s.bootAgain(b)
 	s.mu.Lock()
 	b = s.cur

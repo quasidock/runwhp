@@ -65,8 +65,10 @@ type bootHooks struct {
 	waitStart bool
 	ready     func()
 	// creating says nobody has asked for the container's start yet: it can
-	// wait for a volume a running container holds.
-	creating bool
+	// wait for a volume a running container holds, and for its ports.
+	// reaching says a cp asks for its files meanwhile: a running container
+	// that has a volume's disk serves it the volume then.
+	creating, reaching bool
 	// started, if set, is called when the container process has started,
 	// with its pid in the guest.
 	started func(pid int)
@@ -227,7 +229,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	defer early.Close()
 
 	done := boottrace.Span("open storage")
-	storage, err := openStorage(ctx, root, cfg, hooks.creating, logf)
+	storage, err := openStorage(ctx, root, cfg, hooks.creating && !hooks.reaching, logf)
 	done()
 	if err != nil {
 		return fail, err

@@ -225,8 +225,10 @@ func TestCreateHeld(t *testing.T) {
 	if s := stateOf(t, second); s.Status != "created" || s.Pid == 0 {
 		t.Errorf("created: %+v", s)
 	}
-	if r := cli(t, "cp", second+":/etc/hostname", filepath.Join(t.TempDir(), "f")); r.code == 0 || !strings.Contains(r.stderr, "in use by container "+first) {
-		t.Errorf("cp while the volume is held: %+v", r)
+	// A cp would have the first serve it the volume, but the port is the
+	// first's too, which the default network cannot leave for later.
+	if r := cli(t, "cp", second+":/data/log", filepath.Join(t.TempDir(), "f")); r.code == 0 || !strings.Contains(r.stderr, "publishing port") {
+		t.Errorf("cp while the volume and port are held: %+v", r)
 	}
 	if r := cli(t, "volume", "inspect", vol); strings.Contains(r.stdout, `"Shared": true`) {
 		t.Errorf("creating a container made the volume shared: %s", r.stdout)

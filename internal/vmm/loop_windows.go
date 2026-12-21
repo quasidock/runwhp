@@ -107,6 +107,7 @@ func (s *Supervisor) RunBackground(o Background) {
 
 	again := false   // booting a created container again, to wait for its start
 	toStart := false // which it is about to get
+	toReach := false // or a cp, which needs its files now
 	for n := 0; ; n++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		proxy := NewSignalProxy(cancel, o.Logf)
@@ -124,7 +125,7 @@ func (s *Supervisor) RunBackground(o Background) {
 			bb.Stdin = nil // a file or pipe of input goes to the first run only
 		}
 		hooks := s.hooks(b, o.WaitStart && n == 0 || again)
-		hooks.creating = o.Park && hooks.waitStart && !toStart
+		hooks.creating, hooks.reaching = o.Park && hooks.waitStart && !toStart, toReach
 		if n == 0 {
 			// The runwhp that started this one waits to hear how the first
 			// boot went.
@@ -171,7 +172,7 @@ func (s *Supervisor) RunBackground(o Background) {
 			code, err = guestspec.ExitSignalBase+b.parkSignal, nil
 		}
 		cancel()
-		toStart = b.toStart
+		toStart, toReach = b.toStart, b.toReach
 		if again = s.reprepared(b); again {
 			continue
 		}
