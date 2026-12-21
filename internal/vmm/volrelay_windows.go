@@ -4,6 +4,7 @@ package vmm
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -12,8 +13,23 @@ import (
 	"time"
 
 	"github.com/quasidock/runwhp/internal/fuse"
+	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/volume"
 )
+
+// noteFail notes whether a write failed.
+type noteFail struct {
+	io.Writer
+	failed bool
+}
+
+func (w *noteFail) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if err != nil {
+		w.failed = true
+	}
+	return n, err
+}
 
 // volumeRelay serves a volume's pipe for the guest serving the volume,
 // the volume's own or a running container's: each connect carries a
@@ -105,7 +121,17 @@ func (r *volumeRelay) handle(c net.Conn) {
 		}
 		r.stops <- c
 	case volume.OpConnect:
-		r.connect(c, req.Container)
+		r.connect(c, req.Container, "")
+	case volume.OpResume:
+		if r.holder != "" || req.Session == "" {
+			// A container's guest takes up no session handed on: one
+			// handed on goes to the volume's own server, which starts
+			// once the container has let go of the disk.
+			volume.WriteReply(c, volume.ServerReply{Busy: true})
+			c.Close()
+			return
+		}
+		r.connect(c, req.Container, req.Session)
 	default:
 		volume.WriteReply(c, volume.ServerReply{Error: "unknown op " + strconv.Quote(req.Op)})
 		c.Close()
@@ -113,8 +139,14 @@ func (r *volumeRelay) handle(c net.Conn) {
 }
 
 // connect carries a container's FUSE frames to the guest, and the replies
-// back, until either side ends.
-func (r *volumeRelay) connect(c net.Conn, id string) {
+// back, until either side ends: a session of its own, or the session
+// resume, handed on to this guest.
+//
+// A guest handing a session on stops reading, and sends its last replies,
+// then a note saying where the session went, then ends the connection:
+// the frames that cannot reach it are dropped, for the container's side
+// sends them again, and its replies go on to the container until it ends.
+func (r *volumeRelay) connect(c net.Conn, id, resume string) {
 	r.mu.Lock()
 	if r.stopping {
 		r.mu.Unlock()
@@ -146,6 +178,12 @@ func (r *volumeRelay) connect(c net.Conn, id string) {
 		return
 	}
 	defer gc.Close()
+	hello, _ := json.Marshal(guestspec.SessionHello{Resume: resume})
+	if _, err := gc.Write(append(hello, '\n')); err != nil {
+		r.logf("connecting container %s to the guest: %v", id, err)
+		volume.WriteReply(c, volume.ServerReply{Error: err.Error()})
+		return
+	}
 	if err := volume.WriteReply(c, volume.ServerReply{OK: true}); err != nil {
 		return
 	}
@@ -160,13 +198,24 @@ func (r *volumeRelay) connect(c net.Conn, id string) {
 		toPipe, intoGuest = tracedWriter{c, fuse.TraceSrvPipeWritten}, tracedWriter{gc, fuse.TraceSrvVsockWritten}
 	}
 	go func() {
-		io.CopyBuffer(intoGuest, fromPipe, make([]byte, frameSplice))
+		// Until the container goes, which ends the session.
+		w := &noteFail{Writer: intoGuest}
+		io.CopyBuffer(w, fromPipe, make([]byte, frameSplice))
+		if w.failed {
+			// The guest reads no more: drop what comes, until the
+			// container's side, told by the guest, goes.
+			io.Copy(io.Discard, fromPipe)
+		}
+		gc.Close()
 		done <- struct{}{}
 	}()
 	go func() {
+		// Until the guest ends the connection.
 		io.CopyBuffer(toPipe, toGuest, make([]byte, frameSplice))
+		c.Close()
 		done <- struct{}{}
 	}()
+	<-done
 	<-done
 	fuse.TraceFlush()
 	if r.debug {

@@ -129,6 +129,9 @@ type vmBoot struct {
 	// other containers; serveMu orders the requests to serve one.
 	served  map[string]*heldServing
 	serveMu sync.Mutex
+	// handedOver are the volumes whose sessions the guest handed on as it
+	// ended, for their servers to take up.
+	handedOver []string
 }
 
 // streams has the container's output pass through the hub to attached
@@ -364,7 +367,8 @@ func (s *Supervisor) hooks(b *vmBoot, waitStart bool) bootHooks {
 		// Once the container has ended, its last output is not to wait for
 		// attached runwhps: the guest passes it on, and goes, at once, and
 		// they are sent it from here.
-		ended: s.hub.release,
+		ended:    s.hub.release,
+		handover: func(h *guestspec.Handover) { s.handover(b, h) },
 		stopped: func() {
 			s.hub.release()
 			s.unserveVolumes(b)

@@ -96,6 +96,11 @@ type Volume struct {
 	// Shared says the volume's server serves it to every container using
 	// it, rather than one container's runwhp having its disk.
 	Shared bool `json:"shared,omitempty"`
+	// Served says the same, for as long as the volume's server runs: it
+	// took the volume up from a container that served it as it ended. The
+	// server clears it as it stops, and the next container to use the
+	// volume alone has its disk again.
+	Served bool `json:"served,omitempty"`
 
 	dir string
 }
@@ -206,6 +211,27 @@ func (s *Store) SetShared(name string) (bool, error) {
 	}
 	return true, nil
 }
+
+// SetServed marks the volume called name served, or not.
+func (s *Store) SetServed(name string, served bool) error {
+	v, err := s.Get(name)
+	if err != nil {
+		return err
+	}
+	if v.Served == served {
+		return nil
+	}
+	v.Served = served
+	data, _ := json.MarshalIndent(v, "", "  ")
+	if err := storefile.Replace(filepath.Join(v.dir, "volume.json"), append(data, '\n')); err != nil {
+		return fmt.Errorf("volume %s: %w", v.Name, err)
+	}
+	return nil
+}
+
+// ThroughServer says containers reach the volume through its server, as
+// it is shared, or served for now.
+func (v *Volume) ThroughServer() bool { return v.Shared || v.Served }
 
 // Create makes a new volume with a file system of size bytes. A volume
 // is made in the store's tmp directory and moved into place whole, so a

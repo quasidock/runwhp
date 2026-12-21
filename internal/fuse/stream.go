@@ -457,9 +457,10 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 // FORGET sent as the server stopped reading is lost, which only leaves the
 // server remembering a node longer.
 type Forwarder struct {
-	// Logf, when set, reports why the stream ended, and when the session
-	// moved.
+	// Logf, when set, reports why the stream ended.
 	Logf func(format string, a ...any)
+	// Debugf, when set, reports when the session moved.
+	Debugf func(format string, a ...any)
 	// Resume, when set, opens a stream to the server a session was handed
 	// on to, given the token its NoteMoved carried. It may take long, as
 	// the new server may be starting; requests wait meanwhile.
@@ -728,8 +729,8 @@ func (f *Forwarder) follow(token string) {
 		held += len(frames)
 	}
 	f.Moves.Add(1)
-	if f.Logf != nil {
-		f.Logf("fuse: the session moved to its new server: %d requests sent again, %d held meanwhile", resent, held)
+	if f.Debugf != nil {
+		f.Debugf("fuse: the session moved to its new server: %d requests sent again, %d held meanwhile", resent, held)
 	}
 }
 

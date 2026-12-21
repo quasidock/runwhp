@@ -4,6 +4,7 @@ package vmm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/storefile"
 	"github.com/quasidock/runwhp/internal/volume"
 	"github.com/quasidock/runwhp/internal/winpipe"
 )
@@ -180,14 +182,62 @@ func (s *Supervisor) serveVolume(req container.Request) container.Reply {
 	return container.Reply{OK: true}
 }
 
-// unserveVolumes stops serving boot b's volumes, as its guest has stopped.
+// unserveVolumes stops serving boot b's volumes, as its guest has stopped,
+// and starts the servers of those whose sessions it handed on.
 func (s *Supervisor) unserveVolumes(b *vmBoot) {
 	s.mu.Lock()
-	served := b.served
-	b.served = nil
+	served, handedOver := b.served, b.handedOver
+	b.served, b.handedOver = nil, nil
 	s.mu.Unlock()
 	for _, hs := range served {
 		hs.close()
+	}
+	for _, name := range handedOver {
+		// It waits for this VM to let go of the disk. Its containers
+		// start it too, should this process end first.
+		cmd, readR, err := startVolumeServer(s.root, name, s.rec.Config)
+		if err != nil {
+			b.proxy.logf("volume %s: %v", name, err)
+			continue
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), volumeStart)
+			defer cancel()
+			if rep, err := waitVolumeServer(ctx, name, cmd, readR); err != nil {
+				b.proxy.logf("volume %s: %v", name, err)
+			} else if !rep.OK && !rep.Busy {
+				b.proxy.logf("volume %s's server: %s", name, rep.Error)
+			}
+		}()
+	}
+}
+
+// handover records the sessions boot b's guest handed on as it ended, for
+// the volumes' servers to take up, and marks the volumes served meanwhile.
+func (s *Supervisor) handover(b *vmBoot, h *guestspec.Handover) {
+	store := volume.Open(s.root)
+	for _, hv := range h.Volumes {
+		if hv.Index < 0 || hv.Index >= len(s.rec.Config.Volumes) {
+			continue
+		}
+		name := s.rec.Config.Volumes[hv.Index].Name
+		v, err := store.Get(name)
+		if err != nil {
+			b.proxy.logf("volume %s: %v", name, err)
+			continue
+		}
+		data, _ := json.Marshal(volumeHandover{At: time.Now().UTC(), From: cmpName(s.rec), Sessions: hv.Sessions})
+		if err := storefile.Replace(v.HandoverPath(), data); err != nil {
+			b.proxy.logf("volume %s: handing on its sessions: %v", name, err)
+			continue
+		}
+		if err := store.SetServed(name, true); err != nil {
+			b.proxy.logf("%v", err)
+		}
+		s.mu.Lock()
+		b.handedOver = append(b.handedOver, name)
+		s.mu.Unlock()
+		b.proxy.logf("volume %s: handing its sessions on to the volume's server", name)
 	}
 }
 

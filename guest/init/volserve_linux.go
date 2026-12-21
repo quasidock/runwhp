@@ -3,8 +3,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"sync"
@@ -70,7 +72,13 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 	if spec.ServeSpin > 0 {
 		spin = newSpinner(time.Duration(spec.ServeSpin) * time.Microsecond)
 	}
-	go acceptSessions(lfd, vol, spin)
+	go acceptSessions(lfd, vol, spin, nil)
+	// The sessions a container's guest handed on, before any is taken up.
+	ilfd, err := listenVsock(guestspec.ImportPort)
+	if err != nil {
+		return fmt.Errorf("vsock: %w", err)
+	}
+	go acceptImports(ilfd, vol)
 	debugf("serving the volume")
 	ctl.send(guestspec.Event{Ready: true})
 	ctl.waitShutdown()
@@ -80,7 +88,7 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 
 // acceptSessions serves vol on each connection to lfd, a session of its
 // own, until lfd is closed.
-func acceptSessions(lfd int, vol *volfs.Volume, spin *spinner) {
+func acceptSessions(lfd int, vol *volfs.Volume, spin *spinner, hv *heldVolume) {
 	for {
 		nfd, _, err := unix.Accept4(lfd, unix.SOCK_CLOEXEC)
 		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.ECONNABORTED) {
@@ -99,7 +107,64 @@ func acceptSessions(lfd int, vol *volfs.Volume, spin *spinner) {
 		// Blocking, so that the goroutine reading waits in read(2)
 		// itself and serves what it reads at once, rather than being
 		// woken by Go's poller, another hand-off.
-		go serveSession(vol, &sessionConn{File: os.NewFile(uintptr(nfd), "vsock"), fd: nfd, spin: spin})
+		go serveSession(vol, &sessionConn{File: os.NewFile(uintptr(nfd), "vsock"), fd: nfd, spin: spin}, hv)
+	}
+}
+
+// readHello reads a session's SessionHello line, a byte at a time, so that
+// nothing after it is read.
+func readHello(r io.Reader, hello *guestspec.SessionHello) error {
+	var line []byte
+	var b [1]byte
+	for {
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return err
+		}
+		if b[0] == '\n' {
+			break
+		}
+		if len(line) > 4<<10 {
+			return errors.New("hello too long")
+		}
+		line = append(line, b[0])
+	}
+	return json.Unmarshal(line, hello)
+}
+
+// handoverKeep is how long a guest serving a volume keeps the sessions
+// handed on to it, for their guests to take up.
+const handoverKeep = time.Minute
+
+// acceptImports takes the sessions the host sends on lfd, handed on by a
+// container's guest, each connection one volume's.
+func acceptImports(lfd int, vol *volfs.Volume) {
+	for {
+		nfd, _, err := unix.Accept4(lfd, unix.SOCK_CLOEXEC)
+		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.ECONNABORTED) {
+			continue
+		}
+		if err != nil {
+			logf("vsock: accept: %v", err)
+			return
+		}
+		f := os.NewFile(uintptr(nfd), "vsock")
+		var reply guestspec.ImportReply
+		var states []volfs.SessionState
+		if err := json.NewDecoder(f).Decode(&states); err != nil {
+			reply.Error = err.Error()
+		} else if reply.Lost, err = vol.Import(states); err != nil {
+			reply.Error = err.Error()
+		} else {
+			reply.Sessions = len(states)
+			time.AfterFunc(handoverKeep, func() {
+				if n := vol.DropImported(); n > 0 {
+					logf("%d sessions handed on were never taken up", n)
+				}
+			})
+		}
+		line, _ := json.Marshal(reply)
+		f.Write(append(line, '\n'))
+		f.Close()
 	}
 }
 
@@ -196,10 +261,28 @@ func cpuPause()
 const schedIdle = 5
 
 // serveSession serves one container's requests until its connection ends.
-func serveSession(vol *volfs.Volume, conn *sessionConn) {
+// hv, if set, is the volume the container has the disk of, which the
+// session can be handed on from.
+func serveSession(vol *volfs.Volume, conn *sessionConn, hv *heldVolume) {
 	defer conn.Close()
+	var hello guestspec.SessionHello
+	if err := readHello(conn.File, &hello); err != nil {
+		debugf("a session's hello: %v", err)
+		return
+	}
 	start := time.Now()
-	s := vol.NewSession()
+	var s *volfs.Session
+	var stream fuse.StreamState
+	if hello.Resume != "" {
+		var ok bool
+		if s, stream, ok = vol.Resume(hello.Resume); !ok {
+			logf("a session to take up, %s, was not handed on", hello.Resume)
+			return
+		}
+		debugf("took up session %s", hello.Resume)
+	} else {
+		s = vol.NewSession()
+	}
 	// The containers cache neither names nor attributes, nor files' pages
 	// past an open: another container may change any of them at any
 	// time, and one acting on what it remembers, a file another removed
@@ -208,7 +291,28 @@ func serveSession(vol *volfs.Volume, conn *sessionConn) {
 	// breakers claim their role, and recalls before another's change.
 	srv := &fuse.Server{FS: s, TimeGran: 1, NoKeepCache: true, Timeout: -1, Logf: debugf, Notes: s.Notes(), TimeServing: debug,
 		Breaks: s.Breaks(), OnNote: s.Acked}
-	err := fuse.ServeStream(conn, srv, s.Close)
+	srv.SetStreamState(stream)
+	var err error
+	if hv != nil {
+		hs := &heldSession{token: newToken(), s: s, srv: srv, moved: make(chan struct{}), release: make(chan struct{})}
+		// Shutting the socket down for reading wakes the read waiting, and
+		// leaves the replies, and the note that the session moved, to go.
+		hs.move = fuse.NewMove(func() { unix.Shutdown(conn.fd, unix.SHUT_RD) }, s.Hold)
+		if !hv.add(hs) {
+			s.Close()
+			return
+		}
+		err = fuse.ServeStreamMove(conn, srv, s.Close, hs.move)
+		if errors.Is(err, fuse.ErrMoved) {
+			// Idle: exportHeld exports it, then lets the stream end.
+			close(hs.moved)
+			<-hs.release
+			return
+		}
+		hv.remove(hs)
+	} else {
+		err = fuse.ServeStream(conn, srv, s.Close)
+	}
 	s.Close()
 	if err != nil {
 		debugf("session of %v ended: %v", time.Since(start).Round(time.Millisecond), err)

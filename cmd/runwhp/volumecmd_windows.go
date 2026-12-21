@@ -161,14 +161,22 @@ func cmdVolume(args []string, stdin io.Reader, stdout io.Writer) int {
 			onDisk, _ := v.OnDisk()
 			busy, _ := v.InUse()
 			var served []string
-			if v.Shared {
+			var holder string
+			if v.ThroughServer() || busy {
 				if st, err := v.ServerStatus(); err == nil {
-					served = st.Containers
+					served, holder = st.Containers, st.Holder
 				}
 			}
 			dv := dockerVolume(v)
 			// runwhp's own, where Docker's drivers put theirs.
 			dv.Status = map[string]any{"Size": v.Size, "OnDisk": onDisk, "InUse": busy, "Shared": v.Shared}
+			if v.Served {
+				dv.Status["Served"] = true
+			}
+			if holder != "" {
+				// A running container that has the disk serves it.
+				dv.Status["ServedBy"] = holder
+			}
 			if served != nil {
 				dv.Status["Containers"] = served
 			}

@@ -39,7 +39,7 @@ func resolveHeld(ctx context.Context, root string, v *volume.Volume, cfg *contai
 		if err != nil {
 			return nil, nil, err
 		}
-		if cur.Shared {
+		if cur.ThroughServer() {
 			return cur, nil, nil
 		}
 		// Or its holder serves it already.

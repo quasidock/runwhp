@@ -66,13 +66,23 @@ func newOwnStore(t *testing.T) *ownStore {
 	return s
 }
 
-// stopVolumeServers stops the servers of a store's shared volumes, which
-// serve no container once the test's are gone.
+// stopVolumeServers stops the servers of a store's volumes, which serve no
+// container once the test's are gone: a server a holder handed its
+// sessions on to may still be starting, the volume marked served until it
+// stops.
 func stopVolumeServers(root string) {
-	vs, _ := volume.Open(root).List()
+	store := volume.Open(root)
+	vs, _ := store.List()
 	for _, v := range vs {
-		if v.Shared {
-			v.StopIdleServer()
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			cur, err := store.Get(v.Name)
+			if err != nil {
+				break
+			}
+			if _, err := cur.ServerStatus(); err != nil && !cur.Served {
+				break
+			}
+			cur.StopIdleServer()
 		}
 	}
 }

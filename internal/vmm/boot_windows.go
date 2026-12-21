@@ -85,6 +85,9 @@ type bootHooks struct {
 	// stopped, if set, is called once the guest has stopped, before its
 	// devices drain.
 	stopped func()
+	// handover, if set, is called with the sessions of the volumes the
+	// guest served that it handed on as it ended.
+	handover func(*guestspec.Handover)
 }
 
 // vmHandles are what the runwhp running a container reaches its VM
@@ -308,7 +311,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	freezer, limiter, networker := newGuestFreezer(proxy), newGuestLimiter(proxy), newGuestNetworker(proxy)
 	volumes := newGuestVolumes(proxy)
 	status := &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded, onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver, onNetwork: networker.deliver,
-		onServeVolume: volumes.deliver}
+		onServeVolume: volumes.deliver, onHandover: hooks.handover}
 	var plug *memPlug
 	if p := guestFiles.plug; p.size > 0 {
 		plug = newMemPlug(p, shape.Memory, logf)
@@ -768,7 +771,7 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		sharable := u.Root == "" && !u.Exclusive
 		var f *disk.File
 		var conn io.ReadWriteCloser // to the guest serving it, a holder's
-		for !(v.Shared && sharable) && conn == nil {
+		for !(v.ThroughServer() && sharable) && conn == nil {
 			f, err = disk.Open(v.Disk(), disk.Exclusive)
 			if !errors.Is(err, disk.ErrInUse) {
 				break
@@ -782,15 +785,24 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 				return nil, err
 			}
 		}
-		if conn != nil || v.Shared && sharable {
+		if conn != nil || v.ThroughServer() && sharable {
 			if conn == nil {
 				if conn, err = connectVolume(ctx, root, v, cfg, logf); err != nil {
 					return nil, err
 				}
 			}
 			fwd := fuse.NewForwarder(conn)
+			// A session lost is rare, and worth seeing always.
 			fwd.Logf = func(format string, a ...any) {
+				errorf("volume %s: "+format, append([]any{v.Name}, a...)...)
+			}
+			fwd.Debugf = func(format string, a ...any) {
 				logf("volume %s: "+format, append([]any{v.Name}, a...)...)
+			}
+			// The guest serving it, a container's, hands the session on to
+			// the volume's own server as its container ends.
+			fwd.Resume = func(token string) (io.ReadWriteCloser, error) {
+				return resumeVolume(context.Background(), root, v, cfg, token)
 			}
 			s.closers = append(s.closers, func() {
 				logf("volume %s: %s", v.Name, fwd.Stats())

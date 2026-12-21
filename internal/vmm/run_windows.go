@@ -195,8 +195,10 @@ type eventWriter struct {
 	onMemory    func(*guestspec.MemoryReport)
 	onMember    func(*guestspec.Member)
 	onListen    func(*guestspec.ListenChange)
-	// onServeVolume, with init's answer to Control.ServeVolume.
+	// onServeVolume, with init's answer to Control.ServeVolume;
+	// onHandover, with the sessions init handed on as it ended.
 	onServeVolume func(*guestspec.ServeHeld)
+	onHandover    func(*guestspec.Handover)
 	// onFinal, when Exited says init has nothing left to do; onBooted,
 	// when the guest has booted: init is ready, or has started the
 	// container's process.
@@ -257,6 +259,8 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 				w.onListen(ev.Listen)
 			case ev.ServeVolume != nil && w.onServeVolume != nil:
 				w.onServeVolume(ev.ServeVolume)
+			case ev.Handover != nil && w.onHandover != nil:
+				w.onHandover(ev.Handover)
 			}
 		}
 		w.buf = w.buf[i+1:]

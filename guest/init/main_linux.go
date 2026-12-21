@@ -92,6 +92,12 @@ func main() {
 		status = guestspec.Status{Exit: f.code, Error: f.err.Error()}
 	}
 	stamp("exiting")
+	// The sessions of the volumes this guest serves to other containers go
+	// to the volumes' own servers, which take the disks up once this guest
+	// lets go of them.
+	if h := exportHeld(); h != nil {
+		ctl.send(guestspec.Event{Handover: h})
+	}
 	// What is meant to last reaches the host before the host hears that
 	// init is done, as it then stops the machine.
 	stopStorage()

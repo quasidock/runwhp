@@ -653,6 +653,9 @@ type Event struct {
 	Listen *ListenChange `json:"listen,omitempty"`
 	// ServeVolume answers Control.ServeVolume.
 	ServeVolume *ServeHeld `json:"serveVolume,omitempty"`
+	// Handover, sent as init ends, before Exited, is the sessions of the
+	// volumes it served, handed on.
+	Handover *Handover `json:"handover,omitempty"`
 }
 
 // HostNetwork is how a guest takes part in the host's network, on its

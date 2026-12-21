@@ -1,6 +1,9 @@
 package guestspec
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // Shared volumes.
 //
@@ -42,6 +45,44 @@ type ServeHeld struct {
 	Seq   uint64 `json:"seq"`
 	Index int    `json:"index"`
 	Error string `json:"error,omitempty"`
+}
+
+// Each connection to VolumePort or HeldVolumePort opens with a
+// SessionHello, a JSON line the host writes, then carries FUSE frames.
+type SessionHello struct {
+	// Resume, if set, takes up the session another guest handed on with
+	// this token, rather than starting one.
+	Resume string `json:"resume,omitempty"`
+}
+
+// When a container whose guest serves its volume to others ends, init
+// stops each session, exports it, and hands them all to the host in an
+// Event's Handover, before it lets go of the disks; the host has a guest
+// of the volume's own take them up. That guest, booted with ServeVolume,
+// reads them on ImportPort before it serves: one connection, carrying a
+// volume's Sessions, answered by an ImportReply line.
+
+// ImportPort is the vsock port on which a guest booted with ServeVolume
+// takes the sessions handed on to it.
+const ImportPort = 1033
+
+// Handover is the sessions a container's guest hands on as it ends.
+type Handover struct {
+	Volumes []HandoverVolume `json:"volumes"`
+}
+
+// HandoverVolume is one volume's sessions, as package volfs exports them.
+type HandoverVolume struct {
+	Index    int             `json:"index"`
+	Sessions json.RawMessage `json:"sessions"`
+}
+
+// ImportReply answers the sessions sent on ImportPort: how many were
+// taken, and what of them could not be found again.
+type ImportReply struct {
+	Sessions int      `json:"sessions"`
+	Lost     []string `json:"lost,omitempty"`
+	Error    string   `json:"error,omitempty"`
 }
 
 // VolumeFSTag is the mount tag of the virtio-fs device carrying volume i,

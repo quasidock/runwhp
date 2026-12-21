@@ -129,7 +129,7 @@ func EndSession(root string, session uint32, limit time.Duration, logf func(stri
 		logf("listing volumes: %v", err)
 	}
 	for _, v := range vs {
-		if !v.Shared {
+		if !v.ThroughServer() {
 			continue
 		}
 		wg.Add(1)

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -145,26 +146,77 @@ func connectVolume(ctx context.Context, root string, v *volume.Volume, cfg *cont
 	}
 }
 
+// resumeSpawnAfter is how long a container taking up a session handed on
+// waits for the server, which the container that handed it on starts,
+// before it starts one itself.
+const resumeSpawnAfter = 2 * time.Second
+
+// resumeVolume connects container cfg's guest to the server of v, to take
+// up its session token, which the guest that served v handed on as its
+// container ended: the server starts once that container has let go of
+// the disk.
+func resumeVolume(ctx context.Context, root string, v *volume.Volume, cfg *container.Config, token string) (io.ReadWriteCloser, error) {
+	ctx, cancel := context.WithTimeout(ctx, volumeStart)
+	defer cancel()
+	start := time.Now()
+	for {
+		c, err := v.Resume(ctx, cfg.ID, token)
+		if err == nil {
+			return c, nil
+		}
+		// Any failure may pass: the holder's pipe closing between the dial
+		// and its answer, or the server between its import and its pipe.
+		if ctx.Err() != nil {
+			if errors.Is(err, volume.ErrNoServer) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("volume %s's server did not take the session up in %v", v.Name, volumeStart)
+			}
+			return nil, fmt.Errorf("volume %s's server did not take the session up in %v: %w", v.Name, volumeStart, err)
+		}
+		if time.Since(start) > resumeSpawnAfter {
+			rep, err := spawnVolumeServer(ctx, root, v.Name, cfg)
+			if err != nil {
+				return nil, err
+			}
+			if !rep.OK && !rep.Busy && !rep.Held {
+				return nil, fmt.Errorf("volume %s's server: %s", v.Name, rep.Error)
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 // spawnVolumeServer starts `runwhp __volume` for the volume called name,
 // with the kernel, modules and init cfg boots, and returns what it says as
 // it starts serving, or why it cannot.
 func spawnVolumeServer(ctx context.Context, root, name string, cfg *container.Config) (volume.ServerReply, error) {
-	exe, err := os.Executable()
+	cmd, readR, err := startVolumeServer(root, name, cfg)
 	if err != nil {
 		return volume.ServerReply{}, err
+	}
+	return waitVolumeServer(ctx, name, cmd, readR)
+}
+
+// startVolumeServer starts `runwhp __volume` for the volume called name,
+// and returns it, with the pipe it says on as it starts serving.
+func startVolumeServer(root, name string, cfg *container.Config) (*exec.Cmd, *os.File, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, nil, err
 	}
 	// runwhp-compose.exe and the containerd shim run containers too; the
 	// server is runwhp.exe, which starts faster.
 	exe = filepath.Join(filepath.Dir(exe), "runwhp.exe")
 	abs, err := filepath.Abs(root)
 	if err != nil {
-		return volume.ServerReply{}, err
+		return nil, nil, err
 	}
 	readR, readW, err := os.Pipe()
 	if err != nil {
-		return volume.ServerReply{}, err
+		return nil, nil, err
 	}
-	defer readR.Close()
 	args := []string{"__volume", "--ready", strconv.FormatUint(uint64(readW.Fd()), 10)}
 	if cfg.Kernel != "" {
 		args = append(args, "--kernel", cfg.Kernel)
@@ -201,8 +253,16 @@ func spawnVolumeServer(ctx context.Context, root, name string, cfg *container.Co
 	}
 	readW.Close()
 	if err != nil {
-		return volume.ServerReply{}, fmt.Errorf("starting volume %s's server: %w", name, err)
+		readR.Close()
+		return nil, nil, fmt.Errorf("starting volume %s's server: %w", name, err)
 	}
+	return cmd, readR, nil
+}
+
+// waitVolumeServer waits for the server cmd, started by startVolumeServer,
+// to say it serves, on readR, or why it cannot.
+func waitVolumeServer(ctx context.Context, name string, cmd *exec.Cmd, readR *os.File) (volume.ServerReply, error) {
+	defer readR.Close()
 	type result struct {
 		rep volume.ServerReply
 		err error
@@ -298,14 +358,20 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 	var g *Guest
 	// A container letting go of the disk, as one that had it alone does
 	// as it is booted again onto this server, may hold it a moment more:
-	// wait that out, a while, before saying it is held.
-	heldUntil := time.Now().Add(volumeHeldWait)
+	// wait that out, a while, before saying it is held. One that handed
+	// its sessions on to this server is stopping: wait for it longer, and
+	// look more often, as its containers wait.
+	heldUntil, every := time.Now().Add(volumeHeldWait), 100*time.Millisecond
+	handover := readHandover(v)
+	if handover != nil {
+		heldUntil, every = time.Now().Add(handoverHeldWait), 10*time.Millisecond
+	}
 	for {
 		g, err = bootGuest(ctx, s.Root, cfg, ReadyLayer(nil, false), false, opts, BootIO{Diag: s.Log}, "the guest serving volume "+v.Name)
 		if !errors.Is(err, volume.ErrInUse) || time.Now().After(heldUntil) {
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(every)
 	}
 	cancel()
 	if errors.Is(err, volume.ErrInUse) {
@@ -317,6 +383,11 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 		return fail(err)
 	}
 	go keepClock(g.queue, g.exited, clockPeriod(s.logf), s.logf)
+	// The guest has the disk: the sessions handed on are the last its
+	// holder had, which wrote the file before it let go.
+	if handover = readHandover(v); handover != nil {
+		s.importHandover(v, g, handover)
+	}
 	sddl, err := container.PipeSecurity()
 	if err != nil {
 		g.Close()
@@ -372,6 +443,12 @@ loop:
 	l.Close()
 	s.relay.closeClients()
 	g.Close()
+	// Served only while it runs: the next container alone has the disk.
+	if cur, err := volume.Open(s.Root).Get(s.Name); err == nil && cur.Served {
+		if err := volume.Open(s.Root).SetServed(s.Name, false); err != nil {
+			s.logf("%v", err)
+		}
+	}
 	lock.Close()
 	if stopConn != nil {
 		volume.WriteReply(stopConn, volume.ServerReply{OK: true})
@@ -379,6 +456,67 @@ loop:
 	}
 	s.logf("stopped")
 	return code
+}
+
+// handoverHeldWait is how long a server waits for a container that handed
+// it its sessions to let go of the disk.
+const handoverHeldWait = 15 * time.Second
+
+// handoverFresh bounds the age of a handover a server takes up: an older
+// one's sessions were given up for lost.
+const handoverFresh = 2 * time.Minute
+
+// volumeHandover is the file a container's runwhp leaves for the volume's
+// server: the sessions its guest handed on.
+type volumeHandover struct {
+	At       time.Time       `json:"at"`
+	From     string          `json:"from"` // the container
+	Sessions json.RawMessage `json:"sessions"`
+}
+
+// readHandover reads the sessions handed on to v's server, if there are
+// any, fresh.
+func readHandover(v *volume.Volume) *volumeHandover {
+	data, err := os.ReadFile(v.HandoverPath())
+	if err != nil {
+		return nil
+	}
+	var h volumeHandover
+	if json.Unmarshal(data, &h) != nil || time.Since(h.At) > handoverFresh {
+		return nil
+	}
+	return &h
+}
+
+// importHandover gives the guest the sessions handed on, for their
+// containers to take up, and removes the file.
+func (s *VolumeServer) importHandover(v *volume.Volume, g *Guest, h *volumeHandover) {
+	defer os.Remove(v.HandoverPath())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := g.DialPort(ctx, guestspec.ImportPort)
+	if err != nil {
+		s.logf("taking up the sessions container %s handed on: %v", h.From, err)
+		return
+	}
+	defer c.Close()
+	if _, err := c.Write(h.Sessions); err != nil {
+		s.logf("taking up the sessions container %s handed on: %v", h.From, err)
+		return
+	}
+	var reply guestspec.ImportReply
+	if err := json.NewDecoder(c).Decode(&reply); err != nil {
+		s.logf("taking up the sessions container %s handed on: %v", h.From, err)
+		return
+	}
+	if reply.Error != "" {
+		s.logf("taking up the sessions container %s handed on: %s", h.From, reply.Error)
+		return
+	}
+	s.logf("took up %d sessions container %s handed on", reply.Sessions, h.From)
+	for _, l := range reply.Lost {
+		s.logf("lost, as it was not found again: %s", l)
+	}
 }
 
 // lock takes the volume's server lock. If another server holds it, it

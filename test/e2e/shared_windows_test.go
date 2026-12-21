@@ -54,6 +54,8 @@ func sharedVolume(t *testing.T) string {
 type volumeInfo struct {
 	InUse      bool
 	Shared     bool
+	Served     bool
+	ServedBy   string
 	Containers []string
 	Mountpoint string
 }

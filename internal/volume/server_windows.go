@@ -42,6 +42,9 @@ const (
 	OpConnect = "connect"
 	OpStatus  = "status"
 	OpStop    = "stop"
+	// OpResume is a connect that takes up the session Session, which a
+	// container's guest handed on to the server as it ended.
+	OpResume = "resume"
 )
 
 // ServerRequest opens a connection to a volume's server.
@@ -49,6 +52,8 @@ type ServerRequest struct {
 	Op string `json:"op"`
 	// Container is the container connecting, for status.
 	Container string `json:"container,omitempty"`
+	// Session is OpResume's.
+	Session string `json:"session,omitempty"`
 }
 
 // ServerReply answers a ServerRequest, and is the line a server starting
@@ -95,6 +100,10 @@ func (v *Volume) PipeName() string { return PipeName(v.storeRoot(), v.Name) }
 
 // Dir is the volume's directory, where its server keeps its lock and log.
 func (v *Volume) Dir() string { return v.dir }
+
+// HandoverPath is where a container's runwhp leaves the sessions its guest
+// handed on as it ended, for the volume's server to take up.
+func (v *Volume) HandoverPath() string { return filepath.Join(v.dir, "handover.json") }
 
 // ask sends req to the volume's server and reads its reply, returning the
 // connection, positioned after the reply.
@@ -172,6 +181,16 @@ func WriteReply(w io.Writer, rep ServerReply) error {
 // thread that reads, rather than through go-winio's completion port and a
 // goroutine, which made each request wait on two more hand-offs.
 func (v *Volume) Connect(ctx context.Context, id string) (io.ReadWriteCloser, error) {
+	return v.connect(ctx, ServerRequest{Op: OpConnect, Container: id})
+}
+
+// Resume connects container id to the volume's server, as Connect does,
+// to take up its session token, handed on to the server.
+func (v *Volume) Resume(ctx context.Context, id, token string) (io.ReadWriteCloser, error) {
+	return v.connect(ctx, ServerRequest{Op: OpResume, Container: id, Session: token})
+}
+
+func (v *Volume) connect(ctx context.Context, req ServerRequest) (io.ReadWriteCloser, error) {
 	c, err := winpipe.Dial(ctx, v.PipeName())
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return nil, ErrNoServer
@@ -181,7 +200,7 @@ func (v *Volume) Connect(ctx context.Context, id string) (io.ReadWriteCloser, er
 	}
 	// The connection closes if ctx ends while the server is asked.
 	stop := context.AfterFunc(ctx, func() { c.Close() })
-	line, _ := json.Marshal(ServerRequest{Op: OpConnect, Container: id})
+	line, _ := json.Marshal(req)
 	var rep ServerReply
 	_, err = c.Write(append(line, '\n'))
 	if err == nil {
