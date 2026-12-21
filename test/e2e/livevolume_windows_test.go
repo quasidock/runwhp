@@ -205,3 +205,99 @@ func TestVolumeLiveRestart(t *testing.T) {
 		})
 	}
 }
+
+// TestVolumeLiveSQLite has SQLite write one database from the container
+// that has the volume's disk and from another the holder serves it to, at
+// once: the locks between them keep it whole, and no insert is lost.
+func TestVolumeLiveSQLite(t *testing.T) {
+	parallel(t)
+	v := newVolume(t)
+	py := "python:3.12-slim"
+	expect(t, run(t, "-v", v+":/d", py, "python3", "-c",
+		"import sqlite3; c=sqlite3.connect('/d/t.db'); c.execute('create table t(x)'); c.commit()"), "", 0)
+	insert := func(w string) string {
+		return fmt.Sprintf(`
+import sqlite3
+c = sqlite3.connect('/d/t.db', timeout=60)
+for i in range(50):
+    with c:
+        for j in range(10): c.execute('insert into t values (?)', (%q,))
+`, w)
+	}
+	// The holder waits for the client's start, then writes as it does.
+	h := newName(t)
+	detached(t, "--name", h, "-v", v+":/d", py, "sh", "-c",
+		"until [ -e /d/go ]; do sleep 0.05; done; python3 -c \"$0\" && touch /d/h-done; exec sleep 300", insert("h"))
+	waitFor(t, 15*time.Second, func() bool { return execIn(t, h, "true").code == 0 })
+	r := run(t, "-v", v+":/d", py, "sh", "-c", "touch /d/go; exec python3 -c \"$0\"", insert("c"))
+	if r.code != 0 {
+		t.Fatalf("the client's writes: %+v", r)
+	}
+	waitFor(t, 60*time.Second, func() bool { return execIn(t, h, "test", "-e", "/d/h-done").code == 0 })
+	expect(t, execIn(t, h, "python3", "-c",
+		"import sqlite3; c=sqlite3.connect('/d/t.db'); print(c.execute('select x, count(*) from t group by x order by x').fetchall()); print(c.execute('pragma integrity_check').fetchone()[0])"),
+		"[('c', 500), ('h', 500)]\nok\n", 0)
+}
+
+// TestVolumeLiveCompose: Docker Compose's run beside a running service, on
+// the service's volume, which the service's container serves it; and cp
+// into a container made but not started on a volume another runs on.
+func TestVolumeLiveCompose(t *testing.T) {
+	parallel(t)
+	t.Run("cp", func(t *testing.T) {
+		parallel(t)
+		v := newVolume(t)
+		a := newName(t)
+		detached(t, "--name", a, "-v", v+":/data", alpine, "sleep", "300")
+		c := newName(t)
+		created(t, "--name", c, "-v", v+":/data", alpine, "true")
+		src := filepath.Join(t.TempDir(), "in")
+		os.WriteFile(src, []byte("copied\n"), 0o644)
+		if r := cli(t, "cp", src, c+":/data/in"); r.code != 0 {
+			t.Fatalf("cp: %+v", r)
+		}
+		expect(t, execIn(t, a, "cat", "/data/in"), "copied\n", 0)
+	})
+	t.Run("docker", func(t *testing.T) {
+		parallel(t)
+		plugin := os.Getenv("RUNWHP_E2E_COMPOSE_PLUGIN")
+		if plugin == "" {
+			runwhp(t)
+			t.Skip("set RUNWHP_E2E_COMPOSE_PLUGIN to Docker Compose's docker-compose.exe")
+		}
+		d := clientsAPI(t)
+		installComposePlugin(t, d, plugin)
+		proj := buildDir(t, map[string]string{"compose.yaml": `services:
+  db:
+    image: alpine:3.20
+    init: true
+    command: [sh, -c, "echo from-db > /data/db; exec sleep 1000"]
+    volumes: [data:/data]
+volumes:
+  data: {}
+`})
+		compose := func(args ...string) result {
+			t.Helper()
+			return d.run(proj, nil, d.docker, append([]string{"compose", "-p", "e2elive"}, args...)...)
+		}
+		t.Cleanup(func() { compose("down", "-v", "-t", "0") })
+		if r := compose("up", "-d"); r.code != 0 {
+			t.Fatalf("docker compose up: %+v", r)
+		}
+		// Twice: the first container's start makes the volume served, and
+		// the second finds it so.
+		for i := range 2 {
+			r := compose("run", "--rm", "db", "sh", "-c", fmt.Sprintf("for i in $(seq 50); do [ -s /data/db ] && break; sleep 0.1; done; cat /data/db; echo run%d >> /data/runs", i))
+			if r.code != 0 || r.stdout != "from-db\n" {
+				t.Fatalf("docker compose run %d: %+v", i, r)
+			}
+		}
+		if r := compose("exec", "-T", "db", "cat", "/data/runs"); r.stdout != "run0\nrun1\n" {
+			t.Errorf("the service's view: %+v", r)
+		}
+		// Served by the service's container, not shared for good.
+		if r := d.cli("", "volume", "inspect", "e2elive_data"); r.code != 0 || strings.Contains(r.stdout, `"Shared": true`) {
+			t.Errorf("volume inspect: %+v", r)
+		}
+	})
+}
