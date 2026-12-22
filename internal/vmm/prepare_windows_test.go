@@ -110,8 +110,8 @@ func TestGuestShapeEqual(t *testing.T) {
 	}
 }
 
-// TestShapeOfGrow checks which guests may grow: a container's, but for a
-// privileged one, which may run a kubelet, and never a volume server's.
+// TestShapeOfGrow checks which guests may grow: a container's, privileged
+// or not, and never a volume server's.
 func TestShapeOfGrow(t *testing.T) {
 	for _, c := range []struct {
 		cfg  container.Config
@@ -119,8 +119,9 @@ func TestShapeOfGrow(t *testing.T) {
 		grow bool
 	}{
 		{container.Config{Memory: 1 << 30}, guestOpts{}, true},
-		{container.Config{Memory: 1 << 30, Privileged: true}, guestOpts{}, false},
+		{container.Config{Memory: 1 << 30, Privileged: true}, guestOpts{}, true},
 		{container.Config{Memory: 1 << 30}, guestOpts{serve: "volume"}, false},
+		{container.Config{Memory: 1 << 30, Privileged: true}, guestOpts{serve: "root"}, false},
 	} {
 		if got := shapeOf(&c.cfg, c.opts).Grow; got != c.grow {
 			t.Errorf("shapeOf(privileged %v, serve %q).Grow = %v", c.cfg.Privileged, c.opts.serve, got)

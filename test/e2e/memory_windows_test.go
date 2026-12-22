@@ -262,29 +262,39 @@ func needBalloon(t *testing.T, name string) {
 	}
 }
 
-// TestMemoryGivenBack fills 1.5 GiB of a running container's memory and
-// frees it, and checks that its runwhp process takes the memory from
-// Windows and gives it back.
-// TestMemoryPrivileged checks that a privileged container's guest boots
-// with all its memory, for a kubelet that sizes its node from what the
-// guest has as it starts, where another container's boots on less, and
-// shows the container its memory as MemTotal.
+// TestMemoryPrivileged checks that a privileged container's guest boots on
+// less and grows, as another's does, and that the container's MemTotal is
+// its memory, which a kubelet sizes its node from as it starts. Filling
+// 700 MiB, the guest grows, and update -m changes the container's memory.
 func TestMemoryPrivileged(t *testing.T) {
 	parallel(t)
 	if otherKernel() {
 		t.Skip("a guest on another kernel boots with all its memory")
 	}
-	for _, c := range []struct {
-		flag  string
-		grows bool
-	}{{"--privileged=false", true}, {"--privileged", false}} {
-		name := newName(t)
-		detached(t, "--name", name, c.flag, "-m", "1g", alpine, "sleep", "300")
-		total := memTotal(t, execIn(t, name, "grep", "MemTotal", "/proc/meminfo").stdout)
-		guest := guestMemory(t, name)
-		if c.grows && (guest == 0 || guest > 768<<20 || total != 1<<30) || !c.grows && (guest != 0 || total < 768<<20) {
-			t.Errorf("%s -m 1g: the guest has %d MiB (0 if it does not grow), MemTotal %d MiB", c.flag, guest>>20, total>>20)
-		}
+	bigMemory(t, 1)
+	name := newName(t)
+	detached(t, "--name", name, "--privileged", "-m", "1g", "--tmpfs", "/t:size=900m", alpine, "sleep", "300")
+	total := func() uint64 {
+		t.Helper()
+		return memTotal(t, execIn(t, name, "grep", "MemTotal", "/proc/meminfo").stdout)
+	}
+	if guest := guestMemory(t, name); guest == 0 || guest > 512<<20 {
+		t.Fatalf("the guest has %d MiB (0 if it does not grow): it did not boot on less", guest>>20)
+	}
+	if got := total(); got != 1<<30 {
+		t.Errorf("MemTotal is %d MiB; want the container's 1024", got>>20)
+	}
+	if r := execIn(t, name, "sh", "-c", "head -c 734003200 /dev/zero >/t/f"); r.code != 0 {
+		t.Fatalf("filling 700 MiB: %+v", r)
+	}
+	if guest := guestMemory(t, name); guest < 700<<20 {
+		t.Errorf("the guest has %d MiB holding 700 MiB", guest>>20)
+	}
+	if r := cli(t, "update", "-m", "2g", name); r.code != 0 {
+		t.Fatalf("update -m 2g: %+v", r)
+	}
+	if got := total(); got != 2<<30 {
+		t.Errorf("MemTotal is %d MiB after update -m 2g", got>>20)
 	}
 }
 
@@ -321,6 +331,9 @@ func TestMemoryThrash(t *testing.T) {
 	}
 }
 
+// TestMemoryGivenBack fills 1.5 GiB of a running container's memory and
+// frees it, and checks that its runwhp process takes the memory from
+// Windows and gives it back.
 func TestMemoryGivenBack(t *testing.T) {
 	parallel(t)
 	bigMemory(t, 2)

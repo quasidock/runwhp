@@ -32,22 +32,18 @@ type GuestShape struct {
 	Memory  uint64
 	CPUs    int
 	// Grow lets the guest boot on less than Memory and have the rest
-	// plugged as it needs it: a container's guest may, a volume server's
-	// or a helper's does not, nor a privileged container's: see Grows.
+	// plugged as it needs it: a container's guest may, privileged or not,
+	// a volume server's or a helper's does not. A kubelet, which sizes its
+	// node from MemTotal as it starts, reads the container's memory there:
+	// see guest/init's meminfo view.
 	Grow bool
 }
-
-// Grows reports whether a container's guest may grow, given whether the
-// container is privileged. A privileged one boots with all its memory: it
-// may run a kubelet, kind's node or k3s, which sizes its node from the
-// memory the guest has as it starts and holds its pods under that.
-func Grows(privileged bool) bool { return !privileged }
 
 // shapeOf is the shape of the guest bootContainer boots for cfg.
 func shapeOf(cfg *container.Config, opts guestOpts) GuestShape {
 	return GuestShape{Kernel: cfg.Kernel, Init: cfg.GuestInit, Modules: cfg.Modules,
 		Memory: cmp.Or(opts.memory, cfg.Memory), CPUs: max(cmp.Or(opts.cpus, cfg.VCPUs()), 1),
-		Grow: opts.serve == "" && Grows(cfg.Privileged)}
+		Grow: opts.serve == ""}
 }
 
 func (s GuestShape) equal(t GuestShape) bool {
