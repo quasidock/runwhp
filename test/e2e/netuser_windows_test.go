@@ -224,7 +224,7 @@ func TestEmbeddedDNS(t *testing.T) {
 	r := run(t, "--network", net, alpine, "sh", "-c",
 		"nc -lu -s 0.0.0.0 -p 53 >/dev/null & nc -lk -s 0.0.0.0 -p 53 >/dev/null & "+
 			"for i in $(seq 50); do [ $(netstat -ln | grep -c '0.0.0.0:53 ') = 2 ] && break; sleep 0.1; done; "+
-			"netstat -ln | grep -c '0.0.0.0:53 '; nslookup -type=a "+server+" 127.0.0.11 | grep -o 'Address: 172.*'")
+			"netstat -ln | grep -c '0.0.0.0:53 '; nslookup -type=a "+server+" 127.0.0.11 | grep -x -F 'Address: "+ip+"'")
 	expect(t, r, "2\nAddress: "+ip+"\n", 0)
 
 	r = run(t, "--network", net, "python:3.12-slim", "python3", "-c", dnsOverTCP, "127.0.0.11", server)
