@@ -106,6 +106,9 @@ type Options struct {
 	Workers int
 	// Platform is --platform's, the image's platform; nil for the host's.
 	Platform *ocispecs.Platform
+	// IgnoreSyntax leaves a # syntax= line unread, as Docker's classic
+	// builder does, where one that names another frontend is refused.
+	IgnoreSyntax bool
 }
 
 // Secret is a RUN --mount=type=secret's source: a file on the host.
@@ -363,6 +366,9 @@ func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, erro
 	}
 	if len(o.Dockerfile) == 0 {
 		return nil, errors.New("the Dockerfile cannot be empty")
+	}
+	if err := b.checkSyntax(); err != nil {
+		return nil, b.located(err)
 	}
 	b.lint = linter.New(&linter.Config{Warn: func(rule, description, url, msg string, loc []parser.Range) {
 		line := 0

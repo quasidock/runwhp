@@ -264,7 +264,7 @@ func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Read
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
-	opts := rbuild.Options{Target: a.Target, NoCache: a.NoCache, NoNetwork: a.NoNetwork, HostNetwork: a.HostNetwork, Hosts: a.Hosts, Platform: plat,
+	opts := rbuild.Options{IgnoreSyntax: true, Target: a.Target, NoCache: a.NoCache, NoNetwork: a.NoNetwork, HostNetwork: a.HostNetwork, Hosts: a.Hosts, Platform: plat,
 		BuildArgs: map[string]string{}, Labels: map[string]string{}, Secrets: map[string]rbuild.Secret{}}
 	for k, v := range a.BuildArgs {
 		opts.BuildArgs[k] = v
