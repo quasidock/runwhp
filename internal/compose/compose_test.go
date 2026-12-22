@@ -303,6 +303,27 @@ services:
 	}
 }
 
+// TestTranslateBuildCache passes caches on, leaves out one to read of a
+// type there is no reading, and refuses one to write.
+func TestTranslateBuildCache(t *testing.T) {
+	p, dir := project(t, map[string]string{"compose.yaml": `
+services:
+  app: {image: a, build: {context: ., cache_from: [reg.io/app:cache, type=gha, "type=local,src=c"], cache_to: ["type=local,dest=c,mode=max"]}}
+  bad: {image: b, build: {context: ., cache_to: ["type=s3,bucket=b"]}}
+`}, LoadOptions{})
+	var pr Problems
+	b := TranslateBuild(p, p.Services["app"], &pr)
+	if !slices.Equal(b.CacheFrom, []string{"reg.io/app:cache", "type=local,src=c"}) || !slices.Equal(b.CacheTo, []string{"type=local,dest=c,mode=max"}) || b.Dir != dir {
+		t.Errorf("caches: from %q, to %q, in %q, want %q", b.CacheFrom, b.CacheTo, b.Dir, dir)
+	}
+	if len(pr.Warnings) != 1 || !strings.Contains(pr.Warnings[0], "type gha is not supported") || len(pr.Errors) != 0 {
+		t.Errorf("problems: %+v", pr)
+	}
+	if TranslateBuild(p, p.Services["bad"], &pr); len(pr.Errors) != 1 || !strings.Contains(pr.Errors[0].Error(), "type s3 is not supported") {
+		t.Errorf("problems: %+v", pr)
+	}
+}
+
 // TestTranslateBuildNetwork passes build.network: host on, and the
 // network.host entitlement; other entitlements are ignored, with a word.
 func TestTranslateBuildNetwork(t *testing.T) {

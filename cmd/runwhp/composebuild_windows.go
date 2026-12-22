@@ -13,6 +13,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/build"
+	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/buildtrace"
 	"github.com/quasidock/runwhp/internal/compose"
 	"github.com/quasidock/runwhp/internal/image"
@@ -32,6 +33,9 @@ type serviceJob struct {
 	serviceBuild
 	req   buildRequest
 	after []int
+	// res is the image built, and from the caches its build read.
+	res  *build.Result
+	from []*buildcache.Source
 }
 
 // buildServices builds services' images at once, as buildx bake does for
@@ -93,7 +97,8 @@ func (c *composeCtx) buildServices(ctx context.Context, builds []serviceBuild, o
 				}
 			}
 			c.event("Image", j.ref, "Building")
-			if _, err := buildInGroup(ctx, c.root, j.req); err != nil {
+			var err error
+			if j.res, j.from, err = buildInGroup(ctx, c.root, j.req); err != nil {
 				once.Do(func() {
 					first = fmt.Errorf("building %s: %w", j.ref, err)
 					c.event("Image", j.ref, "Error "+err.Error())
@@ -106,10 +111,19 @@ func (c *composeCtx) buildServices(ctx context.Context, builds []serviceBuild, o
 		}()
 	}
 	wg.Wait()
-	if first == nil {
-		return ctx.Err()
+	if first != nil {
+		return first
 	}
-	return first
+	// Once no build's guest runs in this process.
+	for _, j := range jobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := exportCaches(ctx, c.root, j.req, j.res, j.from); err != nil {
+			return fmt.Errorf("building %s: %w", j.ref, err)
+		}
+	}
+	return ctx.Err()
 }
 
 // serviceRequest is b as build's request, its ssh agents open until the

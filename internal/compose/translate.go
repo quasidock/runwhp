@@ -15,6 +15,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 
+	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/container"
 )
 
@@ -650,6 +651,10 @@ type Build struct {
 	// them: the service's, or DOCKER_DEFAULT_PLATFORM's, alone; else
 	// build.platforms. None is the host's.
 	Platforms []string
+	// CacheFrom and CacheTo are --cache-from's and --cache-to's values,
+	// whose directories are relative to Dir, the project's.
+	CacheFrom, CacheTo []string
+	Dir                string
 	// PlatformErr, if set, fails the build: the service's platform is not
 	// among build.platforms, in Docker Compose's words.
 	PlatformErr string
@@ -689,8 +694,21 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 		}
 		b.Contexts[name] = v
 	}
-	if len(bc.CacheTo) > 0 {
-		refuse("cache_to")
+	b.Dir = p.WorkingDir
+	for _, v := range bc.CacheFrom {
+		// One there is no reading costs the build time, and nothing else.
+		if _, err := buildcache.ParseFrom(v); err != nil {
+			pr.warn("service %q: build cache_from %s is ignored: %v", s.Name, v, err)
+			continue
+		}
+		b.CacheFrom = append(b.CacheFrom, v)
+	}
+	for _, v := range bc.CacheTo {
+		if _, err := buildcache.ParseTo(v); err != nil {
+			pr.refuse("service %q: build cache_to %s: %v", s.Name, v, err)
+			continue
+		}
+		b.CacheTo = append(b.CacheTo, v)
 	}
 	// As Docker Compose's prepareProjectForBuild: the service's platform
 	// alone, which build.platforms must list if it lists any.
@@ -718,7 +736,7 @@ func TranslateBuild(p *types.Project, s types.ServiceConfig, pr *Problems) *Buil
 	for _, f := range []struct {
 		key string
 		set bool
-	}{{"cache_from", len(bc.CacheFrom) > 0}, {"entitlements", len(others) > 0}, {"privileged", bc.Privileged},
+	}{{"entitlements", len(others) > 0}, {"privileged", bc.Privileged},
 		{"shm_size", bc.ShmSize != 0}, {"ulimits", len(bc.Ulimits) > 0}, {"isolation", bc.Isolation != ""},
 		{"provenance", bc.Provenance != ""}, {"sbom", bc.SBOM != ""}, {"no_cache_filter", len(bc.NoCacheFilter) > 0}} {
 		if f.set {

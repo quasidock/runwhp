@@ -273,5 +273,9 @@ func buildRequestOf(ctx context.Context, root string, b *compose.Build, noCache,
 	if err != nil {
 		return buildRequest{}, nil, err
 	}
-	return buildRequest{opts: opts, refs: refs, pull: b.Pull || pull, memory: mem, cpus: ncpu}, closeAll, nil
+	from, to, err := cacheSpecs(b.CacheFrom, b.CacheTo, b.Dir)
+	if err != nil {
+		return buildRequest{}, nil, err
+	}
+	return buildRequest{opts: opts, refs: refs, pull: b.Pull || pull, memory: mem, cpus: ncpu, cacheFrom: from, cacheTo: to}, closeAll, nil
 }

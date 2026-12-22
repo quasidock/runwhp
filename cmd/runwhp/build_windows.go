@@ -61,6 +61,17 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
                          write the image's files to a directory, or a tar
                          (- for stdout), and record no image unless
                          type=image is asked too (repeatable)
+      --cache-from REF|type=registry,ref=REF|type=local,src=DIR[,tag=TAG]
+                         read steps' results from a cache --cache-to wrote, or
+                         from an image built with an inline one; one that
+                         cannot be read is passed over (repeatable)
+      --cache-to type=registry,ref=REF|type=local,dest=DIR[,tag=TAG]|type=inline
+                         write the build's steps' results and their layers
+                         to a registry or a directory, or the results alone
+                         into the image. mode=min, the default, holds the
+                         image's layers, mode=max every step's;
+                         ignore-error=true has a failure not fail the
+                         build (repeatable)
       --platform P       the image's platform, as os/arch[/variant]; the
                          host's, or DOCKER_DEFAULT_PLATFORM's, by default.
                          RUN steps of another run under QEMU
@@ -90,7 +101,7 @@ func buildEntitlements(allow []string) (networkHost bool, err error) {
 
 func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlags("build", buildUsage)
-	var tags, buildArgs, hosts, labels, secrets, sshs, contexts, outputs, allow listFlag
+	var tags, buildArgs, hosts, labels, secrets, sshs, contexts, outputs, allow, cacheFrom, cacheTo listFlag
 	fs.Var(&tags, "t", "")
 	fs.Var(&tags, "tag", "")
 	file := fs.String("f", "", "")
@@ -111,6 +122,8 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.Var(&contexts, "build-context", "")
 	fs.Var(&outputs, "o", "")
 	fs.Var(&outputs, "output", "")
+	fs.Var(&cacheFrom, "cache-from", "")
+	fs.Var(&cacheTo, "cache-to", "")
 	platform := fs.String("platform", "", "")
 	memory := fs.String("m", "", "")
 	fs.StringVar(memory, "memory", "", "")
@@ -197,6 +210,11 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	outs, err := parseOutputs(outputs, isConsole(stdout))
+	if err != nil {
+		errorf("%v", err)
+		return 2
+	}
+	importing, exporting, err := cacheSpecs(cacheFrom, cacheTo, "")
 	if err != nil {
 		errorf("%v", err)
 		return 2
@@ -301,7 +319,7 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		out = nil
 	}
 	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: *pull, memory: mem, cpus: ncpu, debug: *debug,
-		outputs: outs, stdout: stdout}, out)
+		outputs: outs, stdout: stdout, cacheFrom: importing, cacheTo: exporting}, out)
 	if err != nil {
 		if ctx.Err() != nil {
 			errorf("build cancelled")
@@ -389,6 +407,8 @@ type buildRequest struct {
 	// outputs are -o's; stdout is where a tar to stdout goes.
 	outputs []buildOutput
 	stdout  io.Writer
+	// cacheFrom and cacheTo are the caches to read and to write.
+	cacheFrom, cacheTo []buildcache.Spec
 }
 
 // recordError is a failure to record a built image, which build reports
@@ -410,7 +430,11 @@ func buildImage(ctx context.Context, root string, req buildRequest, out io.Write
 	group := build.NewGroup(buildVM(root, req), buildWorkers(), build.NewProgress(out, time.Now))
 	defer group.Close()
 	req.opts.Group = group
-	return buildInGroup(ctx, root, req)
+	res, from, err := buildInGroup(ctx, root, req)
+	if err != nil {
+		return nil, err
+	}
+	return res, exportCaches(ctx, root, req, res, from)
 }
 
 // buildVM is the worker of the build req asks for.
@@ -425,39 +449,46 @@ func buildVM(root string, req buildRequest) *build.VM {
 }
 
 // buildInGroup is buildImage for one build of req.opts.Group's, whose
-// kernel is in the store.
-func buildInGroup(ctx context.Context, root string, req buildRequest) (*build.Result, error) {
+// kernel is in the store. It leaves the caches to write to exportCaches,
+// and returns those it read.
+func buildInGroup(ctx context.Context, root string, req buildRequest) (*build.Result, []*buildcache.Source, error) {
 	opts := req.opts
 	progress := opts.Group.Progress()
 	opts.TempDir = filepath.Join(root, "tmp")
 	if err := os.MkdirAll(opts.TempDir, 0o755); err != nil {
-		return nil, recordError{err}
+		return nil, nil, recordError{err}
 	}
 	worker := buildVM(root, req)
 	is := worker.Images
+	from := importCaches(ctx, is, req)
+	for _, s := range from {
+		opts.CacheFrom = append(opts.CacheFrom, s)
+	}
+	for _, s := range req.cacheTo {
+		opts.InlineCache = opts.InlineCache || s.Type == "inline"
+	}
 	res, err := build.Build(ctx, worker, buildcache.Open(root), opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := exportOutputs(ctx, worker, progress, res.Config, req.outputs, req.stdout); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !recordsImage(req.outputs) {
-		return res, nil
+		return res, from, nil
 	}
 
 	rec := buildtrace.Begin("exporting to image")
 	defer rec.End()
-	exporting := "exporting to image"
-	if opts.Name != "" {
-		exporting = "[" + opts.Name + "] " + exporting
-	}
-	v := progress.Vertex(exporting)
+	v := progress.Vertex(vertexName(opts, "exporting to image"))
 	v.Log("exporting layers done")
+	if opts.InlineCache {
+		v.Log("preparing layers for inline cache done")
+	}
 	if len(req.refs) == 0 {
 		if _, err := is.Record("", res.Config); err != nil {
 			v.End(err)
-			return nil, recordError{err}
+			return nil, nil, recordError{err}
 		}
 		v.Log("writing image %s done", res.ID)
 	} else {
@@ -465,13 +496,13 @@ func buildInGroup(ctx context.Context, root string, req buildRequest) (*build.Re
 		for _, r := range req.refs {
 			if _, err := is.Record(r, res.Config); err != nil {
 				v.End(err)
-				return nil, recordError{err}
+				return nil, nil, recordError{err}
 			}
 			v.Log("naming to %s done", r)
 		}
 	}
 	v.End(nil)
-	return res, nil
+	return res, from, nil
 }
 
 // buildWorkers is how many guests a build runs at once, each in a process

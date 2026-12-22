@@ -25,6 +25,7 @@ import (
 	"github.com/moby/moby/api/types/registry"
 
 	rbuild "github.com/quasidock/runwhp/internal/build"
+	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/dockerapi"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
@@ -86,6 +87,9 @@ type buildArgs struct {
 	Remote string `json:"remote,omitempty"`
 	// Platform is the image's, as os/arch[/variant]; empty for the host's.
 	Platform string `json:"platform,omitempty"`
+	// CacheFrom are images whose inline caches, or caches in registries,
+	// the build reads.
+	CacheFrom []string `json:"cacheFrom,omitempty"`
 }
 
 // postBuild builds an image from the tar of a context, as Docker's
@@ -104,7 +108,7 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return badRequest("%v", err)
 	}
-	for _, unsupported := range []string{"cachefrom", "outputs", "squash"} {
+	for _, unsupported := range []string{"outputs", "squash"} {
 		if v := q.Get(unsupported); v != "" && v != "[]" && v != "null" && v != "0" && v != "false" {
 			return badRequest("%s is not supported by runwhp's builder", unsupported)
 		}
@@ -116,6 +120,11 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 	}
 	if a.Dockerfile == "" {
 		a.Dockerfile = "Dockerfile"
+	}
+	if raw := q.Get("cachefrom"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &a.CacheFrom); err != nil {
+			return badRequest("invalid cachefrom: %v", err)
+		}
 	}
 	for _, p := range []struct {
 		key string
@@ -294,7 +303,11 @@ func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Read
 	if !a.Quiet {
 		progress = stream.Writer()
 	}
-	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: a.Pull, memory: a.Memory, cpus: a.CPUs}, progress)
+	var from []buildcache.Spec
+	for _, ref := range a.CacheFrom {
+		from = append(from, buildcache.Spec{Type: "registry", Ref: ref})
+	}
+	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: a.Pull, memory: a.Memory, cpus: a.CPUs, cacheFrom: from}, progress)
 	if err != nil {
 		var le *rbuild.LocatedError
 		if errors.As(err, &le) && !a.Quiet {
