@@ -475,8 +475,10 @@
 - `compose` publishes ports on 127.0.0.1, or `RUNWHP_PUBLISH_ADDRESS`,
   unless an address is given, where Docker publishes them on every
   address.
-- `compose build` builds one service after another, where BuildKit builds
-  them at once; each service's independent stages are built at once.
+- `compose build` orders services by the images their Dockerfiles name,
+  which Docker Compose's bake does not, and fails on a store without them;
+  an image that only a base image's `ONBUILD` trigger names is not seen,
+  and must be built before.
 - There is no animated progress: compose writes Docker Compose's plain
   progress lines, as it does when its output is not a console.
 - `compose ps --format json` gives a container's labels sorted by key,
@@ -678,8 +680,10 @@
 - The API's `update` changes a restart policy, CPUs, a CPU set, a pids limit
   and memory, and refuses a quota of -1. The API has no image search,
   `attach/ws`, checkpoints, plugins or swarm. A classic build, as
-  `docker build` makes without buildx, refuses secrets and ssh,
-  `--cache-from` and `--output`; with buildx, BuildKit takes them.
+  `docker build` makes without buildx, refuses secrets, ssh and
+  `--output`; with buildx, BuildKit takes them. Its `--cache-from` reads
+  images with runwhp's inline cache, not the layers of any image, as
+  Docker's classic builder does.
 - A container made without a name, before iteration 21, goes by its short
   ID. One-character names are refused, as Docker 29 refuses them.
 - `docker stop` and `docker wait --condition` on a created container
@@ -728,16 +732,27 @@
 - `WORKDIR` makes its directory in the stage's next step that boots a
   guest, not in a layer of its own as BuildKit does, so an image has
   fewer layers than BuildKit's, and its history marks `WORKDIR` empty.
-- A `RUN --mount=type=cache` volume is given to one step at a time,
-  whatever `sharing` says, as `locked`. A `RUN --mount=type=bind` of the
+- A `RUN --mount=type=cache` volume is given to one step at a time, so
+  `sharing=shared`, the default, waits as `locked` does, where BuildKit
+  runs such steps at once; steps that would wait for one another, as a
+  server and its client, need `sharing=private` or one step. A `RUN --mount=type=bind` of the
   context, or of a named directory context, shows files `.dockerignore`
   excludes; one of a git or URL context shows its files as Windows holds
   them, without git's modes and symlinks or a tarball's owners, which
   `COPY` keeps.
-- `build` takes no `--cache-from`, `--cache-to`, `--ulimit` or
-  `--shm-size`, and ignores `# syntax=`: it is its own Dockerfile
-  frontend. Its steps boot runwhp's kernel, or `RUNWHP_KERNEL`'s, never
+- `build` takes no `--ulimit` or `--shm-size`, and no `# syntax=` frontend
+  but Dockerfile's, whose tag it does not heed: the parser is BuildKit
+  0.35.0's. Its steps boot runwhp's kernel, or `RUNWHP_KERNEL`'s, never
   with `--module`.
+- A build cache kept elsewhere is in runwhp's own format: runwhp reads no
+  cache BuildKit wrote, nor BuildKit one of runwhp's. Its types are
+  `registry`, `local` and `inline`, not `gha`, `s3` or `azblob`, and its
+  layers gzipped. A `local` cache keeps the blobs of caches written over,
+  as BuildKit's does. A cache holds no base image's layers, so a build
+  from it needs the base images' registries as well, and one of
+  `mode=min` whose earlier stage changed starts over to run the steps
+  whose layers it lacks. `ADD` of a URL whose server gives no
+  Last-Modified is never cached, there or in the store.
 - `--build-context` takes no `oci-layout://`. A directory as `FROM` gives
   history `local source for NAME` and then the steps, where Docker 29's
   BuildKit misaligns them, giving the directory's layer the first step's entry.

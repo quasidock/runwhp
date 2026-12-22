@@ -2345,3 +2345,27 @@
   resource busy" from MSYS's `rm`, rather than leaving the name to a file
   still mapped. `rmi -f` and the prunes keep a running container's layers
   already.
+- **A step's key does not depend on the host.** A store cloned and built
+  from another directory, with other file times, named context paths and
+  secret files, found every step cached, and gave the same image ID:
+  `COPY` from the context, a stage and a named context, binds, a secret, a
+  cache mount, `--link`, `WORKDIR` and an arm64 stage. So a cache can be
+  read elsewhere. `ADD` of a URL without Last-Modified takes the time it
+  was fetched, and is never cached.
+- **BuildKit's failed cache imports do not fail a build.** Its vertex
+  `importing cache manifest from REF` ends in `ERROR: failed to configure
+  registry cache importer`, and the build exits 0; a missing local cache
+  is a warning at the end. With several targets, bake prefixes vertices,
+  `[web stage 1/2]`, and with one it does not.
+- **Fetching layers on demand spares whole images.** The results of a
+  stage whose steps are all cached are enough: a second stage's `COPY
+  --from` is found by its key, so neither the stage's layers nor its base
+  are fetched. A 200 MB layer exported with `mode=max` took 1.3 s, writing
+  it over unchanged 3 ms more than the cached build, and building from it
+  on an empty store 0.5 s.
+- **Copying a store with `cp -r` can fill the disk.** Each cache mount's
+  volume is a sparse disk of 64 GiB, which `cp` writes out in full. Leave
+  `buildcache/volumes` out.
+- **Test data checked out with CRLF failed `TestMeminfo`.** With
+  `core.autocrlf` on, git gave a guest's saved `/proc/meminfo` Windows line
+  ends; `.gitattributes` keeps them now.

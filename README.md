@@ -2120,6 +2120,7 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
 .\out\runwhp.exe build --build-context shared=..\shared --build-context base=docker-image://alpine:3.20 -t app:2 .
 .\out\runwhp.exe build -t tool:1 "https://github.com/OWNER/REPO.git#v1.0:docker"
 .\out\runwhp.exe build --target bin -o dist .
+.\out\runwhp.exe build --cache-from ghcr.io/OWNER/app:cache --cache-to type=registry,ref=ghcr.io/OWNER/app:cache,mode=max -t app:3 .
 .\out\runwhp.exe builder prune -a
 ```
 
@@ -2157,6 +2158,27 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
   entries keep their layers from prunes; `builder prune` removes the
   entries no image uses, and with `-a` all of them, and `system prune`
   does as much. `system df` counts them.
+- **Caches elsewhere.** `--cache-to` writes the results of a build's
+  steps, and their layers, to a registry or a directory, and
+  `--cache-from` reads them in a build on another machine, or in CI: a
+  step found there is not run, and the image built is the same, with the
+  same ID. Only the layers a step or the image needs are fetched, so
+  neither a stage whose steps are all cached nor its base image is.
+  `mode=min`, the default, holds the image's own layers, and `mode=max`
+  those of every step; a build that needs a layer the cache does not hold
+  starts over, and runs the steps that make it. Neither holds base
+  images, which come from their own registries. `type=inline`, or the
+  build argument `BUILDKIT_INLINE_CACHE=1`, puts the results in the image
+  itself, for `--cache-from IMAGE` once it is pushed. A cache that cannot
+  be read is said so and passed over; one that cannot be written fails
+  the build, unless `ignore-error=true`. The format is runwhp's own, not
+  BuildKit's: neither reads the other's. Whoever can write a cache can put
+  files into the images built from it, so read only those you trust, as
+  with BuildKit's.
+- **The frontend** is built in. A `# syntax=` line that names
+  `docker/dockerfile`, of any tag and from any registry, is taken as it;
+  another frontend is refused, as only BuildKit can run it: use `docker
+  buildx build` through the [Engine API](#docker-engine-api).
 - **WORKDIR** makes its directory, as the user in effect, in the stage's
   next step that boots a guest, or in one more step at the stage's end,
   rather than in a layer of its own, as BuildKit does, and its history
@@ -2182,9 +2204,10 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
   [host network](#host-network), once `--allow network.host` or
   `--network host` grants it, as BuildKit has it, and these mounts:
   - `type=cache`, a volume of its own per id, kept in the build cache and
-    given to one step at a time; with `from=`, a new volume starts as a
-    copy of that directory of a stage, an image or a context, for this
-    build;
+    given to one step at a time: another step that mounts it, of this
+    build or another, waits, and says so, or with `sharing=private` takes
+    a volume of its own; with `from=`, a new volume starts as a copy of
+    that directory of a stage, an image or a context, for this build;
   - `type=tmpfs`;
   - `type=bind` of a directory or file of the context, or with `from=`
     of a stage, an image or a named context, read-only, or with `rw`
@@ -2246,6 +2269,8 @@ Get-Content Dockerfile | .\out\runwhp.exe build -t app:stdin -
 | `--ssh ID[=PIPE\|KEY[,KEY]]` | An SSH agent for `RUN --mount=type=ssh`; `default` alone is the user's agent |
 | `--build-context NAME=DIR\|docker-image://REF\|URL` | A named context, for `FROM`, `COPY --from` and `RUN --mount from=` |
 | `-o`, `--output DIR\|-\|type=local,dest=DIR\|type=tar[,dest=FILE]\|type=image` | Export the target's files rather than record an image; repeatable |
+| `--cache-from REF\|type=registry,ref=REF\|type=local,src=DIR[,tag=TAG]` | Read steps' results from a cache `--cache-to` wrote, or an image with an inline one; repeatable |
+| `--cache-to type=registry,ref=REF\|type=local,dest=DIR[,tag=TAG]\|type=inline` | Write the build's cache there, with `mode=min` or `max`, and `ignore-error=true`; repeatable |
 | `--platform P` | The image's platform, the host's or `DOCKER_DEFAULT_PLATFORM`'s by default; one only. See [Other platforms](#other-platforms) |
 | `-m`, `--memory`, `--cpus` | Each `RUN` guest's memory and vCPUs, as `run` takes them |
 
@@ -2324,7 +2349,7 @@ project `publish` pushed; see **Publishing projects**.
 | `logs [-f] [-t] [-n N] [--since T] [--until T] [--index N] [--no-color] [--no-log-prefix] [SERVICE...]` | Print their output, each line after its container's name |
 | `exec [-d] [-T] [-e] [-u] [-w] [--index N] SERVICE COMMAND...` | Run a command in a service's running container, with a terminal when stdin is a console, unless `-T` |
 | `run [--rm] [-d] [-T] [--no-deps] [--build] [--name N] [--entrypoint E] [-e] [-l] [-u] [-w] [-v] [-p] [-P] SERVICE [COMMAND...]` | Start what the service depends on, then run a one-off container of it, `PROJECT-SERVICE-run-HEX`, in the foreground, or in the background with `-d` |
-| `build [--no-cache] [--pull] [SERVICE...]` | Build the images of services with a `build:` section, one after another, as `build` builds them |
+| `build [--no-cache] [--pull] [SERVICE...]` | Build the images of services with a `build:` section at once, as `build` builds them, with one set of workers: a step several services share runs once, a service built `FROM` another's image, or copying from it, waits for it, and the first to fail stops the rest |
 | `pull [SERVICE...]`, `push [SERVICE...]` | Pull the services' images, four at a time; push those built for them |
 | `config [-q] [--services] [--volumes] [--networks] [--images] [--format yaml\|json]` | Print the project as compose-go reads it |
 | `scale [--no-deps] SERVICE=N...` | `up -d` those services alone with as many replicas, and what they depend on unless `--no-deps`, the other services' containers left as they are |
@@ -2427,9 +2452,9 @@ which Docker Compose's do not.
 
 | | |
 | --- | --- |
-| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` and `external_links` (as `--link`), `volumes_from` (a service's first container, or `container:NAME`), a volume's `driver_opts` ([Docker's local driver options](#dockers-local-driver-options), and `shared`), `mac_address`, a network's `mac_address`, `cpuset`, `domainname`, `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add`, `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `init`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
-| Refused, before anything is made | `network_mode` other than `none`, `bridge`, `host`, `service:` and `container:`; `devices`, `gpus`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers but `local`, and `driver_opts` but the local driver's `type` (`none` with `o=bind`, or `tmpfs`), `o` and `device`, and `shared`; secrets and configs other than from files; build `cache_to`; lifecycle hooks, `provider`, `models` and `jobs` |
-| Ignored, with a warning | AppArmor profiles in `security_opt`, `userns_mode`, the `oom_*`, the CPU shares and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `deploy.resources.reservations`, other log drivers, build `cache_from` and `privileged` |
+| Taken as `run` takes it | `image`, `build`, `command`, `privileged`, `entrypoint`, `environment`, `env_file`, `ports` (TCP and UDP, on `RUNWHP_PUBLISH_ADDRESS` or 127.0.0.1 and ::1 unless an address is given, as `-p`, on a free host port without one), `expose`, `extra_hosts`, `dns`, `dns_search`, `dns_opt`, `networks` with `aliases`, `ipv4_address` and `ipv6_address`, a network's `ipam` config, `enable_ipv6`, `enable_ipv4`, `internal` and `driver_opts` as `network create` takes them, `links` and `external_links` (as `--link`), `volumes_from` (a service's first container, or `container:NAME`), a volume's `driver_opts` ([Docker's local driver options](#dockers-local-driver-options), and `shared`), `mac_address`, a network's `mac_address`, `cpuset`, `domainname`, `volumes` (bind, named, anonymous, tmpfs; `consistency: delegated` for [Delegated mounts](#delegated-mounts)), `tmpfs`, `secrets` and `configs` from files (bound read-only), `use_api_socket` (Docker's socket, reaching the store's Engine API, and the docker CLI's credentials, as Docker Compose gives them), `restart`, `deploy.restart_policy`, `deploy.replicas`, `scale`, `cap_add`, `cap_drop`, `security_opt` (as `--security-opt`, a seccomp profile's file read in the project's directory, as Docker Compose reads it; AppArmor profiles are warned of), `device_cgroup_rules`, `read_only`, `init`, `shm_size`, `sysctls`, `ulimits`, `group_add`, `mem_limit`, `cpus`, `cpu_quota` and `cpu_period`, `pids_limit`, `deploy.resources.limits`, `healthcheck`, `depends_on`, `network_mode: service:NAME` and `container:NAME` (as `--network container:`, NAME's first container's network for a service), `network_mode: host` (as `--network host`, with `ports` discarded, as Docker Compose warns), build `network: host` and `entitlements: [network.host]` (as `build --network host` and `--allow network.host`), build `cache_from` and `cache_to` (as `build` takes them, directories relative to the project's; a `cache_from` of another type is ignored, with a warning), `hostname`, `user`, `working_dir`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `labels`, `logging` (`local`, `json-file` and `none`; `max-size` and `max-file`), `pull_policy`, `platform` (as `--platform`, `DOCKER_DEFAULT_PLATFORM` from the project's environment included), build `platforms` of one platform, `storage_opt: size`, `attach`, `develop.watch`, `profiles`, `extends`, `include` |
+| Refused, before anything is made | `network_mode` other than `none`, `bridge`, `host`, `service:` and `container:`; `devices`, `gpus`, `ipc`, `pid` and `uts` of other containers or the host; SCTP ports; link-local addresses; network drivers other than `bridge` and IPAM drivers other than `default`; volume drivers but `local`, and `driver_opts` but the local driver's `type` (`none` with `o=bind`, or `tmpfs`), `o` and `device`, and `shared`; secrets and configs other than from files; build `cache_to` of types other than `registry`, `local` and `inline`; lifecycle hooks, `provider`, `models` and `jobs` |
+| Ignored, with a warning | AppArmor profiles in `security_opt`, `userns_mode`, the `oom_*`, the CPU shares and real-time settings, `blkio_config`, `mem_reservation`, `memswap_limit`, `deploy.resources.reservations`, other log drivers and build `privileged` |
 
 Containers run on runwhp's kernel, or `RUNWHP_KERNEL`'s, never with
 `--module`, and with half this machine's memory and up to 4 vCPUs unless a

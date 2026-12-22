@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 57** (2026-12-22): Build parity. `--cache-to` and
+  `--cache-from`, and compose's `cache_to` and `cache_from`, keep a
+  build's cache in a registry, a directory or the image itself, and a
+  build that finds everything there boots no guest, fetches only its
+  target's layers and gives the same image ID. Compose builds services
+  at once, 3.4 s against 12.5 for four of them, sharing workers and equal
+  steps; two builds that mount one cache take turns, across processes,
+  where the second failed; a `# syntax=` of another frontend is refused
+  rather than ignored. A container's log that another program held for a
+  moment no longer reads as empty. See
+  [Iteration 57 results](#iteration-57-results).
 - **Iteration 56** (2026-12-22): Memory density. A privileged container's
   guest boots small and grows, as others' do, so Kubernetes' nodes, Docker
   in Docker, BuildKit's own builders and systemd take only what they use:
@@ -5789,6 +5800,89 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 57 results
+
+Iteration 57 took on build parity, as the user chose, over images and
+registries, daemon and Windows loose ends and shared-volume speed. The
+user chose cache export and import, and builds at once with cache mounts;
+that a cache mount of `sharing=shared` waits in turn, as `locked` does,
+across processes; and that frontends other than Dockerfile's be refused.
+Outputs and flags (`-o type=oci|docker|registry`, `--push`, `--ulimit`,
+`--no-cache-filter`, `--metadata-file` and `ADD` of git) and reproducible
+images were left out.
+
+- **Cache mounts take turns.** A step locks its cache volumes, in the
+  order of their IDs, with a file lock Windows releases however the
+  process ends, and says what it waits for; Ctrl+C ends the wait.
+  `sharing=private` takes the first volume of its cache that is free, and
+  makes another if none is. `sharing` is not part of a step's key.
+- **Frontends.** `# syntax=` and `BUILDKIT_SYNTAX` naming
+  `docker/dockerfile`, at any tag and from any mirror, keep the built-in
+  parser; any other is refused at its line, before a pull, pointing to
+  `docker buildx`. The API's classic build ignores the line, as Docker's
+  does.
+- **Builds at once.** A `build.Group` shares its workers, progress and
+  the steps under way: a step another build of the group is running is
+  waited for, not run twice. Compose's `build`, `up`, `create`, `run` and
+  `watch` build through one function, which starts a service once the
+  images it needs are built, found in its Dockerfile as well as in
+  `additional_contexts`; `depends_on` alone no longer orders builds. The
+  first failure stops the rest.
+- **Layers when needed.** With a `--cache-from` that loaded, a base image
+  is resolved without its layers, which are fetched once a step that
+  runs, or the image, needs them.
+- **The cache.** An OCI image manifest whose configuration lists the
+  steps' keys and layers, in a registry or an OCI layout, or a field of
+  the image's own configuration for `type=inline`. `mode=min` keeps the
+  image's layers, `mode=max` every step's; base images' never. Where a
+  layer nobody has turns out to be needed, the build starts over with
+  those steps counted as misses, and says so. A source that is missing or
+  foreign is a warning. The format is runwhp's own: BuildKit's caches are
+  not read.
+- **Found, and fixed:**
+  - Seeded cache volumes were removed before the workers holding them had
+    ended, found on review.
+  - memplug's test files were checked out with CRLF, and its test failed
+    on Windows; `.gitattributes` keeps them LF.
+  - TestGoClients read an empty log from a container that had written to
+    it (m57-4). A log file that could not be opened was taken for one
+    rotated away, so one held by another program for a moment read as
+    empty, with no error. A unit test that holds the file shows it; that
+    this is what happened in m57-4 is inferred, as 1,700 further runs did
+    not show it again. The reader now waits up to a second, then fails.
+  - TestUserNetworkByName, TestUserNetworkIP and TestIPv6Network took a
+    network's subnet for a /16, and got a /20 of 192.168's once parallel
+    tests, and three networks left by runs killed in earlier iterations,
+    had every other (m57-4); they take the subnet as it is now.
+- **Tests.** The locks, syntax lines, groups, image references, on-demand
+  layers and the three kinds of cache in unit tests;
+  TestBuildCacheMountProcesses, TestBuildSyntax, TestComposeBuildParallel,
+  TestBuildCacheRegistry, TestBuildCacheMin and the rest of
+  `test/e2e/buildcache_windows_test.go` and `buildgroup_windows_test.go`
+  in the e2e suite.
+
+Benches, `out/bench/i57.sh` against iteration 56's build; the numbers are
+in `out/bench/i57/results-1.txt` to `results-3.txt`:
+- Four services of one `RUN sleep 3` each build in 3418 ms against
+  12547, 27 %, against a target of 40: met.
+- A fully cached build takes 85.6 ms against 85.9, ten `RUN`s 1044.9
+  against 1042.8, a cached one-service `compose build` 119.9 against
+  119.0 and one with a `RUN` 223.1 against 220.6, all within 3 %: met.
+- A cache with a 200 MB layer is exported in 1288 ms with `mode=max`,
+  again, unchanged, in 88 ms, and imported into an empty store in 503
+  ms, giving the same image ID, with no guest: met.
+
+The matrix ran clean three times in a row (m57-5 to m57-7), each with
+the default kernel, one vCPU, 16 vCPUs and WSL's kernel, and nerdctl in
+each: 399 tests passed and 2 skipped with runwhp's kernel, 387 and 14
+with WSL's, the seven new tests passing in all four, and nerdctl's 7
+every time. Runs took 375 to 414 s by default, 379 to 411 s with one
+vCPU, 494 to 535 s with 16 and 423 to 435 s with WSL's kernel, against
+iteration 56's 365 to 411, 380 to 405, 497 to 542 and 412 to 425 s.
+m57-1 to m57-3 were clean too, the first on a build from before the
+seeded volumes' fix; m57-4 found the log's bug and the networks' test
+fault above.
 
 ## Iteration 56 results
 
