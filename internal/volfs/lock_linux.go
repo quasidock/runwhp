@@ -122,6 +122,12 @@ func (s *Session) Setlk(c fuse.Context, id, fh, owner uint64, lk fuse.Lock, flag
 	for {
 		changed := s.v.changed(n.ino)
 		err := try()
+		select {
+		case <-s.closed:
+			// Its files were closed, perhaps under the try.
+			return fuse.EIO
+		default:
+		}
 		if !errors.Is(err, unix.EAGAIN) || !wait {
 			if err == nil && lk.Type == fuse.LockRead {
 				// A write lock taken down to a read lock lets readers in.
