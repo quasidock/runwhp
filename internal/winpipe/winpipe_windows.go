@@ -142,6 +142,13 @@ func (c *Conn) Write(p []byte) (int, error) {
 	return written, nil
 }
 
+// ClientPID is the process at the client's end, of a server's connection.
+func (c *Conn) ClientPID() (uint32, error) {
+	var pid uint32
+	err := windows.GetNamedPipeClientProcessId(c.h, &pid)
+	return pid, err
+}
+
 // Close ends the connection: a read or write waiting returns
 // net.ErrClosed.
 func (c *Conn) Close() error {

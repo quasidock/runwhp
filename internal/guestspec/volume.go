@@ -63,7 +63,27 @@ type SessionHello struct {
 	// Resume, if set, takes up the session another guest handed on with
 	// this token, rather than starting one.
 	Resume string `json:"resume,omitempty"`
+	// Memory asks for a part of the memory the guest shares, for the
+	// session's frames to go through, as package shmstream carries them.
+	// The guest answers with a SessionMemory line, and if it has given
+	// some, the connection is then the stream's bell alone.
+	Memory bool `json:"memory,omitempty"`
 }
+
+// SessionMemory answers a SessionHello that asks for memory: Size bytes at
+// Offset of the persistent memory, or none, with why.
+type SessionMemory struct {
+	Offset uint64 `json:"offset,omitempty"`
+	Size   uint64 `json:"size,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// VolumeMemoryLabel labels the ext4 file system on the persistent memory a
+// serving guest shares with the runwhps of the containers it serves. Init
+// mounts it with DAX, and gives each session that asks for one a file of
+// it, whose blocks both sides then map: the session's frames go through it
+// rather than through vsock and a pipe.
+const VolumeMemoryLabel = "runwhp-volmem"
 
 // When a container whose guest serves its volume to others ends, init
 // stops each session, exports it, and hands them all to the host in an

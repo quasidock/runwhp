@@ -287,6 +287,10 @@ type Spec struct {
 	// ServeTmpfs, with ServeVolume, has init serve a tmpfs rather than a
 	// volume disk: a tmpfs volume's, whose files are in the guest's memory.
 	ServeTmpfs *VolumeTmpfs `json:"serveTmpfs,omitempty"`
+	// ServeMemory, with ServeVolume, says the guest has the persistent
+	// memory labelled VolumeMemoryLabel, which it shares with the runwhps
+	// of the containers it serves; see SessionHello.Memory.
+	ServeMemory bool `json:"serveMemory,omitempty"`
 	// Member, when not 0, is the member's index, for a member init: its
 	// disks and file systems are MemberSerial's and MemberFSTag's, its
 	// ports MemberPort's, and its hostname and the files of /etc runwhp

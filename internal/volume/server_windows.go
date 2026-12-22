@@ -19,6 +19,8 @@ import (
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 
+	"github.com/quasidock/runwhp/internal/sharedmem"
+	"github.com/quasidock/runwhp/internal/shmstream"
 	"github.com/quasidock/runwhp/internal/winpipe"
 )
 
@@ -55,6 +57,24 @@ type ServerRequest struct {
 	Container string `json:"container,omitempty"`
 	// Session is OpResume's.
 	Session string `json:"session,omitempty"`
+	// Memory, for a connect or a resume, says the client can carry its
+	// frames through shared memory: MemoryVersion.
+	Memory int `json:"memory,omitempty"`
+}
+
+// MemoryVersion is how package shmstream lays a stream out in memory. A
+// client and a server that do not agree on it use the pipe.
+const MemoryVersion = 1
+
+// SharedMemory is memory a server shares with a client: Handle, a handle of
+// the client's own process, which is the client's to close, to Total bytes,
+// of which the client's stream has those shmstream.Size takes at Offset. No
+// Size means the server's guest gave none, and the pipe carries the frames.
+type SharedMemory struct {
+	Handle uint64 `json:"handle"`
+	Total  uint64 `json:"total"`
+	Offset uint64 `json:"offset,omitempty"`
+	Size   uint64 `json:"size,omitempty"`
 }
 
 // ServerReply answers a ServerRequest, and is the line a server starting
@@ -73,6 +93,9 @@ type ServerReply struct {
 	// Holder, for status, is the running container whose guest serves the
 	// volume, as its VM has the disk, if not a server of the volume's own.
 	Holder string `json:"holder,omitempty"`
+	// Memory, answering a request with Memory, is the memory the frames
+	// go through; the connection then only wakes a side that sleeps.
+	Memory *SharedMemory `json:"memory,omitempty"`
 }
 
 // ErrNoServer means no server serves the volume.
@@ -200,6 +223,9 @@ func (v *Volume) Resume(ctx context.Context, id, token string) (io.ReadWriteClos
 }
 
 func (v *Volume) connect(ctx context.Context, req ServerRequest) (io.ReadWriteCloser, error) {
+	if UseMemory() {
+		req.Memory = MemoryVersion
+	}
 	c, err := winpipe.Dial(ctx, v.PipeName())
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return nil, ErrNoServer
@@ -233,7 +259,54 @@ func (v *Volume) connect(ctx context.Context, req ServerRequest) (io.ReadWriteCl
 		}
 		return nil, fmt.Errorf("volume %s's server: %s", v.Name, rep.Error)
 	}
+	if rep.Memory != nil {
+		return openMemory(c, rep.Memory)
+	}
 	return c, nil
+}
+
+// UseMemory says whether shared volumes' requests may go through shared
+// memory, as they do unless RUNWHP_VOLUME_SHM is 0.
+func UseMemory() bool { return os.Getenv("RUNWHP_VOLUME_SHM") != "0" }
+
+// MemoryConn is a connection to a volume's server whose frames go through
+// memory the two share.
+type MemoryConn struct {
+	*shmstream.Stream
+	mem *sharedmem.Memory
+}
+
+// openMemory makes the connection whose frames go through m, with c as its
+// bell, or returns c if m has no part for them. It owns both.
+func openMemory(c io.ReadWriteCloser, m *SharedMemory) (io.ReadWriteCloser, error) {
+	if m.Size == 0 {
+		windows.CloseHandle(windows.Handle(m.Handle))
+		return c, nil
+	}
+	mem, err := sharedmem.Open(windows.Handle(m.Handle), 0, m.Total)
+	if err != nil {
+		windows.CloseHandle(windows.Handle(m.Handle))
+		c.Close()
+		return nil, err
+	}
+	b, err := mem.Bytes(m.Offset, m.Size)
+	var s *shmstream.Stream
+	if err == nil {
+		s, err = shmstream.New(b, shmstream.Client, c)
+	}
+	if err != nil {
+		mem.Close()
+		c.Close()
+		return nil, err
+	}
+	return &MemoryConn{s, mem}, nil
+}
+
+// Close ends the connection, and lets go of the memory.
+func (m *MemoryConn) Close() error {
+	err := m.Stream.Close()
+	m.mem.Close()
+	return err
 }
 
 // ServerStatus asks the volume's server how it is.

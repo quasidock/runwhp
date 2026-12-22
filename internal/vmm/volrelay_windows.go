@@ -5,6 +5,7 @@ package vmm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -31,6 +32,23 @@ func (w *noteFail) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// readJSONLine reads one JSON line from r into v, a byte at a time, so
+// that nothing after it is read.
+func readJSONLine(r io.Reader, v any) error {
+	var line []byte
+	var b [1]byte
+	for len(line) < 4<<10 {
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return err
+		}
+		if b[0] == '\n' {
+			return json.Unmarshal(line, v)
+		}
+		line = append(line, b[0])
+	}
+	return errors.New("line too long")
+}
+
 // volumeRelay serves a volume's pipe for the guest serving the volume,
 // the volume's own or a running container's: each connect carries a
 // container's FUSE frames to the guest, and the replies back.
@@ -44,8 +62,11 @@ type volumeRelay struct {
 	// stop is refused, as a container serving its volume does not stop
 	// for it.
 	stops chan net.Conn
-	logf  func(string, ...any)
-	debug bool
+	// shared, if set, is memory the guest shares with the containers'
+	// runwhps, for their frames.
+	shared *volumeMemoryMap
+	logf   func(string, ...any)
+	debug  bool
 
 	mu       sync.Mutex
 	clients  map[net.Conn]string // connection -> container
@@ -121,7 +142,7 @@ func (r *volumeRelay) handle(c net.Conn) {
 		}
 		r.stops <- c
 	case volume.OpConnect:
-		r.connect(c, req.Container, "")
+		r.connect(c, req, "")
 	case volume.OpResume:
 		if r.holder != "" || req.Session == "" {
 			// A container's guest takes up no session handed on: one
@@ -131,7 +152,7 @@ func (r *volumeRelay) handle(c net.Conn) {
 			c.Close()
 			return
 		}
-		r.connect(c, req.Container, req.Session)
+		r.connect(c, req, req.Session)
 	default:
 		volume.WriteReply(c, volume.ServerReply{Error: "unknown op " + strconv.Quote(req.Op)})
 		c.Close()
@@ -146,7 +167,11 @@ func (r *volumeRelay) handle(c net.Conn) {
 // then a note saying where the session went, then ends the connection:
 // the frames that cannot reach it are dropped, for the container's side
 // sends them again, and its replies go on to the container until it ends.
-func (r *volumeRelay) connect(c net.Conn, id, resume string) {
+//
+// If the two can share memory, the frames go through that, and what this
+// carries is the bytes each side wakes the other with.
+func (r *volumeRelay) connect(c net.Conn, req volume.ServerRequest, resume string) {
+	id := req.Container
 	r.mu.Lock()
 	if r.stopping {
 		r.mu.Unlock()
@@ -178,17 +203,37 @@ func (r *volumeRelay) connect(c net.Conn, id, resume string) {
 		return
 	}
 	defer gc.Close()
-	hello, _ := json.Marshal(guestspec.SessionHello{Resume: resume})
-	if _, err := gc.Write(append(hello, '\n')); err != nil {
+	rep := volume.ServerReply{OK: true}
+	if r.shared != nil && req.Memory == volume.MemoryVersion {
+		if rep.Memory, err = r.shared.give(c); err != nil {
+			r.logf("container %s's requests go through a pipe: %v", id, err)
+		}
+	}
+	hello, _ := json.Marshal(guestspec.SessionHello{Resume: resume, Memory: rep.Memory != nil})
+	if _, err = gc.Write(append(hello, '\n')); err == nil && rep.Memory != nil {
+		var m guestspec.SessionMemory
+		if err = readJSONLine(gc, &m); err == nil {
+			if m.Error != "" {
+				r.logf("container %s's requests go through a pipe: %s", id, m.Error)
+			}
+			rep.Memory.Offset, rep.Memory.Size = m.Offset, m.Size
+		}
+	}
+	if err != nil {
 		r.logf("connecting container %s to the guest: %v", id, err)
-		volume.WriteReply(c, volume.ServerReply{Error: err.Error()})
+		rep.OK, rep.Error = false, err.Error()
+		volume.WriteReply(c, rep)
 		return
 	}
-	if err := volume.WriteReply(c, volume.ServerReply{OK: true}); err != nil {
+	if err := volume.WriteReply(c, rep); err != nil {
 		return
 	}
 	if r.debug {
-		r.logf("container %s connected", id)
+		how := "a pipe"
+		if rep.Memory != nil && rep.Memory.Size > 0 {
+			how = "shared memory"
+		}
+		r.logf("container %s connected, through %s", id, how)
 	}
 	done := make(chan struct{}, 2)
 	var fromPipe, toGuest io.Reader = c, gc

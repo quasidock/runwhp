@@ -191,6 +191,9 @@ type guestOpts struct {
 	// tmpfs, with serve ServeVolume, serves a tmpfs volume's tmpfs rather
 	// than the config's one volume.
 	tmpfs *guestspec.VolumeTmpfs
+	// shared, with serve ServeVolume, is memory the guest shares with the
+	// runwhps of the containers it serves, for their requests.
+	shared *volumeMemoryMap
 	// noNIC leaves the network device out, though init names the network
 	// as the config says; noBalloon leaves the balloon out.
 	noNIC, noBalloon bool
@@ -279,6 +282,11 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 
 	if err := storage.mapLayers(root, prep, profile); err != nil {
 		return fail, err
+	}
+	if opts.shared != nil {
+		if err := opts.shared.place(prep.MapShared); err != nil {
+			return fail, err
+		}
 	}
 	var growTo uint64
 	if guestFiles.plug.size > 0 {
@@ -414,6 +422,9 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		storage.setScratch(lr.file, layerSize, keep)
 	}
 	devices = append(devices, storage.devices()...)
+	if opts.shared != nil {
+		devices = append(devices, opts.shared.dev)
+	}
 	spreadQueues(devices, cmp.Or(opts.cpus, cfg.VCPUs()))
 	for _, d := range devices {
 		if b, ok := d.(*virtio.Blk); ok {
@@ -590,6 +601,7 @@ func containerSpec(cfg *container.Config, storage *containerStorage, scratch, ke
 		spec.ServeCache = int(envMillis("RUNWHP_VOLUME_CACHE_MS", volumeCache) / time.Millisecond)
 		spec.ServeCacheMargin = int(envMillis("RUNWHP_VOLUME_MARGIN_MS", volumeCacheMargin) / time.Millisecond)
 		spec.ServeTmpfs = opts.tmpfs
+		spec.ServeMemory = opts.shared != nil
 	}
 	return spec
 }

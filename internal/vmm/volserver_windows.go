@@ -363,6 +363,12 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 		CPUs:    min(int(cmp.Or(envSeconds("RUNWHP_VOLUME_CPUS", 0)/time.Second, volumeCPUs)), runtime.NumCPU()),
 		Kernel:  s.Kernel, Modules: s.Modules, GuestInit: s.Init, Debug: s.Debug,
 	}
+	if volume.UseMemory() && shapeOf(cfg, *opts).ownKernel() {
+		if opts.shared, err = newVolumeMemory(); err != nil {
+			s.logf("serving through pipes alone: %v", err)
+		}
+		defer opts.shared.close()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), volumeStart)
 	var g *Guest
 	// A container letting go of the disk, as one that had it alone does
@@ -415,6 +421,7 @@ func (s *VolumeServer) Run(ready io.Writer) int {
 		return g.DialPort(ctx, guestspec.VolumePort)
 	}, s.logf, s.Debug)
 	s.relay.stops = make(chan net.Conn)
+	s.relay.shared = opts.shared
 	go s.relay.accept(l)
 	s.logf("serving volume %s, pid %d", v.Name, os.Getpid())
 	answer(volume.ServerReply{OK: true, PID: os.Getpid()})
@@ -495,7 +502,7 @@ func tmpfsServerMemory(options string) uint64 {
 		if err != nil || n == 0 || n > 1<<50>>shift {
 			break // a percentage, of the guest's memory
 		}
-		return (n<<shift+tmpfsServerSpare+1<<20-1)&^(1<<20-1)
+		return (n<<shift + tmpfsServerSpare + 1<<20 - 1) &^ (1<<20 - 1)
 	}
 	return volumeMemory
 }

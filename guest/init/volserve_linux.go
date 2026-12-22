@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/shmstream"
 	"github.com/quasidock/runwhp/internal/volfs"
 )
 
@@ -71,6 +73,15 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 	mem := openMemFiles()
 	ctl.mem.Store(mem)
 	go mem.reclaimLoop(spec.Reclaim, nil)
+
+	if spec.ServeMemory {
+		// Without it, the sessions go over vsock.
+		if m, err := openVolumeMemory(); err != nil {
+			logf("%v", err)
+		} else {
+			sharedVolumeMemory.Store(m)
+		}
+	}
 
 	lfd, err := listenVsock(guestspec.VolumePort)
 	if err != nil {
@@ -210,6 +221,45 @@ type spinner struct {
 	window int64        // how long to spin after a kick, ns
 	until  atomic.Int64 // UnixNano the spinning stops
 	wakes  []chan struct{}
+
+	// streams are the sessions' streams in shared memory, which the
+	// spinning threads look at for their readers.
+	mu      sync.RWMutex
+	streams []*shmstream.Stream
+}
+
+// add has the spinning threads look out for what st's reader waits for.
+func (s *spinner) add(st *shmstream.Stream) {
+	s.mu.Lock()
+	s.streams = append(slices.Clone(s.streams), st)
+	s.mu.Unlock()
+	st.SetSpinner(s.kick)
+}
+
+// remove ends that: once it returns, no thread looks at st.
+func (s *spinner) remove(st *shmstream.Stream) {
+	s.mu.Lock()
+	s.streams = slices.DeleteFunc(slices.Clone(s.streams), func(o *shmstream.Stream) bool { return o == st })
+	s.mu.Unlock()
+}
+
+// look wakes the readers of the streams that have something to read.
+func (s *spinner) look() {
+	s.mu.RLock()
+	for _, st := range s.streams {
+		st.Look()
+	}
+	s.mu.RUnlock()
+}
+
+// arm has the streams' other sides ring for their readers, as no thread
+// looks out for them any more.
+func (s *spinner) arm() {
+	s.mu.RLock()
+	for _, st := range s.streams {
+		st.Arm()
+	}
+	s.mu.RUnlock()
 }
 
 // newSpinner spins on every vCPU: the kernel's vsock workers, and the
@@ -250,15 +300,18 @@ func (s *spinner) run(cpu int, wake chan struct{}) {
 		// At normal priority it would hold up what it waits for.
 		logf("serving the volume without spinning: SCHED_IDLE: %v", err)
 		for range wake {
+			s.arm()
 		}
 	}
 	for range wake {
 		for time.Now().UnixNano() < s.until.Load() {
+			s.look()
 			// PAUSE spares the core's other hyperthread.
-			for range 16 {
+			for range 4 {
 				cpuPause()
 			}
 		}
+		s.arm()
 	}
 }
 
@@ -304,6 +357,13 @@ func mountTmpfsVolume(options string) error {
 	return syscall.Chmod(dataDir, uint32(mode))
 }
 
+// sessionStream is what carries a session's frames: its connection, or
+// memory shared with the container's runwhp. stop ends the reading alone.
+type sessionStream struct {
+	io.ReadWriteCloser
+	stop func()
+}
+
 // serveSession serves one container's requests until its connection ends.
 // hv, if set, is the volume the container has the disk of, which the
 // session can be handed on from.
@@ -314,12 +374,24 @@ func serveSession(vol *volfs.Volume, conn *sessionConn, hv *heldVolume) {
 		debugf("a session's hello: %v", err)
 		return
 	}
+	stream := sessionStream{ReadWriteCloser: conn, stop: func() { unix.Shutdown(conn.fd, unix.SHUT_RD) }}
+	if hello.Memory {
+		m, err := giveMemory(conn)
+		if err != nil {
+			debugf("a session's memory: %v", err)
+			return
+		}
+		if m != nil {
+			defer m.free()
+			stream = sessionStream{ReadWriteCloser: m, stop: m.CloseRead}
+		}
+	}
 	start := time.Now()
 	var s *volfs.Session
-	var stream fuse.StreamState
+	var state fuse.StreamState
 	if hello.Resume != "" {
 		var ok bool
-		if s, stream, ok = vol.Resume(hello.Resume); !ok {
+		if s, state, ok = vol.Resume(hello.Resume); !ok {
 			logf("a session to take up, %s, was not handed on", hello.Resume)
 			return
 		}
@@ -335,18 +407,18 @@ func serveSession(vol *volfs.Volume, conn *sessionConn, hv *heldVolume) {
 	// breakers claim their role, and recalls before another's change.
 	srv := &fuse.Server{FS: s, TimeGran: 1, NoKeepCache: true, Timeout: -1, Logf: debugf, Notes: s.Notes(), TimeServing: debug,
 		Breaks: s.Breaks(), OnNote: s.Acked}
-	srv.SetStreamState(stream)
+	srv.SetStreamState(state)
 	var err error
 	if hv != nil {
 		hs := &heldSession{token: newToken(), s: s, srv: srv, moved: make(chan struct{}), release: make(chan struct{})}
-		// Shutting the socket down for reading wakes the read waiting, and
-		// leaves the replies, and the note that the session moved, to go.
-		hs.move = fuse.NewMove(func() { unix.Shutdown(conn.fd, unix.SHUT_RD) }, s.Hold)
+		// Ending the reading alone wakes the read waiting, and leaves the
+		// replies, and the note that the session moved, to go.
+		hs.move = fuse.NewMove(stream.stop, s.Hold)
 		if !hv.add(hs) {
 			s.Close()
 			return
 		}
-		err = fuse.ServeStreamMove(conn, srv, s.Close, hs.move)
+		err = fuse.ServeStreamMove(stream, srv, s.Close, hs.move)
 		if errors.Is(err, fuse.ErrMoved) {
 			// Idle: exportHeld exports it, then lets the stream end.
 			close(hs.moved)
@@ -355,7 +427,7 @@ func serveSession(vol *volfs.Volume, conn *sessionConn, hv *heldVolume) {
 		}
 		hv.remove(hs)
 	} else {
-		err = fuse.ServeStream(conn, srv, s.Close)
+		err = fuse.ServeStream(stream, srv, s.Close)
 	}
 	s.Close()
 	if err != nil {
