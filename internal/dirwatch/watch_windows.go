@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,9 @@ var bufferSize = 256 << 10
 // afterRead, if set, is called after each read: tests slow the watch with
 // it, so that changes pile up.
 var afterRead func()
+
+// beforeRead, if set, is called before each read.
+var beforeRead func()
 
 const (
 	notifyFilter = windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME |
@@ -166,9 +170,19 @@ func watchDir(ctx context.Context, root string, t target, armed func(), add func
 		}
 	}
 
+	// Windows writes to both after ReadDirectoryChanges returns: neither may
+	// be on the goroutine's stack, which moves as it grows.
 	buf := make([]byte, bufferSize)
+	var ov windows.Overlapped
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	pin.Pin(&buf[0])
+	pin.Pin(&ov)
 	for ctx.Err() == nil {
-		ov := windows.Overlapped{HEvent: ev}
+		if beforeRead != nil {
+			beforeRead()
+		}
+		ov = windows.Overlapped{HEvent: ev}
 		err := windows.ReadDirectoryChanges(h, &buf[0], uint32(len(buf)), t.subtree, notifyFilter, nil, &ov, 0)
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) && len(buf) > notifyBufferRemote {
 			buf = buf[:notifyBufferRemote] // a network share
@@ -176,6 +190,10 @@ func watchDir(ctx context.Context, root string, t target, armed func(), add func
 		}
 		if err != nil {
 			return err
+		}
+		if ctx.Err() != nil {
+			// stop's cancel may have come before the read did.
+			windows.CancelIoEx(h, &ov)
 		}
 		armed()
 		var n uint32

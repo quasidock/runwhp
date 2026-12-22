@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -265,6 +266,10 @@ func (fs *FS) Watch(ctx context.Context, emit func([]guestspec.WatchChange)) Wat
 	return w.stats
 }
 
+// beforeWatchRead, set by tests, is called before each read of a share's
+// changes.
+var beforeWatchRead func()
+
 func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 	dir, only := sh.win, ""
 	if sh.File {
@@ -291,7 +296,14 @@ func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 
 	root := ntPath(dir)
 	ext := procReadDirectoryChangesEx.Find() == nil
+	// Windows writes to both after read returns: neither may be on the
+	// goroutine's stack, which moves as it grows.
 	buf := make([]byte, notifyBuffer)
+	var ov windows.Overlapped
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	pin.Pin(&buf[0])
+	pin.Pin(&ov)
 	// What runwhp knows of directories is good only while each share's
 	// watch runs, from the first read on; see dircache_windows.go.
 	up := false
@@ -300,7 +312,10 @@ func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 		w.fs.forgetDirs()
 	}()
 	for ctx.Err() == nil {
-		ov := windows.Overlapped{HEvent: ev}
+		if beforeWatchRead != nil {
+			beforeWatchRead()
+		}
+		ov = windows.Overlapped{HEvent: ev}
 		err := w.read(h, buf, &ov, !sh.File, ext)
 		if ext && errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
 			ext = false // ReFS gives no extended information
@@ -312,6 +327,10 @@ func (w *watcher) watchShare(ctx context.Context, index int, sh *share) error {
 		}
 		if err != nil {
 			return err
+		}
+		if ctx.Err() != nil {
+			// stop's cancel may have come before the read did.
+			windows.CancelIoEx(h, &ov)
 		}
 		if !up {
 			up = true

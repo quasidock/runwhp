@@ -233,6 +233,26 @@ func TestWatchEnds(t *testing.T) {
 	}
 }
 
+// TestWatchEndsBeforeRead ends a watch between its look at the context and
+// its read, which the cancel that ends it came too early for: the watch
+// then waited for a change to come.
+func TestWatchEndsBeforeRead(t *testing.T) {
+	fs := newFS(t, Share{Path: testDir(t)})
+	ctx, cancel := context.WithCancel(context.Background())
+	beforeWatchRead = func() {
+		cancel()
+		time.Sleep(50 * time.Millisecond) // for the cancel to reach Windows
+	}
+	defer func() { beforeWatchRead = nil }()
+	done := make(chan WatchStats, 1)
+	go func() { done <- fs.Watch(ctx, func([]guestspec.WatchChange) {}) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still watching 5 s after its context ended")
+	}
+}
+
 // A directory removed while a program held it open, which ReFS records no
 // removal of, is removed in the guest all the same.
 func TestWatchRemovedWhileOpen(t *testing.T) {

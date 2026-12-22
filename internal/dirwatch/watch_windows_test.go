@@ -208,6 +208,74 @@ func TestWatchOverflow(t *testing.T) {
 	}
 }
 
+// TestWatchStackMoves has the goroutine that watches grow its stack once
+// Windows has its read, which moves what is on it: Windows writes how much
+// it read later, and must find the OVERLAPPED where it was.
+func TestWatchStackMoves(t *testing.T) {
+	dir := testDir(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	got := make(chan []Event, 16)
+	done := make(chan error, 1)
+	armed := make(chan struct{}, 1)
+	go func() {
+		done <- watchDir(ctx, dir, target{dir: dir, subtree: true}, func() {
+			growStack(200)
+			select {
+			case armed <- struct{}{}:
+			default:
+			}
+		}, func(evs []Event) { got <- evs })
+	}()
+	<-armed
+	write(t, filepath.Join(dir, "a"), "one")
+	select {
+	case evs := <-got:
+		if len(evs) == 0 || evs[0].Op != Changed || evs[0].Path != filepath.Join(dir, "a") {
+			t.Errorf("events %v", evs)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("no events in 5 s")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+// TestWatchEndsBeforeRead ends a watch between its look at the context and
+// its read, which Windows then had to be told of again: the cancel had
+// come before there was a read, and the watch waited for good.
+func TestWatchEndsBeforeRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	beforeRead = func() {
+		cancel()
+		time.Sleep(50 * time.Millisecond) // for the cancel to reach Windows
+	}
+	defer func() { beforeRead = nil }()
+	dir := testDir(t)
+	done := make(chan error, 1)
+	go func() { done <- watchDir(ctx, dir, target{dir: dir, subtree: true}, func() {}, func([]Event) {}) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still watching 5 s after its context ended")
+	}
+}
+
+// growStack takes at least n KiB of stack.
+//
+//go:noinline
+func growStack(n int) byte {
+	var b [1024]byte
+	if n > 0 {
+		b[n%len(b)] = growStack(n - 1)
+	}
+	return b[(n+1)%len(b)]
+}
+
 func TestDecode(t *testing.T) {
 	rec := func(next, action uint32, name string) []byte {
 		u := utf16.Encode([]rune(name))
