@@ -32,7 +32,9 @@ func TestMain(m *testing.M) {
 	start := time.Now()
 	enableCrashDumps()
 	code := m.Run()
-	keepCrashDumps(start)
+	if keepCrashDumps(start) > 0 && code == 0 {
+		code = 1
+	}
 	for _, dir := range helperDirs.list() {
 		os.RemoveAll(dir)
 	}

@@ -18,7 +18,7 @@
 # The other RUNWHP_E2E_* variables, which name Docker's tools, pass through
 # to the tests. Results go to out/e2e: <config>.json, and
 # <config>-nerdctl.json when nerdctl's tests run apart. Exits 1 if any suite
-# failed.
+# failed, as one does when a runwhp crashed, which the summary names.
 set -u
 cd "$(dirname "$0")/../.."
 GO=${GO:-go}
@@ -43,6 +43,7 @@ suite() {
 		"$GO" tool test2json -t -p e2e >"$out/$name.json"
 	[ "$(cat "$out/$name.code")" = 0 ] || failed=1
 	echo "$name: exit $(cat "$out/$name.code") in $(($(date +%s) - start)) s" >>"$out/summary.txt"
+	grep -o 'e2e: a process crashed[^"]*' "$out/$name.json" | sed "s/^e2e/$name/; s/\\\\n$//" >>"$out/summary.txt"
 }
 
 : >"$out/summary.txt"
