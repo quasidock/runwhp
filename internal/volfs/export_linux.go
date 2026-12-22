@@ -372,6 +372,7 @@ func (v *Volume) importSession(st SessionState) (s *Session, lost []string) {
 				}
 			}
 			s.handles[hs.Fh] = &handle{fd: fd, node: n, dir: &dirStream{pos: hs.Pos}}
+			n.listing++
 			continue
 		}
 		// F_GETFL keeps O_NOFOLLOW, which a /proc path refuses.

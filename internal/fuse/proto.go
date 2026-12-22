@@ -137,6 +137,7 @@ const pageSize = 4096
 const (
 	fopenDirectIO  = 1 << 0
 	fopenKeepCache = 1 << 1
+	fopenCacheDir  = 1 << 3
 )
 
 // Flags asking the server to clear a file's setuid and setgid bits, as the

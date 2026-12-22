@@ -181,6 +181,13 @@ type KeepCacher interface {
 	KeepCache(c Context, node uint64) bool
 }
 
+// DirCacher is implemented by file systems that say, as a guest opens a
+// directory, whether its kernel may cache the listing it reads, and
+// whether it may list from the one it cached before.
+type DirCacher interface {
+	CacheDir(c Context, node uint64) (cache, keep bool)
+}
+
 func (s *Server) isBreaker(pid uint32) bool {
 	s.brMu.Lock()
 	defer s.brMu.Unlock()

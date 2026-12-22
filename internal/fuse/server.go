@@ -518,6 +518,16 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 			}
 		} else {
 			fh, err = s.FS.Opendir(c, node)
+			if d, ok := s.FS.(DirCacher); ok && err == nil {
+				switch cache, keep := d.CacheDir(c, node); {
+				case keep:
+					openFlags = fopenCacheDir | fopenKeepCache
+				case cache:
+					// Without KEEP_CACHE, the kernel drops the listing it
+					// has, and caches the one it reads now.
+					openFlags = fopenCacheDir
+				}
+			}
 		}
 		if err != nil {
 			return nil, err

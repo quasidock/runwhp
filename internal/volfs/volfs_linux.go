@@ -158,6 +158,8 @@ type node struct {
 	// owners holds, for each POSIX lock owner with locks on the file, the
 	// descriptor holding them, as open file description locks.
 	owners map[uint64]int
+	// listing counts the times a directory is open for listing.
+	listing int
 }
 
 type handle struct {
@@ -350,6 +352,9 @@ func (s *Session) Lookup(c fuse.Context, parent uint64, name string) (fuse.Entry
 	}
 	if err == nil {
 		s.grantEntry(c, g, p.ino, name, &e)
+		if !c.Break {
+			s.lookedUp(p.ino)
+		}
 	}
 	return e, err
 }
@@ -704,6 +709,9 @@ func (s *Session) addHandle(fd int, n *node, dir *dirStream) uint64 {
 	defer s.mu.Unlock()
 	s.nextFh++
 	s.handles[s.nextFh] = &handle{fd: fd, node: n, dir: dir}
+	if dir != nil {
+		n.listing++
+	}
 	return s.nextFh
 }
 
@@ -835,6 +843,9 @@ func (s *Session) Release(id, fh uint64) {
 	s.mu.Lock()
 	h, ok := s.handles[fh]
 	delete(s.handles, fh)
+	if ok && h.dir != nil {
+		h.node.listing--
+	}
 	s.mu.Unlock()
 	if ok {
 		unix.Close(h.fd)
@@ -1047,4 +1058,5 @@ var (
 	_ fuse.SuidgidKiller  = (*Session)(nil)
 	_ fuse.BreakerClaimer = (*Session)(nil)
 	_ fuse.KeepCacher     = (*Session)(nil)
+	_ fuse.DirCacher      = (*Session)(nil)
 )

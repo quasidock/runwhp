@@ -52,6 +52,7 @@ type leases struct {
 	attrs     map[uint64]*leased
 	names     map[nameKey]*leased
 	pages     map[uint64]map[*Session]bool
+	listings  map[uint64]map[*Session]*listing // see listing_linux.go
 	sweptAt   time.Time
 }
 
@@ -92,6 +93,7 @@ func (l *leases) init() {
 	l.attrs = map[uint64]*leased{}
 	l.names = map[nameKey]*leased{}
 	l.pages = map[uint64]map[*Session]bool{}
+	l.listings = map[uint64]map[*Session]*listing{}
 }
 
 // begin starts a grant, before the system call whose result it grants.
@@ -238,6 +240,7 @@ func (s *Session) forgot(ino uint64) {
 			delete(l.pages, ino)
 		}
 	}
+	l.unlist(ino, s)
 	// The names that led to it go with it: a dentry holds its inode.
 	for _, k := range s.nameIdx[ino] {
 		if o := l.names[k]; o != nil {
@@ -264,6 +267,9 @@ func (s *Session) dropLeases() {
 		if len(p) == 0 {
 			delete(l.pages, ino)
 		}
+	}
+	for ino := range l.listings {
+		l.unlist(ino, s)
 	}
 	l.mu.Unlock()
 	s.brk.mu.Lock()
@@ -439,6 +445,7 @@ func (s *Session) mutated(ch change) {
 	l.mu.Lock()
 	l.seq++
 	for i, n := range ch.names {
+		delete(l.listings, n.dir.ino)
 		k := nameKey{n.dir.ino, n.name}
 		o := l.names[k]
 		if o == nil {
