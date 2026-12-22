@@ -57,10 +57,7 @@ func (b *builder) localBase(s *stage) error {
 	}
 	msg := "local source for " + s.inst.BaseName
 	key := digestString("local", sum)
-	entry, hit := b.cache.Get(key)
-	if hit && entry.DiffID != "" && !b.w.HasLayer(entry.DiffID) {
-		hit = false
-	}
+	entry, hit := b.cachedStep(key)
 	// BuildKit's vertex for reading a directory's context.
 	vertex := "[context " + s.inst.BaseName + "] load from client"
 	if !hit || b.o.NoCache {
@@ -74,17 +71,17 @@ func (b *builder) localBase(s *stage) error {
 			return err
 		}
 		created := b.now().UTC()
-		if hit && entry.DiffID == l.DiffID {
+		if entry.DiffID == l.DiffID && !entry.Created.IsZero() {
 			created = entry.Created
 		}
 		entry = buildcache.Entry{Key: key, CreatedBy: msg, DiffID: l.DiffID, Created: created}
 	} else {
 		b.progress.cached(vertex)
 	}
-	entry.Used = b.now().UTC()
-	if err := b.cache.Put(entry); err != nil {
+	if err := b.keep(entry); err != nil {
 		return err
 	}
+	b.took(entry)
 	s.img = emptyImage(s.platform)
 	created := entry.Created
 	h := ocispecs.History{CreatedBy: msg, Comment: exporterComment, Created: &created}

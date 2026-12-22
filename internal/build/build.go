@@ -112,6 +112,9 @@ type Options struct {
 	Workers int
 	// Platform is --platform's, the image's platform; nil for the host's.
 	Platform *ocispecs.Platform
+	// CacheFrom are --cache-from's caches, read after the store's own, in
+	// order. NoCache leaves them unread.
+	CacheFrom []CacheSource
 	// IgnoreSyntax leaves a # syntax= line unread, as Docker's classic
 	// builder does, where one that names another frontend is refused.
 	IgnoreSyntax bool
@@ -136,6 +139,10 @@ type Result struct {
 	ID     string
 	// Warnings are the linter's, as Docker prints them.
 	Warnings []string
+	// Steps are the results of the steps that make layers, of every stage
+	// built, each once. The layers of some may not be in the store, if the
+	// build read a CacheSource.
+	Steps []buildcache.Entry
 }
 
 // Layer is what a step left: a layer by diff ID, or nothing.
@@ -231,8 +238,12 @@ func (e *ExitError) Error() string { return fmt.Sprintf("exit code: %d", e.Code)
 // Worker does what needs a guest or the image store.
 type Worker interface {
 	// Image returns the ID and configuration blob of the image ref names,
-	// of platform p, pulling it as the build's pull policy says.
-	Image(ctx context.Context, ref string, p ocispecs.Platform) (id string, config []byte, err error)
+	// of platform p, pulling it as the build's pull policy says. If lazy,
+	// an image to pull may leave its layers to Need.
+	Image(ctx context.Context, ref string, p ocispecs.Platform, lazy bool) (id string, config []byte, err error)
+	// Need fetches those of the layers diffIDs that are of images Image
+	// left without them; it passes over others.
+	Need(ctx context.Context, diffIDs []string) error
 	// HasLayer reports whether the store holds the layer diffID.
 	HasLayer(diffID string) bool
 	// Step runs s, and returns the layer it made.
@@ -286,6 +297,16 @@ type builder struct {
 	// needed and removed with the build, under seededMu.
 	seeded   string
 	seededMu sync.Mutex
+	// banned are layers steps need that no cache has: the results of the
+	// steps that made them are passed over.
+	banned map[string]bool
+	// imported are the results a CacheSource gave whose layers the store
+	// lacks, by layer, under importedMu.
+	imported   map[string][]buildcache.Entry
+	importedMu sync.Mutex
+	// steps are Result.Steps, under stepsMu.
+	steps   []buildcache.Entry
+	stepsMu sync.Mutex
 }
 
 // stage is one stage's state as the build goes.
@@ -361,7 +382,39 @@ type pendingDir struct {
 
 // Build builds the image o describes.
 func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, error) {
-	b := newBuilder(w, cache, o)
+	if o.Group == nil {
+		if o.Progress == nil {
+			o.Progress = NewProgress(nil, o.Now)
+		}
+		o.Group = NewGroup(w, o.Workers, o.Progress)
+		defer o.Group.Close()
+	}
+	banned := map[string]bool{}
+	for {
+		b := newBuilder(w, cache, o)
+		b.banned = banned
+		res, err := b.build(ctx)
+		var lost *lostLayers
+		if err == nil || !errors.As(err, &lost) {
+			return res, err
+		}
+		// A step needs a layer of a step a cache has the result of alone,
+		// as a cache of mode=min does: that step is to run after all. The
+		// steps run so far are in the store's cache.
+		if err := startOver(banned, lost); err != nil {
+			return nil, err
+		}
+		o.Group.forget(func(e buildcache.Entry) bool { return !b.usable(e) })
+		v := b.progress.start(b.vertexName("starting over: a step to run needs layers the build cache does not hold"))
+		for _, d := range lost.diffIDs {
+			v.Log("%s", d)
+		}
+		v.end(nil, false)
+	}
+}
+
+// build is one try at Build.
+func (b *builder) build(ctx context.Context) (*Result, error) {
 	target, err := b.parse()
 	if err != nil {
 		return nil, err
@@ -370,20 +423,23 @@ func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, erro
 		return nil, b.located(err)
 	}
 	defer b.removeSeeded() // once the workers are done with them
-	if b.group == nil {
-		b.group = NewGroup(w, o.Workers, b.progress)
-		defer b.group.Close()
-	}
 	b.pool = b.group.pool
 	if err := b.dispatchAll(ctx); err != nil {
 		return nil, b.located(err)
+	}
+	// The image is the store's to keep, whole.
+	if err := b.need(ctx, layersOf(target.img)); err != nil {
+		return nil, err
+	}
+	if err := b.keepFetched(); err != nil {
+		return nil, err
 	}
 	raw, err := b.finish(target)
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(raw)
-	return &Result{Config: raw, ID: "sha256:" + hex.EncodeToString(sum[:]), Warnings: b.warnings}, nil
+	return &Result{Config: raw, ID: "sha256:" + hex.EncodeToString(sum[:]), Warnings: b.warnings, Steps: b.steps}, nil
 }
 
 // ImageRefs lists the images, as the Dockerfile names them, that a build of
@@ -760,7 +816,7 @@ func (b *builder) resolve(ctx context.Context, target *stage) error {
 				s.key = b.platformKey(s.platform, s.key)
 				continue
 			}
-			id, raw, err := b.w.Image(ctx, s.inst.BaseName, s.platform)
+			id, raw, err := b.w.Image(ctx, s.inst.BaseName, s.platform, b.lazy())
 			if err != nil {
 				return parser.WithLocation(err, s.inst.Location)
 			}
@@ -1205,7 +1261,7 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 	rec := buildtrace.From(ctx)
 	stepKey := digestString(parts...)
 	endJoin := rec.Span("join")
-	shared, found, end, err := b.group.join(ctx, stepKey)
+	shared, found, end, err := b.group.join(ctx, stepKey, b.usable)
 	endJoin()
 	if err != nil {
 		return false, err
@@ -1234,6 +1290,13 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 			}
 			return nil
 		}
+		// COPY --link's layer is made without those below it.
+		onHost := step.Build != nil && len(pending) == 0
+		if !onHost {
+			if err := b.need(ctx, append(slices.Clone(step.Layers), mountLayers(step.Run)...)); err != nil {
+				return false, err
+			}
+		}
 		if step.Prepare != nil {
 			end := rec.Span("prepare")
 			err := step.Prepare(ctx)
@@ -1243,7 +1306,7 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 			}
 		}
 		var l Layer
-		if step.Build != nil && len(pending) == 0 {
+		if onHost {
 			l, err = step.Build(ctx)
 		} else {
 			var release func()
@@ -1257,15 +1320,14 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 			return false, err
 		}
 		created := b.now().UTC()
-		if hit && entry.DiffID == l.DiffID {
+		if entry.DiffID == l.DiffID && !entry.Created.IsZero() {
 			created = entry.Created // the same layer as before keeps its time
 		}
 		entry = buildcache.Entry{Key: stepKey, CreatedBy: msg, DiffID: l.DiffID, Created: created}
 	}
 	cached = hit && !b.o.NoCache
-	entry.Used = b.now().UTC()
 	endPut := rec.Span("cache-put")
-	err = b.cache.Put(entry)
+	err = b.keep(entry)
 	endPut()
 	if err != nil {
 		return false, err
@@ -1274,17 +1336,9 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 	return cached, nil
 }
 
-// cachedStep is the cache's entry for key, if the store has its layer.
-func (b *builder) cachedStep(key string) (buildcache.Entry, bool) {
-	e, ok := b.cache.Get(key)
-	if ok && e.DiffID != "" && !b.w.HasLayer(e.DiffID) {
-		return e, false
-	}
-	return e, ok
-}
-
 // addLayer adds the layer entry made to s.
 func (b *builder) addLayer(s *stage, msg string, e buildcache.Entry) {
+	b.took(e)
 	created := e.Created
 	h := ocispecs.History{CreatedBy: msg, Comment: historyComment, Created: &created}
 	if e.DiffID == "" {

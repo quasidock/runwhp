@@ -18,6 +18,9 @@ type Group struct {
 
 	mu    sync.Mutex
 	steps map[string]*groupStep // by key: under way, or done
+	// fetching holds a chan struct{} for each layer a build fetches, or
+	// has fetched, from a CacheSource, by diff ID.
+	fetching sync.Map
 }
 
 // groupStep is a step a build of the group runs, or ran.
@@ -46,8 +49,8 @@ func (g *Group) Close() error { return g.pool.close() }
 // join finds the step of key in the group. One done, or once done if it is
 // under way, gives its entry. Otherwise the step is the caller's to run,
 // and end tells how it went; another that waited then runs one that failed
-// itself.
-func (g *Group) join(ctx context.Context, key string) (entry buildcache.Entry, found bool, end func(e buildcache.Entry, ok bool), err error) {
+// itself, as it does one whose entry is not usable to it.
+func (g *Group) join(ctx context.Context, key string, usable func(buildcache.Entry) bool) (entry buildcache.Entry, found bool, end func(e buildcache.Entry, ok bool), err error) {
 	for {
 		g.mu.Lock()
 		s := g.steps[key]
@@ -58,7 +61,7 @@ func (g *Group) join(ctx context.Context, key string) (entry buildcache.Entry, f
 			return entry, false, func(e buildcache.Entry, ok bool) {
 				g.mu.Lock()
 				s.entry, s.ok = e, ok
-				if !ok {
+				if !ok && g.steps[key] == s {
 					delete(g.steps, key)
 				}
 				g.mu.Unlock()
@@ -68,11 +71,27 @@ func (g *Group) join(ctx context.Context, key string) (entry buildcache.Entry, f
 		g.mu.Unlock()
 		select {
 		case <-s.done:
-			if s.ok {
+			if s.ok && usable(s.entry) {
 				return s.entry, true, nil, nil
 			}
+			g.mu.Lock()
+			if g.steps[key] == s {
+				delete(g.steps, key)
+			}
+			g.mu.Unlock()
 		case <-ctx.Done():
 			return entry, false, nil, ctx.Err()
+		}
+	}
+}
+
+// forget has the group run again the steps done whose entries drop picks.
+func (g *Group) forget(drop func(buildcache.Entry) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for key, s := range g.steps {
+		if s.ok && drop(s.entry) {
+			delete(g.steps, key)
 		}
 	}
 }

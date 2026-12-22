@@ -240,7 +240,7 @@ func (b *builder) dispatchCopy(ctx context.Context, s *stage, c copyCmd) (err er
 		srcKey = "stage:" + c.from.key
 		sourceLayers = layersOf(c.from.img)
 	case c.fromImage != "":
-		id, raw, err := b.w.Image(ctx, c.fromImage, s.platform)
+		id, raw, err := b.w.Image(ctx, c.fromImage, s.platform, b.lazy())
 		if err != nil {
 			return err
 		}
@@ -318,6 +318,9 @@ func (b *builder) dispatchCopy(ctx context.Context, s *stage, c copyCmd) (err er
 			}
 		}()
 		step.Prepare = func(ctx context.Context) error {
+			if err := b.need(ctx, sourceLayers); err != nil {
+				return err
+			}
 			if w, ok := b.pool.tryGet(ctx); ok {
 				live := openLive(ctx, w, sourceLayers)
 				fsys = live

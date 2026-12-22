@@ -52,6 +52,11 @@ type VM struct {
 	Spawn func(ctx context.Context) (GuestHost, error)
 
 	host GuestHost // where the guests boot; nil for this process
+
+	// pending are the images Image left without layers, by reference and
+	// platform, under pendingMu.
+	pending   map[string]*image.Pending
+	pendingMu sync.Mutex
 }
 
 // GuestHost boots a VM's guests in a process of its own: a process runs
@@ -93,9 +98,8 @@ func (v *VM) Fork(ctx context.Context) (Worker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("starting a build worker: %w", err)
 	}
-	w := *v
-	w.host = h
-	return &w, nil
+	return &VM{Root: v.Root, Images: v.Images, Policy: v.Policy, Memory: v.Memory, CPUs: v.CPUs, StorageSize: v.StorageSize,
+		Kernel: v.Kernel, Debug: v.Debug, Spawn: v.Spawn, host: h}, nil
 }
 
 // Close ends a forked VM's worker process.
@@ -106,19 +110,29 @@ func (v *VM) Close() error {
 	return nil
 }
 
-// pulling holds a *sync.Mutex for each image and platform builds of this
+// pulling holds a chan struct{} for each image and platform builds of this
 // process have asked for, by store: builds at once pull it once.
 var pulling sync.Map
 
+func (v *VM) lockImage(ctx context.Context, key string) (release func(), err error) {
+	return lockIn(ctx, &pulling, v.Root+"|"+key)
+}
+
 // Image is Worker's: the tag's image, if it is of platform p; else a base
 // record of p's, so that the tag stays as it is.
-func (v *VM) Image(ctx context.Context, ref string, p ocispecs.Platform) (string, []byte, error) {
-	m, _ := pulling.LoadOrStore(v.Root+"|"+ref+"|"+platform.Format(p), &sync.Mutex{})
-	m.(*sync.Mutex).Lock()
-	img, err := v.Images.EnsureBase(ctx, ref, v.Policy, p)
-	m.(*sync.Mutex).Unlock()
+func (v *VM) Image(ctx context.Context, ref string, p ocispecs.Platform, lazy bool) (string, []byte, error) {
+	key := ref + "|" + platform.Format(p)
+	release, err := v.lockImage(ctx, key)
 	if err != nil {
 		return "", nil, err
+	}
+	img, pending, err := v.base(ctx, key, ref, p, lazy)
+	release()
+	if err != nil {
+		return "", nil, err
+	}
+	if pending != nil {
+		return img.ID(), img.Config, nil
 	}
 	raw, err := v.Images.RawConfig(img)
 	if errors.Is(err, image.ErrNoBlob) {
@@ -130,6 +144,61 @@ func (v *VM) Image(ctx context.Context, ref string, p ocispecs.Platform) (string
 		return "", nil, err
 	}
 	return img.ID(), raw, nil
+}
+
+// base is the image Image returns, and if it is to be completed, that.
+func (v *VM) base(ctx context.Context, key, ref string, p ocispecs.Platform, lazy bool) (*image.Image, *image.Pending, error) {
+	if !lazy {
+		img, err := v.Images.EnsureBase(ctx, ref, v.Policy, p)
+		return img, nil, err
+	}
+	v.pendingMu.Lock()
+	pending := v.pending[key]
+	v.pendingMu.Unlock()
+	if pending != nil {
+		return pending.Image, pending, nil
+	}
+	img, pending, err := v.Images.ResolveBase(ctx, ref, v.Policy, p)
+	if err != nil || pending == nil {
+		return img, nil, err
+	}
+	v.pendingMu.Lock()
+	defer v.pendingMu.Unlock()
+	if v.pending == nil {
+		v.pending = map[string]*image.Pending{}
+	}
+	v.pending[key] = pending
+	return img, pending, nil
+}
+
+// Need is Worker's: it completes the pull of each image with a layer among
+// diffIDs, with its other layers, as an image is in the store whole.
+func (v *VM) Need(ctx context.Context, diffIDs []string) error {
+	type image struct {
+		key string
+		p   interface{ Complete(context.Context) error }
+	}
+	var pull []image
+	v.pendingMu.Lock()
+	for key, p := range v.pending {
+		layers, err := p.Layers()
+		if err == nil && slices.ContainsFunc(layers, func(d string) bool { return slices.Contains(diffIDs, d) }) {
+			pull = append(pull, image{key, p})
+		}
+	}
+	v.pendingMu.Unlock()
+	for _, i := range pull {
+		release, err := v.lockImage(ctx, i.key)
+		if err != nil {
+			return err
+		}
+		err = i.p.Complete(ctx)
+		release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // HasLayer is Worker's.

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -180,6 +181,10 @@ type fakeWorker struct {
 	source *fakeRoot
 	// asked are Image's calls.
 	asked []string
+	// pulls are the images whose layers a lazy Image left to Need, and
+	// needed those Need fetched, by reference.
+	pulls  map[string][]string
+	needed []string
 }
 
 func newFakeWorker() *fakeWorker {
@@ -202,7 +207,7 @@ func newFakeWorker() *fakeWorker {
 
 // Image serves ref's image of platform p: one added as ref@P, else ref's if
 // it is of p. Each call is recorded in asked, as "ref P".
-func (w *fakeWorker) Image(_ context.Context, ref string, p ocispecs.Platform) (string, []byte, error) {
+func (w *fakeWorker) Image(_ context.Context, ref string, p ocispecs.Platform, lazy bool) (string, []byte, error) {
 	w.mu.Lock()
 	w.asked = append(w.asked, ref+" "+platform.Format(p))
 	w.mu.Unlock()
@@ -216,9 +221,41 @@ func (w *fakeWorker) Image(_ context.Context, ref string, p ocispecs.Platform) (
 	if !ok {
 		return "", nil, fmt.Errorf("%s: no such image", ref)
 	}
+	w.mu.Lock()
+	for _, d := range img.RootFS.DiffIDs {
+		if w.layers[d.String()] {
+			continue
+		}
+		if !lazy {
+			w.layers[d.String()] = true
+			continue
+		}
+		if w.pulls == nil {
+			w.pulls = map[string][]string{}
+		}
+		if !slices.Contains(w.pulls[ref], d.String()) {
+			w.pulls[ref] = append(w.pulls[ref], d.String())
+		}
+	}
+	w.mu.Unlock()
 	raw, _ := json.Marshal(img)
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:]), raw, nil
+}
+
+func (w *fakeWorker) Need(_ context.Context, diffIDs []string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for ref, layers := range w.pulls {
+		if !slices.ContainsFunc(layers, func(d string) bool { return slices.Contains(diffIDs, d) }) {
+			continue
+		}
+		for _, d := range layers {
+			w.layers[d] = true
+		}
+		w.needed = append(w.needed, ref)
+	}
+	return nil
 }
 
 func (w *fakeWorker) HasLayer(d string) bool {
@@ -228,6 +265,11 @@ func (w *fakeWorker) HasLayer(d string) bool {
 }
 
 func (w *fakeWorker) Step(ctx context.Context, s *Step) (Layer, error) {
+	for _, d := range append(slices.Clone(s.Layers), mountLayers(s.Run)...) {
+		if !w.HasLayer(d) {
+			return Layer{}, fmt.Errorf("the store has no layer %s for the step", d)
+		}
+	}
 	r := newFakeRoot()
 	if s.Fill != nil {
 		if err := s.Fill(ctx, r); err != nil {
@@ -257,7 +299,12 @@ func (w *fakeWorker) Step(ctx context.Context, s *Step) (Layer, error) {
 	return Layer{DiffID: d}, nil
 }
 
-func (w *fakeWorker) Open(context.Context, []string) (SourceRoot, error) {
+func (w *fakeWorker) Open(_ context.Context, layers []string) (SourceRoot, error) {
+	for _, d := range layers {
+		if !w.HasLayer(d) {
+			return nil, fmt.Errorf("the store has no layer %s to open", d)
+		}
+	}
 	if w.source == nil {
 		return newFakeRoot(), nil
 	}

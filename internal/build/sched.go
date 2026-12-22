@@ -297,7 +297,18 @@ func (b *builder) leasePrivate(m *Mount) (func(), error) {
 // leaseSeeded holds a volume of the build's own, which only its stages
 // share.
 func (b *builder) leaseSeeded(ctx context.Context, id string) (func(), error) {
-	v, _ := b.seededHeld.LoadOrStore(id, make(chan struct{}, 1))
+	return lockIn(ctx, &b.seededHeld, id)
+}
+
+// lockLayer holds the layer diffID against the group's other fetches of it
+// until release is called.
+func (g *Group) lockLayer(ctx context.Context, diffID string) (release func(), err error) {
+	return lockIn(ctx, &g.fetching, diffID)
+}
+
+// lockIn holds key's lock in m, a chan struct{}, waiting until ctx ends.
+func lockIn(ctx context.Context, m *sync.Map, key string) (release func(), err error) {
+	v, _ := m.LoadOrStore(key, make(chan struct{}, 1))
 	held := v.(chan struct{})
 	select {
 	case held <- struct{}{}:

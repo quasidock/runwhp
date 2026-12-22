@@ -2,6 +2,7 @@ package build
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -125,7 +126,11 @@ func (v *Vertex) end(err error, cached bool) {
 		v.buf = nil
 	}
 	v.mu.Unlock()
+	var lost *lostLayers
 	switch {
+	case errors.As(err, &lost):
+		// Not the build's end: it starts over.
+		fmt.Fprintf(v.p.w, "#%d CANCELED\n\n", v.n)
 	case err != nil:
 		fmt.Fprintf(v.p.w, "#%d ERROR: %v\n", v.n, err)
 		fmt.Fprintf(v.p.w, "------\n > %s:\n", v.name)

@@ -295,7 +295,7 @@ func (b *builder) mountSource(ctx context.Context, src fromSource, source string
 	case src.stage != nil:
 		return Mount{Kind: "layers", Source: p, Layers: layersOf(src.stage.img), ReadOnly: readOnly}, "stage:" + src.stage.key, nil
 	case src.image != "":
-		id, raw, err := b.w.Image(ctx, src.image, plat)
+		id, raw, err := b.w.Image(ctx, src.image, plat, b.lazy())
 		if err != nil {
 			return Mount{}, "", err
 		}
