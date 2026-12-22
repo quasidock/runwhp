@@ -20,8 +20,8 @@ type Pin struct {
 // move this to it.
 var Default = Pin{
 	Repository: "ghcr.io/quasidock/runwhp-kernel",
-	Tag:        "6.18.64-5",
-	Digest:     "sha256:0242b2b07b0ed0f2aa9096532614c4e468f9182747ae0775850a192e28664aec",
+	Tag:        "6.18.64-6",
+	Digest:     "sha256:be0507945364e443b0a577f51f848694025b7eccbc9af3ee3f90102f6482a833",
 }
 
 func (p Pin) String() string { return p.Tag }
