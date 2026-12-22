@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/netip"
 	"runtime"
@@ -1118,7 +1119,10 @@ func (s *apiServer) getContainerLogs(w http.ResponseWriter, r *http.Request) err
 	if f.Until, err = apiTime(q.Get("until"), now); err != nil {
 		return err
 	}
-	files, _ := container.LogFiles(c.Dir())
+	files, err := container.LogFiles(c.Dir())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	if len(files) == 0 && !c.Config.KeepsLog() {
 		return badRequest("configured logging driver does not support reading")
 	}

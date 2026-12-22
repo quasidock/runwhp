@@ -24,7 +24,8 @@ type LogFile struct {
 	Partial byte   // the streams it starts in the middle of a line of
 }
 
-// LogFiles lists the files of the log in dir, oldest first.
+// LogFiles lists the files of the log in dir, oldest first. It fails if one
+// cannot be read, rather than leave its lines out.
 func LogFiles(dir string) ([]LogFile, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -37,9 +38,12 @@ func LogFiles(dir string) ([]LogFile, error) {
 			continue
 		}
 		lf := LogFile{Path: filepath.Join(dir, e.Name()), N: n}
-		f, err := OpenShared(lf.Path)
-		if err != nil {
+		f, err := openLogFile(lf.Path)
+		if errors.Is(err, os.ErrNotExist) {
 			continue // rotated away meanwhile
+		}
+		if err != nil {
+			return nil, err
 		}
 		h, err := readLogHeader(f)
 		f.Close()
@@ -171,7 +175,11 @@ func (r *LogReader) openNext() (bool, error) {
 		return false, err
 	}
 	for _, lf := range files {
-		if r.open(lf) {
+		ok, err := r.open(lf)
+		if err != nil {
+			return false, err
+		}
+		if ok {
 			r.started, r.skip = true, lf.Partial
 			return true, nil
 		}
@@ -184,7 +192,10 @@ func (r *LogReader) openNext() (bool, error) {
 func (r *LogReader) openAfter() (bool, error) {
 	files, err := LogFiles(r.dir)
 	if err != nil {
-		return false, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
 	}
 	var next *LogFile
 	for i := range files {
@@ -200,8 +211,8 @@ func (r *LogReader) openAfter() (bool, error) {
 		return false, nil
 	}
 	old, prevGen, prevVersion := r.f, r.gen, r.version
-	if !r.open(*next) {
-		return false, nil
+	if ok, err := r.open(*next); err != nil || !ok {
+		return false, err
 	}
 	if prevVersion == 2 && next.Gen > prevGen+1 {
 		// The files between are gone, and with them the start of any line
@@ -213,26 +224,30 @@ func (r *LogReader) openAfter() (bool, error) {
 	return true, nil
 }
 
-// open opens lf and reads past its header.
-func (r *LogReader) open(lf LogFile) bool {
-	f, err := OpenShared(lf.Path)
+// open opens lf and reads past its header. It reports whether lf was still
+// there.
+func (r *LogReader) open(lf LogFile) (bool, error) {
+	f, err := openLogFile(lf.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	h, err := readLogHeader(f)
 	if err != nil || h.Gen != lf.Gen || h.Version != lf.Version {
 		// Rotated and replaced since it was listed.
 		f.Close()
-		return false
+		return false, nil
 	}
 	if h.Version == 2 {
 		if _, err := f.Seek(int64(logHeaderSize), io.SeekStart); err != nil {
 			f.Close()
-			return false
+			return false, err
 		}
 	}
 	r.f, r.version, r.gen, r.ended, r.buf = f, h.Version, h.Gen, false, r.buf[:0]
-	return true
+	return true, nil
 }
 
 // frame reads one whole frame from the current file, keeping one cut

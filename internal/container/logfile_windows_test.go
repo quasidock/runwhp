@@ -4,6 +4,7 @@ package container
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,7 +12,55 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+// hold opens a file as a program that shares it with nobody does, until the
+// function it returns is called.
+func hold(t *testing.T, path string) func() {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() { windows.CloseHandle(h) }
+}
+
+// TestLogHeld: a log another program holds is waited for, and one it keeps
+// is an error, never a log without lines.
+func TestLogHeld(t *testing.T) {
+	dir := testRoot(t)
+	w := openTestLog(t, dir, LogOptions{}, newFakeClock())
+	w.Stream(Stdout).Write([]byte("a\n"))
+	w.Close()
+	log := filepath.Join(dir, "log")
+
+	release := hold(t, log)
+	time.AfterFunc(100*time.Millisecond, release)
+	if out, _ := printLog(t, dir, all); out != "a\n" {
+		t.Errorf("held for a moment: %q", out)
+	}
+
+	defer func(d time.Duration) { logOpenWait = d }(logOpenWait)
+	logOpenWait = 20 * time.Millisecond
+	defer hold(t, log)()
+	if files, err := LogFiles(dir); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Errorf("held throughout: %+v, %v", files, err)
+	}
+	p, err := NewLogPrinter(dir, io.Discard, io.Discard, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := p.Copy(); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Errorf("printing one held throughout: %v", err)
+	}
+}
 
 // fakeClock hands out times a millisecond apart from a fixed start.
 type fakeClock struct{ t time.Time }
