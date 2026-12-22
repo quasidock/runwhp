@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -21,12 +21,10 @@ import (
 	"github.com/quasidock/runwhp/internal/shmstream"
 )
 
-// volumeMemoryDir is where init mounts the memory it shares with the
-// runwhps of the containers it serves.
-const volumeMemoryDir = "/volmem"
-
-// volumeMemory is that memory's file system, mounted with DAX, so that a
-// file's pages are the memory itself.
+// volumeMemory is the file system of the memory init shares with the
+// runwhps of the containers it serves, with DAX, so that a file's pages are
+// the memory itself. It is mounted nowhere, so that a container whose
+// guest serves its volume sees nothing of it: dirFD is its root.
 type volumeMemory struct{ dirFD int }
 
 // sharedVolumeMemory is the memory this guest shares, once it has any.
@@ -75,18 +73,18 @@ func giveMemory(conn *sessionConn) (*memoryStream, error) {
 // readerLooks is how long a session's reader looks for the next request
 // itself before it sleeps, and the spinner's threads look for it: waking it
 // costs more than most requests take to come.
-const readerLooks = 100 * time.Microsecond
+const readerLooks = 50 * time.Microsecond
 
 // lookers counts the readers that look. All but one of the vCPUs may be
-// taken so, as the readers run at the usual priority: the others' work, and
-// the kernel's, needs one.
+// taken so, as the readers run at the usual priority: the others' work, the
+// kernel's and, in a container's guest, the container's needs one.
 var lookers atomic.Int32
 
 // Read looks for the next request a while, if few enough others do, before
 // it waits for it as the stream does.
 func (m *memoryStream) Read(p []byte) (int, error) {
 	if m.conn.spin != nil {
-		if int(lookers.Add(1)) < max(runtime.NumCPU(), 2) {
+		if int(lookers.Add(1)) < runtime.NumCPU() {
 			start := time.Now()
 			for i := 1; ; i++ {
 				if n, err := m.Buffered(); n > 0 || err != nil || m.Ended() != nil {
@@ -114,45 +112,101 @@ func (m *memoryStream) free() {
 	unix.Munmap(m.mem)
 }
 
+// findPluggedMemory finds the memory the host has put on the bus of a
+// container's guest, which init keeps for as long as the guest runs.
+func findPluggedMemory() error {
+	h := hot.Load()
+	if h == nil || h.root < 0 {
+		return errors.New("the memory to serve volumes through: the container is still starting")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.rescan(); err != nil {
+		return fmt.Errorf("the memory to serve volumes through: rescanning the bus: %w", err)
+	}
+	m, err := openVolumeMemory(h.root, "sys", "dev")
+	if err != nil {
+		return err
+	}
+	sharedVolumeMemory.Store(m)
+	return nil
+}
+
 // openVolumeMemory finds the persistent memory whose file system has
-// guestspec.VolumeMemoryLabel, once its driver has it, and mounts it.
-func openVolumeMemory() (*volumeMemory, error) {
-	dev := ""
+// guestspec.VolumeMemoryLabel, once its driver has it, and mounts it. sys
+// and dev are the guest's /sys and /dev, from the directory at.
+func openVolumeMemory(at int, sys, dev string) (*volumeMemory, error) {
+	node := -1
 	if !poll(5*time.Second, func() bool {
-		disks, _ := filepath.Glob("/sys/block/pmem*")
-		for _, d := range disks {
-			p := "/dev/" + filepath.Base(d)
-			if ext4Label(p) == guestspec.VolumeMemoryLabel {
-				dev = p
+		for _, name := range blockDevices(at, sys) {
+			if !strings.HasPrefix(name, "pmem") {
+				continue
+			}
+			fd, err := unix.Openat(at, dev+"/"+name, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+			if err != nil {
+				continue
+			}
+			if ext4Label(fd) == guestspec.VolumeMemoryLabel {
+				node = fd
 				return true
 			}
+			unix.Close(fd)
 		}
 		return false
 	}) {
-		return nil, errors.New("the guest has no memory to share: its kernel may lack virtio-pmem")
+		return nil, errors.New("the memory to serve volumes through is not there: the kernel may lack virtio-pmem")
 	}
-	if err := os.MkdirAll(volumeMemoryDir, 0o700); err != nil {
-		return nil, err
-	}
-	if err := syscall.Mount(dev, volumeMemoryDir, "ext4", syscall.MS_NODEV|syscall.MS_NOSUID|syscall.MS_NOEXEC, "dax=always"); err != nil {
-		return nil, fmt.Errorf("mounting the shared memory (%s): %w", dev, err)
-	}
-	fd, err := unix.Open(volumeMemoryDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	defer unix.Close(node)
+	fd, err := mountDetached("ext4", procFD(node), map[string]string{"dax": "always"},
+		unix.MOUNT_ATTR_NODEV|unix.MOUNT_ATTR_NOSUID|unix.MOUNT_ATTR_NOEXEC)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("mounting the memory to serve volumes through: %w", err)
 	}
 	return &volumeMemory{dirFD: fd}, nil
 }
 
-// ext4Label is the label of the ext4 file system on dev, or "".
-func ext4Label(dev string) string {
-	f, err := os.Open(dev)
+// procFD is a path that reaches what fd refers to, in init's own /proc or
+// the container's, where init is.
+func procFD(fd int) string { return "/proc/self/fd/" + strconv.Itoa(fd) }
+
+// blockDevices lists the guest's block devices, by name.
+func blockDevices(at int, sys string) []string {
+	fd, err := unix.Openat(at, sys+"/block", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return ""
+		return nil
 	}
+	f := os.NewFile(uintptr(fd), "block")
 	defer f.Close()
+	names, _ := f.Readdirnames(-1)
+	return names
+}
+
+// mountDetached mounts source, of type fstype, nowhere, and returns the
+// file system's root.
+func mountDetached(fstype, source string, options map[string]string, attrs int) (int, error) {
+	fs, err := unix.Fsopen(fstype, unix.FSOPEN_CLOEXEC)
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(fs)
+	if err := unix.FsconfigSetString(fs, "source", source); err != nil {
+		return -1, err
+	}
+	for k, v := range options {
+		if err := unix.FsconfigSetString(fs, k, v); err != nil {
+			return -1, fmt.Errorf("%s=%s: %w", k, v, err)
+		}
+	}
+	if err := unix.FsconfigCreate(fs); err != nil {
+		return -1, err
+	}
+	return unix.Fsmount(fs, unix.FSMOUNT_CLOEXEC, attrs)
+}
+
+// ext4Label is the label of the ext4 file system on the device fd, or "".
+func ext4Label(fd int) string {
 	var sb [0x88]byte
-	if _, err := f.ReadAt(sb[:], 1024); err != nil || sb[0x38] != 0x53 || sb[0x39] != 0xef {
+	if n, err := unix.Pread(fd, sb[:], 1024); n < len(sb) || err != nil || sb[0x38] != 0x53 || sb[0x39] != 0xef {
 		return ""
 	}
 	return string(bytes.TrimRight(sb[0x78:0x88], "\x00"))

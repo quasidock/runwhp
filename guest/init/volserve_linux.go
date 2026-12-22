@@ -76,7 +76,7 @@ func serveVolume(spec *guestspec.Spec, ctl *controller) error {
 
 	if spec.ServeMemory {
 		// Without it, the sessions go over vsock.
-		if m, err := openVolumeMemory(); err != nil {
+		if m, err := openVolumeMemory(unix.AT_FDCWD, "/sys", "/dev"); err != nil {
 			logf("%v", err)
 		} else {
 			sharedVolumeMemory.Store(m)

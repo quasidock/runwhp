@@ -328,6 +328,9 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 			}
 			end()
 			// Behind: the next machine need not wait on them.
+			if r := m.shared.Load(); r != nil {
+				p.afterDelete = append(p.afterDelete, func() { r.mem.Close() })
+			}
 			if len(p.afterDelete) > 0 {
 				go func() {
 					for _, f := range p.afterDelete {

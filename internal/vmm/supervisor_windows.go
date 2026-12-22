@@ -131,6 +131,11 @@ type vmBoot struct {
 	// other containers; serveMu orders the requests to serve one.
 	served  map[string]*heldServing
 	serveMu sync.Mutex
+	// shared is the memory the guest serves them through, and sharedTried
+	// whether it was asked for, both guarded by serveMu: nil then if it
+	// could not have any.
+	shared      *volumeMemoryMap
+	sharedTried bool
 	// handedOver are the volumes whose sessions the guest handed on as it
 	// ended, for their servers to take up.
 	handedOver []string

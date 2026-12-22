@@ -53,8 +53,11 @@ type ServeHeld struct {
 	Seq   uint64 `json:"seq"`
 	Index int    `json:"index"`
 	// Spin, in microseconds, is Spec.ServeSpin for the guest serving it.
-	Spin  int    `json:"spin,omitempty"`
-	Error string `json:"error,omitempty"`
+	Spin int `json:"spin,omitempty"`
+	// Memory says the guest's bus has memory to serve through, as
+	// Spec.ServeMemory does for a volume's own guest, once rescanned.
+	Memory bool   `json:"memory,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // Each connection to VolumePort or HeldVolumePort opens with a

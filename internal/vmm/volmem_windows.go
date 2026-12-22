@@ -13,6 +13,7 @@ import (
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/sharedmem"
 	"github.com/quasidock/runwhp/internal/virtio"
+	"github.com/quasidock/runwhp/internal/vm"
 	"github.com/quasidock/runwhp/internal/volume"
 	"github.com/quasidock/runwhp/internal/winpipe"
 )
@@ -71,15 +72,38 @@ func (v *volumeMemoryMap) give(c net.Conn) (*volume.SharedMemory, error) {
 		return nil, fmt.Errorf("opening process %d: %w", pid, err)
 	}
 	defer windows.CloseHandle(p)
-	var h windows.Handle
-	if err := windows.DuplicateHandle(windows.CurrentProcess(), v.mem.Handle(), p, &h, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
+	h, err := v.mem.Give(p)
+	if err != nil {
 		return nil, fmt.Errorf("sharing memory with process %d: %w", pid, err)
 	}
 	return &volume.SharedMemory{Handle: uint64(h), Total: v.mem.Size()}, nil
 }
 
+// plugVolumeMemory gives the running guest probe reaches memory to serve
+// volumes through, as a volume's own guest has from its boot, for init to
+// find as it rescans the bus.
+func plugVolumeMemory(probe *vm.Probe) (*volumeMemoryMap, error) {
+	if probe.FreeSlots() == 0 {
+		return nil, errors.New("the guest has no room for another device")
+	}
+	v, err := newVolumeMemory()
+	if err != nil {
+		return nil, err
+	}
+	if err := v.place(probe.MapShared); err != nil {
+		v.close()
+		return nil, err
+	}
+	if _, err := probe.AddDevice(v.dev); err != nil {
+		// The memory stays the machine's, with nothing to name it.
+		return nil, err
+	}
+	return v, nil
+}
+
+// close closes the memory, unless it is a machine's: then that does.
 func (v *volumeMemoryMap) close() {
-	if v != nil {
+	if v != nil && v.dev == nil {
 		v.mem.Close()
 	}
 }

@@ -52,8 +52,9 @@ func (g *guestVolumes) deliver(r *guestspec.ServeHeld) {
 // serveWait bounds how long the host waits for init to serve a volume.
 const serveWait = 20 * time.Second
 
-// serve has init serve volume i, and returns once it does.
-func (g *guestVolumes) serve(ctx context.Context, i int) error {
+// serve has init serve volume i, and returns once it does. memory says the
+// guest has been given memory to serve through.
+func (g *guestVolumes) serve(ctx context.Context, i int, memory bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.listening() {
@@ -64,7 +65,7 @@ func (g *guestVolumes) serve(ctx context.Context, i int) error {
 	default:
 	}
 	g.seq++
-	if !g.send(guestspec.Control{ServeVolume: &guestspec.ServeHeld{Seq: g.seq, Index: i, Spin: int(volumeSpin() / time.Microsecond)}}) {
+	if !g.send(guestspec.Control{ServeVolume: &guestspec.ServeHeld{Seq: g.seq, Index: i, Spin: int(volumeSpin() / time.Microsecond), Memory: memory}}) {
 		return ErrNotRunning
 	}
 	timer := time.NewTimer(serveWait)
@@ -142,8 +143,15 @@ func (s *Supervisor) serveVolume(req container.Request) container.Reply {
 	if err != nil {
 		return container.Reply{Error: err.Error()}
 	}
+	logf := func(format string, a ...any) { b.proxy.logf("volume %s: "+format, append([]any{v.Name}, a...)...) }
+	if !b.sharedTried && volume.UseMemory() && shapeOf(s.rec.Config, guestOpts{}).ownKernel() {
+		b.sharedTried = true
+		if b.shared, err = plugVolumeMemory(h.probe); err != nil {
+			logf("serving through pipes alone: %v", err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), serveWait)
-	err = h.volumes.serve(ctx, index)
+	err = h.volumes.serve(ctx, index, b.shared != nil)
 	cancel()
 	if err != nil {
 		lock.Close()
@@ -159,11 +167,10 @@ func (s *Supervisor) serveVolume(req container.Request) container.Reply {
 		lock.Close()
 		return container.Reply{Error: fmt.Sprintf("serving volume %s: %v", v.Name, err)}
 	}
-	logf := func(format string, a ...any) { b.proxy.logf("volume %s: "+format, append([]any{v.Name}, a...)...) }
 	relay := newVolumeRelay(func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return h.vsock.Dial(ctx, guestspec.HeldVolumePort(index))
 	}, logf, s.rec.Config.Debug)
-	relay.holder = cmpName(s.rec)
+	relay.holder, relay.shared = cmpName(s.rec), b.shared
 	go relay.accept(l)
 	s.mu.Lock()
 	if b.vm == nil {

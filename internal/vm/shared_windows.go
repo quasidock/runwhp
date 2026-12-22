@@ -69,8 +69,8 @@ func (m *machine) addShared(base uint64, mem *sharedmem.Memory) (uint64, error) 
 
 // MapShared places mem in the guest's physical memory, past its RAM, its
 // hot-plug region and its read-only regions, all of which must be placed
-// first, and returns its address. A guest has at most one. mem must stay
-// open until the machine has been freed; the machine does not close it.
+// first, and returns its address. A guest has at most one. Once placed, mem
+// is the machine's, which closes it when its partition has been deleted.
 func (p *Prepared) MapShared(mem *sharedmem.Memory) (gpa uint64, err error) {
 	if p.ran {
 		return 0, errors.New("the machine has run")

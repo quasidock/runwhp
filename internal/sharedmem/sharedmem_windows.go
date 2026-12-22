@@ -22,7 +22,9 @@ type Memory struct {
 	section windows.Handle
 	view    uintptr
 	size    uint64
-	once    sync.Once
+
+	mu     sync.Mutex // held as the handle is given, and closed
+	closed bool
 }
 
 const (
@@ -62,8 +64,22 @@ func Open(h windows.Handle, off, size uint64) (*Memory, error) {
 // View is where the memory is mapped in this process.
 func (m *Memory) View() uintptr { return m.view }
 
-// Handle is the memory's handle in this process.
-func (m *Memory) Handle() windows.Handle { return m.section }
+// ErrClosed means the memory was closed.
+var ErrClosed = errors.New("the shared memory is closed")
+
+// Give makes a handle to the memory for process, a handle to it that may
+// duplicate handles into it, and returns it: that process is to open the
+// memory with it, or close it.
+func (m *Memory) Give(process windows.Handle) (windows.Handle, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return 0, ErrClosed
+	}
+	var h windows.Handle
+	err := windows.DuplicateHandle(windows.CurrentProcess(), m.section, process, &h, 0, false, windows.DUPLICATE_SAME_ACCESS)
+	return h, err
+}
 
 // Size is how many bytes of it this process has mapped.
 func (m *Memory) Size() uint64 { return m.size }
@@ -88,7 +104,11 @@ func viewPointer(addr uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe
 // Close unmaps the memory and closes its handle. Nothing Bytes returned may
 // be used after it.
 func (m *Memory) Close() error {
-	var err error
-	m.once.Do(func() { err = errors.Join(windows.UnmapViewOfFile(m.view), windows.CloseHandle(m.section)) })
-	return err
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
+	m.closed = true
+	return errors.Join(windows.UnmapViewOfFile(m.view), windows.CloseHandle(m.section))
 }

@@ -72,8 +72,8 @@ func TestSharedMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(p)
-	var theirs windows.Handle
-	if err := windows.DuplicateHandle(windows.CurrentProcess(), m.Handle(), p, &theirs, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
+	theirs, err := m.Give(p)
+	if err != nil {
 		t.Fatal(err)
 	}
 	io.WriteString(in, strconv.FormatUint(uint64(theirs), 10))
@@ -83,6 +83,15 @@ func TestSharedMemory(t *testing.T) {
 	}
 	if b, err = m.Bytes(size-4096, 5); err != nil || string(b) != "world" {
 		t.Errorf("read %q, %v; want what the other process wrote", b, err)
+	}
+	if err := m.Close(); err != nil {
+		t.Error(err)
+	}
+	if _, err := m.Give(windows.CurrentProcess()); err != ErrClosed {
+		t.Errorf("a handle to memory that was closed: %v", err)
+	}
+	if err := m.Close(); err != nil {
+		t.Errorf("a second Close: %v", err)
 	}
 }
 
