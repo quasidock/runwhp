@@ -95,6 +95,12 @@ type Options struct {
 	Contexts map[string]NamedContext
 	// Progress, if set, prints BuildKit's plain progress.
 	Progress *Progress
+	// Group, if set, is what the build shares with others run at once: its
+	// workers and progress are then the group's, not Workers and Progress.
+	Group *Group
+	// Name names the build among a group's in its progress, as buildx bake
+	// names a target.
+	Name string
 	// Now is the clock; time.Now if nil.
 	Now func() time.Time
 	// TempDir is where a build spools files; the system's if empty.
@@ -269,7 +275,9 @@ type builder struct {
 	// stages may build at once.
 	usedArgs map[string]bool
 	argsMu   sync.Mutex
-	// pool lends workers to stages.
+	// group is Options.Group, or one of the build's own.
+	group *Group
+	// pool lends workers to stages: the group's.
 	pool *pool
 	// seededHeld holds a chan struct{} for each seeded cache volume, by
 	// ID: a step that mounts it fills it.
@@ -353,7 +361,65 @@ type pendingDir struct {
 
 // Build builds the image o describes.
 func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, error) {
-	b := &builder{o: o, w: w, cache: cache, now: o.Now, usedArgs: map[string]bool{}, target: hostPlatform}
+	b := newBuilder(w, cache, o)
+	target, err := b.parse()
+	if err != nil {
+		return nil, err
+	}
+	if err := b.resolve(ctx, target); err != nil {
+		return nil, b.located(err)
+	}
+	defer b.removeSeeded() // once the workers are done with them
+	if b.group == nil {
+		b.group = NewGroup(w, o.Workers, b.progress)
+		defer b.group.Close()
+	}
+	b.pool = b.group.pool
+	if err := b.dispatchAll(ctx); err != nil {
+		return nil, b.located(err)
+	}
+	raw, err := b.finish(target)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	return &Result{Config: raw, ID: "sha256:" + hex.EncodeToString(sum[:]), Warnings: b.warnings}, nil
+}
+
+// ImageRefs lists the images, as the Dockerfile names them, that a build of
+// o would take files from: its stages' bases and what COPY --from and RUN
+// --mount from= name, of the stages the target needs. Those an image's
+// ONBUILD triggers name are not known without it.
+func ImageRefs(o Options) ([]string, error) {
+	b := newBuilder(nil, nil, o)
+	if _, err := b.parse(); err != nil {
+		return nil, err
+	}
+	var out []string
+	add := func(ref string) {
+		if ref != "" && !slices.Contains(out, ref) {
+			out = append(out, ref)
+		}
+	}
+	for _, s := range b.stages {
+		if !s.reachable {
+			continue
+		}
+		if s.base == nil && s.local == nil && s.inst.BaseName != "scratch" {
+			add(s.inst.BaseName)
+		}
+		for _, c := range s.commands {
+			add(c.fromImage)
+			for _, m := range c.mounts {
+				add(m.image)
+			}
+		}
+	}
+	return out, nil
+}
+
+func newBuilder(w Worker, cache Cache, o Options) *builder {
+	b := &builder{o: o, w: w, cache: cache, group: o.Group, now: o.Now, usedArgs: map[string]bool{}, target: hostPlatform}
 	if o.Platform != nil {
 		b.target = platform.Normalize(*o.Platform)
 	}
@@ -361,9 +427,18 @@ func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, erro
 		b.now = time.Now
 	}
 	b.progress = o.Progress
+	if o.Group != nil {
+		b.progress = o.Group.progress
+	}
 	if b.progress == nil {
 		b.progress = NewProgress(nil, b.now)
 	}
+	return b
+}
+
+// parse reads the Dockerfile into stages, and returns the target.
+func (b *builder) parse() (*stage, error) {
+	o := b.o
 	if len(o.Dockerfile) == 0 {
 		return nil, errors.New("the Dockerfile cannot be empty")
 	}
@@ -396,21 +471,7 @@ func Build(ctx context.Context, w Worker, cache Cache, o Options) (*Result, erro
 	if err != nil {
 		return nil, b.located(err)
 	}
-	if err := b.resolve(ctx, target); err != nil {
-		return nil, b.located(err)
-	}
-	defer b.removeSeeded() // once the workers are done with them
-	b.pool = newPool(w, o.Workers)
-	defer b.pool.close()
-	if err := b.dispatchAll(ctx); err != nil {
-		return nil, b.located(err)
-	}
-	raw, err := b.finish(target)
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(raw)
-	return &Result{Config: raw, ID: "sha256:" + hex.EncodeToString(sum[:]), Warnings: b.warnings}, nil
+	return target, nil
 }
 
 // located words err with the Dockerfile's lines, as Docker does.
@@ -874,10 +935,16 @@ func stepName(s *stage, c command) string {
 // prefix is the step's name in progress: [stage i/n] INSTR.
 func (b *builder) prefix(s *stage, str string) string {
 	if s.cmdTotal == 0 {
+		if b.o.Name != "" {
+			return "[" + b.o.Name + "] " + str
+		}
 		return str
 	}
 	s.cmdIndex++
 	out := "["
+	if b.o.Name != "" {
+		out += b.o.Name + " "
+	}
 	if s.name != "" {
 		out += s.name + " "
 	}
@@ -1137,11 +1204,20 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 	}
 	rec := buildtrace.From(ctx)
 	stepKey := digestString(parts...)
-	endGet := rec.Span("cache-get")
-	entry, hit := b.cache.Get(stepKey)
-	if hit && entry.DiffID != "" && !b.w.HasLayer(entry.DiffID) {
-		hit = false
+	endJoin := rec.Span("join")
+	shared, found, end, err := b.group.join(ctx, stepKey)
+	endJoin()
+	if err != nil {
+		return false, err
 	}
+	if found {
+		b.addLayer(s, msg, shared)
+		return true, nil
+	}
+	var entry buildcache.Entry
+	defer func() { end(entry, err == nil) }()
+	endGet := rec.Span("cache-get")
+	entry, hit := b.cachedStep(stepKey)
 	endGet()
 	rec.Note("hit", hit && !b.o.NoCache)
 	if !hit || b.o.NoCache {
@@ -1196,6 +1272,15 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 	}
 	b.addLayer(s, msg, entry)
 	return cached, nil
+}
+
+// cachedStep is the cache's entry for key, if the store has its layer.
+func (b *builder) cachedStep(key string) (buildcache.Entry, bool) {
+	e, ok := b.cache.Get(key)
+	if ok && e.DiffID != "" && !b.w.HasLayer(e.DiffID) {
+		return e, false
+	}
+	return e, ok
 }
 
 // addLayer adds the layer entry made to s.
