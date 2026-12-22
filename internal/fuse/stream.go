@@ -715,11 +715,43 @@ func (f *Forwarder) follow(token string) {
 		f.fail(fmt.Errorf("fuse: following the session to its new server: %w", err))
 		return
 	}
+	resent, held, ok := f.release(conn)
+	if !ok {
+		return
+	}
+	f.Moves.Add(1)
+	if f.Debugf != nil {
+		f.Debugf("fuse: the session moved to its new server: %d requests sent again, %d held meanwhile", resent, held)
+	}
+}
+
+// NewForwarderLater makes a Forwarder that holds the requests it is given
+// until Open has opened its stream.
+func NewForwarderLater() *Forwarder {
+	return &Forwarder{pending: make(map[uint64]forwarded), holding: true}
+}
+
+// Open opens the stream of a Forwarder from NewForwarderLater with open,
+// and sends it the requests held meanwhile. If open fails, so does the
+// Forwarder.
+func (f *Forwarder) Open(open func() (io.ReadWriteCloser, error)) {
+	conn, err := open()
+	if err != nil {
+		f.fail(fmt.Errorf("fuse: connecting to the server: %w", err))
+		return
+	}
+	f.release(conn)
+}
+
+// release has f, which holds its requests, forward over conn from then on,
+// and sends it every request waiting for a reply, then those held. It
+// reports how many of each there were, and whether f had not failed.
+func (f *Forwarder) release(conn io.ReadWriteCloser) (resent, held int, ok bool) {
 	f.mu.Lock()
 	if f.failed != nil {
 		f.mu.Unlock()
 		conn.Close()
-		return
+		return 0, 0, false
 	}
 	// Those waiting that were sent to the old server go first, in the
 	// order they came, which their uniques give; then those held.
@@ -744,7 +776,7 @@ func (f *Forwarder) follow(token string) {
 	f.start(conn)
 	cw, gen := f.cw, f.gen
 	f.mu.Unlock()
-	resent, held := len(frames), 0
+	resent = len(frames)
 	for {
 		for _, fr := range frames {
 			cw.send(fr)
@@ -763,10 +795,7 @@ func (f *Forwarder) follow(token string) {
 		f.mu.Unlock()
 		held += len(frames)
 	}
-	f.Moves.Add(1)
-	if f.Debugf != nil {
-		f.Debugf("fuse: the session moved to its new server: %d requests sent again, %d held meanwhile", resent, held)
-	}
+	return resent, held, true
 }
 
 // writeFailed is called once a write to the stream cw writes has failed.
@@ -805,8 +834,10 @@ func (f *Forwarder) fail(err error) {
 		f.Logf("fuse: forwarding ended, %d requests waiting: %v", len(pending), err)
 	}
 	TraceFlush()
-	cw.stop()
-	conn.Close()
+	if cw != nil { // else its stream was never opened
+		cw.stop()
+		conn.Close()
+	}
 	for unique, p := range pending {
 		f.Failed.Add(1)
 		p.done(errorReply(p.reply, unique, EIO))

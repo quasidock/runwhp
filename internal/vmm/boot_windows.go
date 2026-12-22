@@ -843,7 +843,13 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 					return nil, err
 				}
 			}
-			fwd := fuse.NewForwarder(conn)
+			var fwd *fuse.Forwarder
+			connecting, later := conn.(*volume.Connecting)
+			if later {
+				fwd = fuse.NewForwarderLater()
+			} else {
+				fwd = fuse.NewForwarder(conn)
+			}
 			// A session lost is rare, and worth seeing always.
 			fwd.Logf = func(format string, a ...any) {
 				errorf("volume %s: "+format, append([]any{v.Name}, a...)...)
@@ -855,6 +861,12 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 			// the volume's own server as its container ends.
 			fwd.Resume = func(token string) (io.ReadWriteCloser, error) {
 				return resumeVolume(context.Background(), root, v, cfg, token)
+			}
+			if later {
+				// Its server says where the frames go as this boot goes on.
+				go fwd.Open(func() (io.ReadWriteCloser, error) {
+					return finishVolume(context.Background(), root, v, cfg, connecting, logf)
+				})
 			}
 			s.closers = append(s.closers, func() {
 				logf("volume %s: %s", v.Name, fwd.Stats())

@@ -153,11 +153,18 @@ func newToken() string {
 // serveHeld answers Control.ServeVolume.
 func serveHeld(req *guestspec.ServeHeld) guestspec.ServeHeld {
 	reply := guestspec.ServeHeld{Seq: req.Seq, Index: req.Index}
-	if req.Memory && sharedVolumeMemory.Load() == nil {
-		// Without it, the sessions go over vsock.
-		if err := findPluggedMemory(); err != nil {
-			logf("%v", err)
-		}
+	if req.Memory {
+		// The kernel takes some 10 ms to set it up, which only a session
+		// that asks for some of it waits for.
+		plugOnce.Do(func() {
+			go func() {
+				defer close(plugged)
+				// Without it, the sessions go over vsock.
+				if err := findPluggedMemory(); err != nil {
+					logf("%v", err)
+				}
+			}()
+		})
 	}
 	if err := startHeld(req.Index, time.Duration(req.Spin)*time.Microsecond); err != nil {
 		reply.Error = err.Error()

@@ -147,6 +147,29 @@ func connectVolume(ctx context.Context, root string, v *volume.Volume, cfg *cont
 	}
 }
 
+// finishVolume finishes connecting container cfg's guest to v's server or
+// holder. If that ends meanwhile, as a holder's container may, it connects
+// to the volume's own server, starting it if need be.
+func finishVolume(ctx context.Context, root string, v *volume.Volume, cfg *container.Config, p *volume.Connecting, logf func(string, ...any)) (io.ReadWriteCloser, error) {
+	for try := 0; ; try++ {
+		c, err := p.Finish()
+		if err == nil || try == 3 {
+			return c, err
+		}
+		logf("volume %s: %v; connecting again", v.Name, err)
+		if err := volume.Open(root).SetServed(v.Name, true); err != nil {
+			return nil, err
+		}
+		if c, err = connectVolume(ctx, root, v, cfg, logf); err != nil {
+			return nil, err
+		}
+		var ok bool
+		if p, ok = c.(*volume.Connecting); !ok {
+			return c, nil
+		}
+	}
+}
+
 // resumeSpawnAfter is how long a container taking up a session handed on
 // waits for the server, which the container that handed it on starts,
 // before it starts one itself.

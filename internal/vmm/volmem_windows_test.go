@@ -96,6 +96,15 @@ func TestVolumeMemory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			p, later := conn.(*volume.Connecting)
+			if want := c.serverHas && c.asks; later != want {
+				t.Errorf("the connection is to finish later: %v, want %v", later, want)
+			}
+			if later {
+				if conn, err = p.Finish(); err != nil {
+					t.Fatal(err)
+				}
+			}
 			_, mem := conn.(*volume.MemoryConn)
 			if want := c.serverHas && c.guestGives && c.asks; mem != want || <-inMemory != want {
 				t.Errorf("through memory: %v, want %v", mem, want)

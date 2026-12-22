@@ -376,7 +376,7 @@ func serveSession(vol *volfs.Volume, conn *sessionConn, hv *heldVolume) {
 	}
 	stream := sessionStream{ReadWriteCloser: conn, stop: func() { unix.Shutdown(conn.fd, unix.SHUT_RD) }}
 	if hello.Memory {
-		m, err := giveMemory(conn)
+		m, err := giveMemory(conn, hv != nil)
 		if err != nil {
 			debugf("a session's memory: %v", err)
 			return

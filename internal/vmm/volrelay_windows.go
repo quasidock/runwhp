@@ -210,16 +210,7 @@ func (r *volumeRelay) connect(c net.Conn, req volume.ServerRequest, resume strin
 		}
 	}
 	hello, _ := json.Marshal(guestspec.SessionHello{Resume: resume, Memory: rep.Memory != nil})
-	if _, err = gc.Write(append(hello, '\n')); err == nil && rep.Memory != nil {
-		var m guestspec.SessionMemory
-		if err = readJSONLine(gc, &m); err == nil {
-			if m.Error != "" {
-				r.logf("container %s's requests go through a pipe: %s", id, m.Error)
-			}
-			rep.Memory.Offset, rep.Memory.Size = m.Offset, m.Size
-		}
-	}
-	if err != nil {
+	if _, err = gc.Write(append(hello, '\n')); err != nil {
 		r.logf("connecting container %s to the guest: %v", id, err)
 		rep.OK, rep.Error = false, err.Error()
 		volume.WriteReply(c, rep)
@@ -228,11 +219,25 @@ func (r *volumeRelay) connect(c net.Conn, req volume.ServerRequest, resume strin
 	if err := volume.WriteReply(c, rep); err != nil {
 		return
 	}
-	if r.debug {
-		how := "a pipe"
-		if rep.Memory != nil && rep.Memory.Size > 0 {
+	how := "a pipe"
+	if rep.Memory != nil {
+		var m guestspec.SessionMemory
+		if err := readJSONLine(gc, &m); err != nil {
+			r.logf("container %s: the guest gave its session no memory: %v", id, err)
+			return
+		}
+		if m.Error != "" {
+			r.logf("container %s's requests go through a pipe: %s", id, m.Error)
+		}
+		if m.Size > 0 {
 			how = "shared memory"
 		}
+		line, _ := json.Marshal(volume.MemoryPart{Offset: m.Offset, Size: m.Size})
+		if _, err := c.Write(append(line, '\n')); err != nil {
+			return
+		}
+	}
+	if r.debug {
 		r.logf("container %s connected, through %s", id, how)
 	}
 	done := make(chan struct{}, 2)

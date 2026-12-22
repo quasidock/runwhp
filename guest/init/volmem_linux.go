@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -30,6 +31,13 @@ type volumeMemory struct{ dirFD int }
 // sharedVolumeMemory is the memory this guest shares, once it has any.
 var sharedVolumeMemory atomic.Pointer[volumeMemory]
 
+// plugged is closed once init has looked for the memory the host plugged
+// into a container's guest, which plugOnce has it do once.
+var (
+	plugOnce sync.Once
+	plugged  = make(chan struct{})
+)
+
 // memoryStream is a session's stream through the shared memory.
 type memoryStream struct {
 	*shmstream.Stream
@@ -39,8 +47,12 @@ type memoryStream struct {
 
 // giveMemory answers a session's hello that asks for memory, on conn, and
 // returns the stream through it, or nil if there is none to give and conn
-// carries the frames.
-func giveMemory(conn *sessionConn) (*memoryStream, error) {
+// carries the frames. held says a container's guest serves the session,
+// whose memory may still be on its way.
+func giveMemory(conn *sessionConn, held bool) (*memoryStream, error) {
+	if held {
+		<-plugged
+	}
 	var reply guestspec.SessionMemory
 	var mem []byte
 	err := errors.New("the guest shares no memory")

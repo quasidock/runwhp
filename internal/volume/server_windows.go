@@ -67,12 +67,16 @@ type ServerRequest struct {
 const MemoryVersion = 1
 
 // SharedMemory is memory a server shares with a client: Handle, a handle of
-// the client's own process, which is the client's to close, to Total bytes,
-// of which the client's stream has those shmstream.Size takes at Offset. No
-// Size means the server's guest gave none, and the pipe carries the frames.
+// the client's own process, which is the client's to close, to Total bytes.
 type SharedMemory struct {
 	Handle uint64 `json:"handle"`
 	Total  uint64 `json:"total"`
+}
+
+// MemoryPart is the part of a SharedMemory that is one client's stream's:
+// Size bytes, those shmstream.Size takes, at Offset. No Size means the
+// server's guest gave none, and the pipe carries the frames.
+type MemoryPart struct {
 	Offset uint64 `json:"offset,omitempty"`
 	Size   uint64 `json:"size,omitempty"`
 }
@@ -94,7 +98,10 @@ type ServerReply struct {
 	// volume, as its VM has the disk, if not a server of the volume's own.
 	Holder string `json:"holder,omitempty"`
 	// Memory, answering a request with Memory, is the memory the frames
-	// go through; the connection then only wakes a side that sleeps.
+	// go through; the connection then only wakes a side that sleeps. Where
+	// in it comes in a line of its own, a MemoryPart, once the server's
+	// guest has said: that may take a while, which the client need not
+	// wait out before it goes on.
 	Memory *SharedMemory `json:"memory,omitempty"`
 }
 
@@ -212,6 +219,8 @@ func WriteReply(w io.Writer, rep ServerReply) error {
 // The connection is a winpipe one: its reads wait for the pipe on the
 // thread that reads, rather than through go-winio's completion port and a
 // goroutine, which made each request wait on two more hand-offs.
+//
+// It may be a *Connecting, whose frames cannot go yet.
 func (v *Volume) Connect(ctx context.Context, id string) (io.ReadWriteCloser, error) {
 	return v.connect(ctx, ServerRequest{Op: OpConnect, Container: id})
 }
@@ -219,7 +228,11 @@ func (v *Volume) Connect(ctx context.Context, id string) (io.ReadWriteCloser, er
 // Resume connects container id to the volume's server, as Connect does,
 // to take up its session token, handed on to the server.
 func (v *Volume) Resume(ctx context.Context, id, token string) (io.ReadWriteCloser, error) {
-	return v.connect(ctx, ServerRequest{Op: OpResume, Container: id, Session: token})
+	c, err := v.connect(ctx, ServerRequest{Op: OpResume, Container: id, Session: token})
+	if p, ok := c.(*Connecting); ok {
+		return p.Finish()
+	}
+	return c, err
 }
 
 func (v *Volume) connect(ctx context.Context, req ServerRequest) (io.ReadWriteCloser, error) {
@@ -260,9 +273,40 @@ func (v *Volume) connect(ctx context.Context, req ServerRequest) (io.ReadWriteCl
 		return nil, fmt.Errorf("volume %s's server: %s", v.Name, rep.Error)
 	}
 	if rep.Memory != nil {
-		return openMemory(c, rep.Memory)
+		return &Connecting{c, rep.Memory}, nil
 	}
 	return c, nil
+}
+
+// Connecting is a connection to a volume's server that has taken it, and
+// has yet to say through which part of the memory its frames go. Finish,
+// or Close, must be called; nothing is read or written before.
+type Connecting struct {
+	io.ReadWriteCloser
+	mem *SharedMemory
+}
+
+// finishWait bounds how long Finish waits.
+const finishWait = 30 * time.Second
+
+// Finish waits for the server to say so, and returns the connection that
+// carries the frames.
+func (p *Connecting) Finish() (io.ReadWriteCloser, error) {
+	late := time.AfterFunc(finishWait, func() { p.ReadWriteCloser.Close() })
+	var part MemoryPart
+	err := readLine(p.ReadWriteCloser, &part)
+	late.Stop()
+	if err != nil {
+		p.Close()
+		return nil, fmt.Errorf("the volume's server gave no memory: %w", err)
+	}
+	return openMemory(p.ReadWriteCloser, p.mem, part)
+}
+
+// Close ends the connection, not finished.
+func (p *Connecting) Close() error {
+	windows.CloseHandle(windows.Handle(p.mem.Handle))
+	return p.ReadWriteCloser.Close()
 }
 
 // UseMemory says whether shared volumes' requests may go through shared
@@ -276,10 +320,10 @@ type MemoryConn struct {
 	mem *sharedmem.Memory
 }
 
-// openMemory makes the connection whose frames go through m, with c as its
-// bell, or returns c if m has no part for them. It owns both.
-func openMemory(c io.ReadWriteCloser, m *SharedMemory) (io.ReadWriteCloser, error) {
-	if m.Size == 0 {
+// openMemory makes the connection whose frames go through part of m, with
+// c as its bell, or returns c if there is no part for them. It owns both.
+func openMemory(c io.ReadWriteCloser, m *SharedMemory, part MemoryPart) (io.ReadWriteCloser, error) {
+	if part.Size == 0 {
 		windows.CloseHandle(windows.Handle(m.Handle))
 		return c, nil
 	}
@@ -289,7 +333,7 @@ func openMemory(c io.ReadWriteCloser, m *SharedMemory) (io.ReadWriteCloser, erro
 		c.Close()
 		return nil, err
 	}
-	b, err := mem.Bytes(m.Offset, m.Size)
+	b, err := mem.Bytes(part.Offset, part.Size)
 	var s *shmstream.Stream
 	if err == nil {
 		s, err = shmstream.New(b, shmstream.Client, c)

@@ -1,6 +1,7 @@
 package fuse
 
 import (
+	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -145,6 +146,57 @@ func TestPollGivesUp(t *testing.T) {
 		if errno, _ := call(t, f, lk(opSetlk, u+3, 2, LockUnlock)); errno != 0 {
 			t.Fatalf("unlock: %v", errno)
 		}
+	}
+}
+
+// TestForwarderLater holds requests until its stream opens, then has them
+// all answered, and fails them if it cannot be opened or is closed first.
+func TestForwarderLater(t *testing.T) {
+	statfs := func(f *Forwarder, n int) (reply [][]byte, got chan uint32) {
+		reply, got = [][]byte{make([]byte, 128)}, make(chan uint32, 1)
+		f.ServeAsync(withUnique(request(opStatfs, 1), uint64(n)), reply, func(n uint32) { got <- n })
+		return reply, got
+	}
+	check := func(what string, reply [][]byte, got chan uint32, want Errno) {
+		t.Helper()
+		select {
+		case <-got:
+			if e := Errno(-int32(le.Uint32(reply[0][4:]))); e != want {
+				t.Errorf("%s: errno %d, want %d", what, e, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: never answered", what)
+		}
+	}
+	f := NewForwarderLater()
+	r1, g1 := statfs(f, 1)
+	r2, g2 := statfs(f, 2)
+	f.Poll(func() bool { return false }) // nothing to look at yet: returns
+	go f.Open(func() (io.ReadWriteCloser, error) {
+		time.Sleep(10 * time.Millisecond)
+		c, s := memoryPipes(t)
+		go ServeStream(s, &Server{FS: &fakeFS{}}, nil)
+		return c, nil
+	})
+	check("held", r1, g1, 0)
+	check("held", r2, g2, 0)
+	r3, g3 := statfs(f, 3)
+	check("after", r3, g3, 0)
+	f.Close()
+
+	f = NewForwarderLater()
+	r1, g1 = statfs(f, 1)
+	f.Open(func() (io.ReadWriteCloser, error) { return nil, io.EOF })
+	check("not opened", r1, g1, EIO)
+
+	f = NewForwarderLater()
+	r1, g1 = statfs(f, 1)
+	f.Close()
+	check("closed first", r1, g1, EIO)
+	c, s := memoryPipes(t)
+	f.Open(func() (io.ReadWriteCloser, error) { return c, nil })
+	if _, err := s.Read(make([]byte, 1)); err == nil {
+		t.Error("a stream opened after Close was left open")
 	}
 }
 
