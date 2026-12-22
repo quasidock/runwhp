@@ -435,6 +435,11 @@ func (d *Blk) serve(r *blkReq) (byte, uint32) {
 	return blkUnsupported, 0
 }
 
+// Load is how many requests are out, and how many were answered.
+func (d *Blk) Load() (waiting int, answered uint64) {
+	return int(d.active.Load()), d.Requests.Load()
+}
+
 func (d *Blk) complete(r blkReq, written uint32) {
 	r.t.DoQueue(r.q, func() {
 		if r.gen != d.gen {

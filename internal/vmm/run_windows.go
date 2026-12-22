@@ -357,15 +357,7 @@ func (b *bootWatch) log() {
 	if t := b.tail.Load(); t != nil {
 		t.print(b.w)
 	}
-	buf := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) || len(buf) >= 16<<20 {
-			fmt.Fprintf(b.w, "[vmm] runwhp's goroutines:\n%s\n", buf[:n])
-			return
-		}
-		buf = make([]byte, 2*len(buf))
-	}
+	writeStacks(b.w)
 }
 
 // ring keeps the last lines of the kernel console.

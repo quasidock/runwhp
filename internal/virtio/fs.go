@@ -85,6 +85,7 @@ type Fs struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	inflight sync.WaitGroup // chains not yet returned to the driver
+	taken    atomic.Uint64  // requests counted in inflight, ever
 
 	gen int // guarded by the queues' locks; bumped by Reset
 }
@@ -176,6 +177,7 @@ func (f *Fs) NotifyDeferred(t *Transport, qi int) func() {
 			return nil
 		}
 		f.inflight.Add(len(chains))
+		f.taken.Add(uint64(len(chains)))
 		return func() {
 			if f.AsyncWait <= 0 {
 				for _, ch := range chains {
@@ -223,6 +225,7 @@ func (f *Fs) NotifyDeferred(t *Transport, qi int) func() {
 	}
 	ch := chains[first]
 	f.inflight.Add(1)
+	f.taken.Add(1)
 	return func() {
 		f.Inline.Add(1)
 		start := fstrace.Start()
@@ -290,6 +293,7 @@ func (f *Fs) take(t *Transport, qi int) []fsChain {
 // own should there be no room.
 func (f *Fs) dispatch(ch fsChain) {
 	f.inflight.Add(1)
+	f.taken.Add(1)
 	select {
 	case f.work <- ch:
 	default:
@@ -336,6 +340,17 @@ func (f *Fs) serveThen(ch fsChain, then func()) {
 	f.BytesIn.Add(uint64(len(ch.req)))
 	f.BytesOut.Add(uint64(written))
 	f.complete(ch, written)
+}
+
+// Load is how many requests are out, but for those that wait for a lock
+// some process holds, and how many were answered.
+func (f *Fs) Load() (waiting int, answered uint64) {
+	answered = f.Requests.Load() // first: a request answered since only waits less
+	waiting = int(f.taken.Load() - answered)
+	if h, ok := f.Handler.(interface{ LocksWaiting() int }); ok {
+		waiting -= h.LocksWaiting()
+	}
+	return max(waiting, 0), answered
 }
 
 func (f *Fs) complete(ch fsChain, written uint32) {

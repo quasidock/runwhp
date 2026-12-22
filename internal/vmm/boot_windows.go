@@ -494,6 +494,9 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 			}
 		}
 	}
+	if !bio.Terminal && bio.Diag != nil {
+		defer newStallWatch(bio.Diag, handles.probe).stop()
+	}
 	res, err := prep.Run(ctx, vm.Config{
 		Kernel:      guestFiles.kernel,
 		Initrd:      initrd,

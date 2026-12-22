@@ -807,6 +807,51 @@ func (p *Probe) CPUs() []string {
 	return out
 }
 
+// LongExits describes the exits a vCPU has been handling for longer than d.
+func (p *Probe) LongExits(d time.Duration) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m == nil {
+		return nil
+	}
+	now, least := whp.Ticks(), int64(d.Seconds()*float64(whp.TicksPerSecond()))
+	var out []string
+	for _, v := range p.m.cpus {
+		if at := v.live.exitAt.Load(); at != 0 && now-at > least {
+			out = append(out, fmt.Sprintf("CPU %d: in a %s exit at %#x for %.1f s", v.index, exitName(v.live.kind.Load()), v.live.addr.Load(),
+				float64(now-at)/float64(whp.TicksPerSecond())))
+		}
+	}
+	return out
+}
+
+// Load is what a device of the guest's has to do.
+type Load struct {
+	Device string
+	// Waiting is how many of the guest's requests it has out that it is to
+	// answer by itself, and Answered how many it has answered.
+	Waiting  int
+	Answered uint64
+}
+
+// Loads returns the loads of the guest's devices that count them.
+func (p *Probe) Loads() []Load {
+	p.mu.Lock()
+	m := p.m
+	p.mu.Unlock()
+	if m == nil {
+		return nil
+	}
+	var out []Load
+	for i, t := range m.transports() {
+		if d, ok := t.Device().(interface{ Load() (int, uint64) }); ok {
+			waiting, answered := d.Load()
+			out = append(out, Load{fmt.Sprintf("virtio %d (%T)", i, d), waiting, answered})
+		}
+	}
+	return out
+}
+
 // Usage reports what the guest uses, or false if it is not running.
 func (p *Probe) Usage() (Usage, bool) {
 	p.mu.Lock()

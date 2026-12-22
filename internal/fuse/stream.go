@@ -738,6 +738,20 @@ func (f *Forwarder) ServeAsync(req []byte, reply [][]byte, done func(uint32)) {
 	// or for the session's new server.
 }
 
+// LocksWaiting is how many of the requests out are for locks that others
+// hold, for as long as they like.
+func (f *Forwarder) LocksWaiting() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.pending {
+		if Opcode(p.req) == OpSetlkw {
+			n++
+		}
+	}
+	return n
+}
+
 // Serve forwards one request and waits for its reply, as virtio.FsHandler
 // asks; the device calls ServeAsync instead.
 func (f *Forwarder) Serve(req []byte, reply [][]byte) uint32 {
