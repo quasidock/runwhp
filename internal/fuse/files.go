@@ -8,8 +8,9 @@ import (
 
 // Files is a FileSystem of a few read-only files in its root, each one's
 // content made as it is opened, as the files of /proc are: their size is 0,
-// so the Server serving it needs DirectIO for reads not to stop there. One
-// open reads one content, however it is read.
+// so the Server serving it needs DirectIO for reads not to stop there, and
+// its connection OpenNotice for sendfile's and splice's. One open reads one
+// content, however it is read.
 type Files struct {
 	names   []string
 	content []func() ([]byte, error)
@@ -39,6 +40,37 @@ func NewFiles(files map[string]func() ([]byte, error)) *Files {
 	}
 	return f
 }
+
+// OpenNotice returns what to write to the connection, before the reply,
+// for a request req that opens one of a Files' files: a notification that
+// stores a byte at filesSizeHint-1 in the file's page cache, which has the
+// kernel take the file to be at least that long. DirectIO's reads go to the
+// server whatever the file's size, but sendfile and splice read through the
+// page cache, which ends at the size, 0 until then: as busybox's cat copies
+// with sendfile, it gave nothing. With the notice, they ask the server, and
+// the kernel takes its shorter answer as the file's size; the open drops
+// the stored page. For any other request it returns nil.
+func OpenNotice(req []byte) []byte {
+	if len(req) < inHeaderLen || le.Uint32(req[4:]) != opOpen {
+		return nil
+	}
+	w := &writer{}
+	w.u32(outHeaderLen + 24 + 1)
+	w.u32(notifyStore) // a notification's code, where a reply has its error
+	w.u64(0)           // and no request's unique
+	w.u64(le.Uint64(req[16:]))
+	w.u64(filesSizeHint - 1)
+	w.u32(1)
+	w.u32(0)
+	w.b = append(w.b, 0)
+	return w.b
+}
+
+// notifyStore is FUSE_NOTIFY_STORE.
+const notifyStore = 4
+
+// filesSizeHint is more than a Files' file holds.
+const filesSizeHint = 1 << 20
 
 // node is file i's node id, and file the index of a node's file, or -1.
 func node(i int) uint64 { return RootID + 1 + uint64(i) }

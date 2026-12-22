@@ -108,3 +108,27 @@ func TestFiles(t *testing.T) {
 		t.Errorf("listing from 3: %q", names)
 	}
 }
+
+// TestOpenNotice checks the notification an open of a Files' file has
+// written before its reply: FUSE_NOTIFY_STORE of one byte, for the opened
+// node, at filesSizeHint-1; and that other requests have none.
+func TestOpenNotice(t *testing.T) {
+	n := OpenNotice(request(opOpen, 7, uint32(0), uint32(0)))
+	want := &writer{}
+	want.u32(41)
+	want.u32(notifyStore)
+	want.u64(0)
+	want.u64(7)
+	want.u64(1<<20 - 1)
+	want.u32(1)
+	want.u32(0)
+	want.b = append(want.b, 0)
+	if !bytes.Equal(n, want.b) {
+		t.Errorf("notice % x\nwant   % x", n, want.b)
+	}
+	for _, req := range [][]byte{request(opRead, 7, uint64(1), uint64(0), uint32(4096)), request(opLookup, RootID, "meminfo"), request(opOpen, 7)[:20]} {
+		if n := OpenNotice(req); n != nil {
+			t.Errorf("a notice for % x", req[:8])
+		}
+	}
+}

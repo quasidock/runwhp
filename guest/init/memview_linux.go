@@ -288,6 +288,11 @@ func serveFuseDev(dev int, srv *fuse.Server) {
 			logf("reading /dev/fuse: %v", err)
 			return
 		}
+		if notice := fuse.OpenNotice(req[:n]); notice != nil {
+			if _, err := unix.Write(dev, notice); err != nil {
+				debugf("notifying /dev/fuse: %v", err)
+			}
+		}
 		m := srv.Serve(req[:n], [][]byte{reply})
 		if m == 0 {
 			continue
