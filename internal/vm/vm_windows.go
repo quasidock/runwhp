@@ -589,13 +589,17 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 		loops.Wait()
 		close(stopped)
 	}()
-	go m.cancelOnStop(ctx, stopped)
+	var canceling sync.WaitGroup
+	canceling.Go(func() { m.cancelOnStop(ctx, stopped) })
 	boottrace.Mark("vm vcpus run")
 	unpin := m.pins.pin(0, m.logf)
 	m.cpus[0].loop()
 	unpin()
 	loops.Done()
 	<-stopped
+	// A cancel once the partition is deleted writes to memory Windows has
+	// freed, which damages the process's heap: see TestTeardownHeap.
+	canceling.Wait()
 	ran = true
 	boottrace.Mark("vm stopped")
 
@@ -820,6 +824,10 @@ func (p *Probe) Usage() (Usage, bool) {
 	return u, true
 }
 
+// betweenCancels, set by tests, is called after each cancel cancelOnStop
+// makes, to hold it up as a busy host does.
+var betweenCancels func()
+
 // cancelOnStop waits until the guest is to stop, because a vCPU stopped it
 // or ctx was canceled, and then makes every vCPU's Run return until all
 // their loops have, which stopped reports. It keeps canceling, because a
@@ -837,6 +845,9 @@ func (m *machine) cancelOnStop(ctx context.Context, stopped <-chan struct{}) {
 	for {
 		for _, v := range m.cpus {
 			m.part.Cancel(v.index)
+			if betweenCancels != nil {
+				betweenCancels()
+			}
 		}
 		select {
 		case <-stopped:
