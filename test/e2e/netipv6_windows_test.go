@@ -95,12 +95,13 @@ func TestIPv6Network(t *testing.T) {
 	waitServing(t, nw, x)
 	waitServing(t, nw, y)
 	ex, ey := endpointOf(t, x, nw), endpointOf(t, y, nw)
-	if ex.GlobalIPv6Address == "" || ex.GlobalIPv6PrefixLen != 64 || ex.IPv6Gateway != gw6 || ex.IPAddress == "" || ex.IPPrefixLen != 16 {
+	if ex.GlobalIPv6Address == "" || ex.GlobalIPv6PrefixLen != 64 || ex.IPv6Gateway != gw6 || ex.IPAddress == "" ||
+		!strings.HasSuffix(j.IPAM.Config[0].Subnet, fmt.Sprint("/", ex.IPPrefixLen)) {
 		t.Fatalf("x on %s: %+v", nw, ex)
 	}
 	found := false
 	for _, c := range inspectNet6(t, nw).Containers {
-		found = found || c.Name == x && c.IPv6Address == ex.GlobalIPv6Address+"/64" && strings.HasSuffix(c.IPv4Address, "/16")
+		found = found || c.Name == x && c.IPv6Address == ex.GlobalIPv6Address+"/64" && c.IPv4Address == fmt.Sprint(ex.IPAddress, "/", ex.IPPrefixLen)
 	}
 	if !found {
 		t.Errorf("network inspect lists no %s at %s: %+v", x, ex.GlobalIPv6Address, inspectNet6(t, nw).Containers)

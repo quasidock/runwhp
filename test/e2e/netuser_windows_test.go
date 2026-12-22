@@ -5,10 +5,12 @@ package e2e
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,8 +160,8 @@ func TestUserNetworkByName(t *testing.T) {
 	waitServing(t, net, server)
 	short := stateOf(t, server).ID[:12]
 	ip := networksOf(t, server).Networks[net].IPAddress
-	if !strings.HasSuffix(ip, ".0.2") {
-		t.Errorf("first address %q", ip)
+	if want := subnetAddr(t, net, 2); ip != want {
+		t.Errorf("first address %q, want %s", ip, want)
 	}
 
 	// By name, in any case, alias, short ID, hostname, NAME.NETWORK and
@@ -262,13 +264,13 @@ func TestUserNetworkIsolation(t *testing.T) {
 func TestUserNetworkIP(t *testing.T) {
 	parallel(t)
 	net := newNetwork(t)
-	subnet := strings.TrimSuffix(networkSubnet(t, net), "0.0/16")
-	server := serving(t, "--network", net, "--ip", subnet+"7.7")
+	addr := subnetAddr(t, net, 7<<8+7)
+	server := serving(t, "--network", net, "--ip", addr)
 	waitServing(t, net, server)
-	if ip := networksOf(t, server).Networks[net].IPAddress; ip != subnet+"7.7" {
+	if ip := networksOf(t, server).Networks[net].IPAddress; ip != addr {
 		t.Errorf("address %q", ip)
 	}
-	r := run(t, "--network", net, "--ip", subnet+"7.7", alpine, "true")
+	r := run(t, "--network", net, "--ip", addr, alpine, "true")
 	if r.code != 125 || !strings.Contains(r.stderr, "already in use") {
 		t.Errorf("the same --ip: %+v", r)
 	}
@@ -288,6 +290,19 @@ func networkSubnet(t *testing.T, net string) string {
 		t.Fatalf("inspect %s: %+v", net, r)
 	}
 	return nets[0].IPAM.Config[0].Subnet
+}
+
+// subnetAddr is the n'th address of net's subnet: a /16, or a /20 of
+// 192.168.0.0/16 once other tests' networks have all of those.
+func subnetAddr(t *testing.T, net string, n uint32) string {
+	t.Helper()
+	p, err := netip.ParsePrefix(networkSubnet(t, net))
+	if err != nil || !p.Addr().Is4() || n >= 1<<(32-p.Bits()) {
+		t.Fatalf("address %d of %s: %v", n, p, err)
+	}
+	a := p.Addr().As4()
+	binary.BigEndian.PutUint32(a[:], binary.BigEndian.Uint32(a[:])+n)
+	return netip.AddrFrom4(a).String()
 }
 
 func TestUserNetworkConnect(t *testing.T) {
