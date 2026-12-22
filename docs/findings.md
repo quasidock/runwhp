@@ -2231,3 +2231,117 @@
   container has, that only waited. The open now tries once when a
   container has the disk, and a start on a held volume takes 177 ms, 10
   more than on a free one.
+- **A file system can be mounted over a container's `/proc/meminfo` from
+  outside its tree.** `fsopen("fuse")`, `fsconfig` with the `/dev/fuse`
+  descriptor, `rootmode`, `allow_other` and `default_permissions`, and
+  `fsmount` give a mount in no namespace; `open_tree(OPEN_TREE_CLONE)` of
+  its file gives a detached clone, which the container's process moves
+  onto `/proc/meminfo` with `move_mount(..., MOVE_MOUNT_F_EMPTY_PATH)`
+  after mounting its own `/proc`. 6.18 allows a source that is an
+  anonymous namespace's root. Done while init makes the root, it adds
+  0.11 ms before the root is entered and 0.05 ms at the process's start:
+  `run --rm -m 512m` took 158.0 ms against 158.2 without the view.
+- **A container's memory controller files come late.** `memory.current`
+  and `memory.stat` are not there when init makes the container's cgroup:
+  the controller is enabled when the limits are set, later. The view opens
+  them at its first read.
+- **A small FUSE file costs a few round trips a read.** An open, a 64 KiB
+  read and a close of the view took 141 us at first on one vCPU; the
+  rendering was 61 us of it, 98 allocations, and is now 3.6 us and one.
+  The kernel's FLUSH needs an ENOSYS once, after which it sends none. Now
+  36-45 us on one vCPU and about 190 on four, against 10 for a kernel
+  file: the rest is waking another vCPU, which halts when idle. The OPEN
+  must stay: without it the kernel keeps the page cache and, with no
+  direct I/O, reads a file of size 0 as empty. busybox's `read` builtin
+  reads a byte a call, 28 round trips a line.
+- **busybox's `cat` reads a FUSE file through the page cache.** It sends
+  the file with `sendfile`, which FUSE serves by splicing from the page
+  cache even with `FOPEN_DIRECT_IO`, up to the inode's size: the view,
+  whose size is 0, gave nothing, where Python's reads gave the text. Before each OPEN's reply init's server now sends a
+  `FUSE_NOTIFY_STORE` of one byte at 1 MiB - 1, which makes the inode
+  1 MiB long; the open drops the stored page, the splice asks the server,
+  and the kernel takes the server's shorter answer as the file's size.
+- **`sysinfo(2)` is the guest's.** busybox's `free` takes total, used,
+  free, shared and buffers from it, 234 MiB in a guest of a 1 GiB
+  container, and available from MemAvailable, 1023 MiB: less total than
+  available. glibc's `sysconf(_SC_PHYS_PAGES)` asks it too. procps's
+  `free` and `top` read `/proc/meminfo`.
+- **kubelet sizes its node from MemTotal, once.** A kind node whose guest
+  grows and whose `/proc/meminfo` gives `-m` has a capacity of `-m`
+  (7852Mi, the default), where iteration 53's growing node, which saw
+  745 MiB, stayed NotReady. With the view, a single-node cluster was
+  created in 14.1 s and Ready in 30.8 (medians of 3), against 13.5 and
+  28.9 for nodes with all their memory, with no pod evicted and no memory
+  pressure, and held 1187 MiB of the host's idle at 2 minutes, against
+  2683.
+- **WHP maps a file's view into a guest.** A view of a file opened for
+  read and execute, mapped `PAGE_EXECUTE_READ`, goes into the guest with
+  `WHvMapGpaRange` for read and execute: the guest reads the file, the
+  process's commit does not grow, two processes' guests share the
+  physical pages, a guest's write is a memory-access exit, and
+  `WHvAdviseGpaRange`'s populate with read access faults pages in (with
+  write access, E_ACCESSDENIED).
+- **A raw pmem namespace needs BTT or PFN.** nd_pmem's probe failed with
+  -ENXIO and said nothing: `devm_nsio_enable` is a stub returning -ENXIO
+  unless ND_CLAIM is built, which only BTT or NVDIMM_PFN select. Found
+  with a kernel printing along the probe; `CONFIG_NVDIMM_PFN=y` fixes it,
+  with device DAX off.
+- **WHP starts guests with their MTRRs off, which makes DAX uncached.**
+  With MTRR_DEF_TYPE 0, Linux's memory types make a write-back mapping of
+  anything not RAM uncached-minus, and DAX read at 53-63 MB/s. runwhp now
+  sets MTRR_DEF_TYPE to enabled and write-back (0x806) on every vCPU,
+  which cost no measurable boot time.
+- **Mapping a view into a guest costs 17 ms a GiB, and unmapping as
+  much.** Mapped whole at boot, kindest/node's 916 MiB of layers made its
+  run 35 ms slower. runwhp maps 2 MiB at a time on the guest's first
+  touch, a memory-access exit of about 80 us, and unmaps after the
+  partition is deleted, in a goroutine.
+- **Host faults cost a cold guest read 13 us a page.** Reading
+  python:3.12-slim's `/usr`, 108 MiB, took 374 ms without populating the
+  touched chunks and 120 ms with; runwhp populates, after boot, the chunks
+  the guest touched while booting, and maps and populates ahead those
+  earlier boots of the same layers touched.
+- **The page structures of DAX cost 12.5 MiB a GiB, and some boot time.**
+  The guest's kernel describes the region's pages, 64 bytes for each
+  4 KiB, as it does RAM's: a run of kindest/node committed 10-12 MiB more
+  at its peak. An image of 1.82 GiB of layers ran `true` in 164.3 ms
+  against 158.2 on the block disk; alpine in 154.5 against 155.7.
+- **A boot's RAM profile flapped with DAX.** Mapping the region moved
+  which RAM the guest touched at boot, so the RAM profile learned from one
+  run missed in the next, about 2 ms; regions of 128 MiB or more learn a
+  profile of their own, per layer layout, beside the RAM profile.
+- **Linux warns of a GPT whose backup is not at the device's end.** The
+  region is the layers' GPT rounded up to 2 MiB, so the GPT is now made
+  for the region's size.
+- **A guest's write to the region stopped it.** A privileged container
+  that made `/dev/pmem0` and wrote to it with `dd` ended with exit 125,
+  "the guest wrote to read-only memory". init sets the device read-only
+  with BLKROSET, so a write fails with EPERM, unless a privileged process
+  sets it writable again.
+- **DAX reads layers in place faster than virtio-blk, cold most of all.**
+  Reading every file of kindest/node, 898 MiB, took 0.42 s warm and
+  1.16 s with nothing of the layers in the host's cache, against 0.98 and
+  6.2 s on the block disk (iteration 55's 0.98 and 6.0), medians of 9.
+  The block disk's cold reads go at about 150 MB/s, and the view's at
+  about 800; why the block disk's are so slow is not measured.
+- **Shared pages show in working sets, not in commit.** Ten idle
+  node:22-alpine containers committed 1088 MiB together with DAX, against
+  1349 on the block disk and 1326 on iteration 55; their private working
+  sets were 704 MiB, with 101 shared, against 1215 and 16. postgres's
+  memory is its own: ten idle postgres:17-alpine committed 1768 MiB with
+  DAX, against 1746 and 1722, the page structures costing more than the
+  little the guests had cached. python:3.12-slim's committed 1243 against
+  1423 and 1416.
+- **The first arm of a memory bench measures from a lower baseline.**
+  Ten idle containers of each arm in turn, measured by Windows's
+  Available MBytes before they started and at 2 minutes, made whichever
+  arm ran first look 300-450 MiB lighter, whatever its build: its
+  baseline was that much lower, 10 s after what ran before it. Among the
+  arms after the first, iteration 55's build and the block disk took the
+  same, 1285-1345 MiB, and DAX 17-18 % less. The runwhps' private
+  working sets and the largest shared one show it without a baseline.
+- **A mapped layer cannot be deleted.** runwhp opens a layer it maps
+  with only read sharing, so a delete or rename fails, "Device or
+  resource busy" from MSYS's `rm`, rather than leaving the name to a file
+  still mapped. `rmi -f` and the prunes keep a running container's layers
+  already.

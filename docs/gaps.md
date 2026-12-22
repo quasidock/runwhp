@@ -539,17 +539,15 @@
   Docker Hub as it starts. The e2e tests turn them off and load the pause
   image from runwhp's store, so as not to run into Docker Hub's pull limit;
   a mirror in k3s's `registries.yaml` is untried.
-- Each node of a cluster is a privileged container, whose guest boots with
-  all its memory, half this machine's unless `-m` says, rather than growing
-  to it, as kubelet sizes its node by what it finds at start: an idle
-  privileged alpine holds about 239 MiB of the host's rather than 89, and
-  takes some 30 ms longer to run. What the guest frees still goes back,
-  but nothing makes it free its page cache while it works: after reading
-  1.5 GB, a privileged container held 1.76 GiB of the host's memory,
-  where one that grows held 245 MiB, until it had been idle 30 s and init
-  reclaimed the cache. So Docker in Docker, BuildKit's own builders and
-  Kubernetes' nodes hold what they read on top of the host's own cache of
-  the same files. `-m` bounds it.
+- Each node of a cluster is a privileged container, whose guest boots on
+  256 MiB and grows, as any container's does, with kubelet finding `-m` in
+  its `/proc/meminfo`. A node is plugged more only as it crosses
+  memory.high, a little under what it has, so a cluster comes up a little
+  slower than one whose nodes booted with all their memory: a single node
+  was created in 14.1 s and Ready in 30.8, against 13.5 and 28.9.
+  Pods' `/proc` is their own, and their `/proc/meminfo` the guest
+  kernel's, showing what the guest has at the moment, where Docker's show
+  the host's; so are the containers' of Docker in Docker.
 - `/version` and `/info` give the engine's version as Docker 29.9.0's,
   whose API runwhp serves, for clients that check it; runwhp's own is a
   component in `/version`.
@@ -927,11 +925,47 @@
   plugged while that is plugged. A guest that grows boots on 256 MiB; one
   on another kernel, a volume server's and a helper's boot with all their
   memory: 16 MiB for a volume server's 1 GiB.
-- In a container whose guest grows, `/proc/meminfo` and `free` show what
-  the guest has now, 256 MiB at first, not `-m`: a program that sizes
-  itself from MemTotal rather than from its cgroup's `memory.max`, which
-  is `-m`, sizes itself small. Docker's containers show the host's memory
-  instead, which is no better a guide.
+- In a container whose guest grows, `/proc/meminfo` shows `-m`, but
+  `sysinfo(2)` still gives what the guest has at the moment, 256 MiB at
+  first: busybox's `free` takes its total, used and free from it and its
+  available from `/proc/meminfo`, and so shows less total than available,
+  and glibc's `sysconf(_SC_PHYS_PAGES)`, Python's
+  `os.sysconf('SC_PHYS_PAGES')` among its callers, sizes a program small.
+  Docker's containers see the host's memory there, which is no better a
+  guide. A privileged container that unmounts the view, or mounts a
+  `/proc` of its own, sees the guest kernel's file.
+- Image layers are read from the host's page cache only on runwhp's own
+  kernel, only when they come to 2 GiB or less, and only in the
+  container's own guest: a bigger image's, and the layers of a container
+  on another's network, which its host's guest takes as a disk added
+  while it runs, are read through a disk, and each guest caches what it
+  reads of them again. `RUNWHP_LAYER_DAX=1` maps a bigger image's too,
+  whose page structures then cost each of its containers 1/64 of its
+  layers, 32 MiB for 2 GiB, for as long as it runs.
+- The guests of one image map the same physical pages of its layers, as
+  Docker's containers on Linux share one page cache, so the CPU cache
+  timing channels of shared memory, such as Flush+Reload, which memory
+  deduplication between VMs opens too, reach from one container to
+  another: a container can learn at cache-line grain what code and data
+  of the image another uses. `RUNWHP_LAYER_DAX=0` gives each guest copies
+  of its own. The host caches the layer files once either way, which
+  tells by timing only whether a block was read lately.
+- A layer file a running container maps cannot be deleted or renamed:
+  Windows refuses it, and MSYS's `rm` says "Device or resource busy".
+  runwhp keeps every layer a container uses, through `rmi -f` and the
+  prunes too, so only something outside runwhp meets this.
+- A privileged container can make `/dev/pmem0` writable again, which init
+  makes read-only, and write to the layers' memory; runwhp then stops its
+  guest, "the guest wrote to read-only memory", exit 125, rather than the
+  write failing.
+- A runwhp's commit, `HOST MEM` in `stats`, leaves out the layer pages its
+  guest maps from the host's cache, which Task Manager counts in the
+  working set of every runwhp that maps them. The host keeps them once,
+  in its file cache, and can drop them when it needs memory.
+- A container whose memory is its own gains nothing from the layers being
+  read in place, and pays for their page structures: ten idle
+  `postgres:17-alpine` containers commit 1768 MiB, against 1746 with the
+  layers on a disk.
 - A guest that grows is plugged more only as its container crosses
   memory.high, a little under what it has, and is throttled until the
   memory comes, about 0.15 s for each step of 256 MiB or a quarter of what

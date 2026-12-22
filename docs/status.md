@@ -1,5 +1,20 @@
 # Status
 
+- **Iteration 56** (2026-12-22): Memory density. A privileged container's
+  guest boots small and grows, as others' do, so Kubernetes' nodes, Docker
+  in Docker, BuildKit's own builders and systemd take only what they use:
+  an idle privileged alpine holds 92 MiB of the host's rather than 252,
+  and an idle single-node kind cluster 1110 MiB rather than 2672. A
+  container whose guest grows sees its own memory in `/proc/meminfo`,
+  MemTotal its `-m` and the rest from its cgroup, as LXCFS gives on Linux,
+  which kubelet sizes its node by. On runwhp's kernel, now 6.18.64-6, an
+  image whose layers come to 2 GiB or less is read in place from the
+  host's page cache, through virtio-pmem and ext4's DAX, so that all its
+  containers share one copy: ten idle node:22-alpine containers commit
+  18 % less, and reading every file of kindest/node takes 0.42 s rather
+  than 0.98, and 1.2 s rather than 6 when the host has none of it cached.
+  `run` and `exec` cost as before.
+  See [Iteration 56 results](#iteration-56-results).
 - **Iteration 55** (2026-12-21): Volumes. Any number of containers use
   a volume at once, as on Docker: a container started while another runs
   with the volume's disk is served the volume by that container's guest,
@@ -5774,6 +5789,126 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 56 results
+
+Iteration 56 took on memory density, as the user chose, over build
+parity, daemon and Windows loose ends and shared-volume speed. The user
+chose that privileged containers' guests grow too, and that image layers
+be shared between guests through the host's page cache, with virtio-pmem
+and ext4's DAX; that every container whose guest grows see `-m` as
+MemTotal; and that DAX be the default for images of up to 2 GiB of
+layers, with `RUNWHP_LAYER_DAX` to force it either way. Shedding a busy
+guest's cache under host pressure, volume servers and helpers that grow,
+runwhp's own footprint and free page reporting finer than 2 MiB were
+left out.
+
+- **The container's meminfo.** init mounts a FUSE file system of its
+  own, from `fsopen`, never attached in its tree, and the container's
+  process moves a clone of its file over `/proc/meminfo` after mounting
+  its `/proc`; init renders the file at each open from the guest's and the
+  container's cgroup (`memplug.Meminfo`). A container on another's
+  network gets a file of its own. The host turns it on, through
+  `guestspec.Spec.MemInfo`, for guests that grow. busybox's `cat`, which
+  reads through `sendfile`, needed the server to store a page at each
+  open, so that the kernel asks it; see [findings](findings.md).
+- **Privileged guests grow.** `vmm.Grows` is gone: every container's
+  guest on runwhp's kernel boots on 256 MiB and grows, privileged or not,
+  with memory.max at `-m` and memory.high under what the guest has, as
+  before; `update -m` works on privileged containers.
+- **Kernel 6.18.64-6** adds ZONE_DEVICE, LIBNVDIMM with PFN, pmem,
+  virtio-pmem and FS_DAX. Without PFN or BTT the raw namespace failed to
+  attach, silently. CI published it from main, and its bzImage matched
+  the local build's.
+- **Layers as memory.** `vm.Prepared.MapRegion` maps a region of file
+  views and bytes read-only past the hot-plug region: each layer file's
+  view, opened for read only, at the offset of its partition in a GPT
+  sized to the region, and the table and gaps from a buffer. Chunks of
+  2 MiB are mapped on the guest's first touch, a memory-access exit;
+  after boot runwhp populates those the guest touched, and a profile per
+  layer layout maps and populates ahead what earlier boots touched, and
+  keeps a RAM profile of its own for regions of 128 MiB or more, so that
+  the RAM profile does not flap. Views are closed after the partition is
+  deleted. runwhp sets every vCPU's MTRRs to write-back, without which
+  Linux maps DAX uncached. A `virtio.Pmem` device (ID 27) describes the
+  region; init finds `/dev/pmem0`, sets it read-only and mounts each
+  partition `dax=always,noload`, falling back to a plain mount. A write
+  that lands stops the guest with an error naming the address.
+- **Found, and fixed:**
+  - The GPT's backup header, 0x4200 bytes ending at the region's end, did
+    not start on a page, which the region's layout refused for any span:
+    only file views need page-aligned offsets now.
+  - Mapping the region moved the RAM the guest touched at boot, so the
+    RAM profile missed by a run, 2 ms; regions learn their own.
+  - A privileged write to `/dev/pmem0` stopped the guest with exit 125;
+    init sets the device read-only, and the write fails with EPERM.
+  - busybox's `cat /proc/meminfo` printed nothing in a container whose
+    guest grows; see above.
+  - nerdctl's containers had never grown: runwhp containerd hands its
+    shims the user's store's kernel by path, and vmm took a kernel named
+    by path for another one, so they booted with all their memory, the
+    bzImage decompressed each time, and without the view or DAX. The
+    pinned build is now known by its path in any store (m56-1's
+    TestNerdctlRun, in every configuration).
+  - Under the matrix's load a run failed to open a layer to map it that
+    a prune or pull held a moment; the view now retries as the block
+    disk's open does (m56-1's TestPruneRace).
+  - TestEmbeddedDNS looked for an answer in 172.16.0.0/12, and its
+    network got one of 192.168's while the matrix's parallel tests held
+    the 172 ranges (m56-2); it looks for its server's address now.
+  - TestRestarting waited for its container's second restart, which had
+    gone by when the steps before its `wait` took longer than the 2 s
+    delay and a run, under WSL's kernel in the matrix (m56-3, and m51-7);
+    it takes any later restart now.
+- **Tests.** `memplug.Meminfo`, the FUSE files and their open notice, the
+  region's layout, `virtio.Pmem`, `disk.NewGPTAligned` and its spans, the
+  DAX policy, the region profile and its pruning, in unit tests;
+  TestMemInfo and TestLayersDAX in the e2e suite, TestKernelFeatures
+  checking VIRTIO_PMEM, NVDIMM_PFN and FS_DAX, TestNerdctlRun checking
+  MemTotal and pmem0, and TestMemoryPrivileged, TestMemoryDefault,
+  TestMemoryPlugged and the tests that read MemTotal changed.
+
+Benches, `out/bench/i56.sh` against iteration 55's build; the numbers are
+in `out/bench/i56/results.txt`:
+- An idle privileged alpine holds 92 MiB of the host's at 2 minutes,
+  against 252: met. A privileged `run --rm -m 1g` takes 154.6 ms against
+  an unprivileged one's 155.2: met. After reading 1.5 GB, a privileged
+  container holds 239 MiB against 1661: met; the read took 1195 ms
+  against 835, as the guest reclaims as it reads.
+- kind with one node, its layers through DAX: created in 16.1 s and Ready
+  in 31.3, against 15.9 and 30.3, within 10 %: met; idle at 2 minutes,
+  1110 MiB of commit against 2672, 42 %: met. Three nodes: 1835 MiB
+  against 4419, 58 % lower: met (2346 on the block disk in stage 1),
+  and up 4-6 % later.
+- `run --rm` takes 153.8 ms against 154.8 with `-m 512m`, and 153.3
+  against 154.9 by default: met. `exec` took 0.7, 0.3 and -0.6 ms more
+  in the medians of three runs, 0.1 ms on average: met.
+- An image of 1.82 GiB of layers boots 6.1 ms slower with DAX than on
+  the block disk, against 15: met.
+- Ten idle node:22-alpine containers commit 1088-1106 MiB, against
+  1326-1351, 18-19 % less, over five rounds: met. The host's memory in
+  use, from Windows's Available MBytes before and at 2 minutes, is
+  17-18 % less: met. The bench measures each arm from its own baseline,
+  and the arm that ran first, whatever it was, measured from one
+  300-450 MiB lower, so iteration 55's build, first in the first three
+  rounds, read 796-905 MiB; run last, it took 1285-1323 MiB, as the
+  block disk did. postgres:17-alpine committed 1768 MiB against 1722,
+  2.7 % more, and python:3.12-slim 1243 against 1416, 12 % less:
+  recorded.
+- A `go build` of runwhp in golang:1.26 took 36 s in each arm: met; its
+  peak commit was 1012 MiB against 1045, 33 less: missed against 300,
+  as the build reads only 116 MiB of the image's layers.
+- Reading every file of kindest/node, 898 MiB, takes 0.42 s against
+  0.99 with the host's cache warm, and 1.16 s against 6.0 cold: met.
+
+The matrix ran clean three times in a row (m56-4 to m56-6), each with
+the default kernel, one vCPU, 16 vCPUs and WSL's kernel, and nerdctl in
+each: 392 tests passed and 2 skipped with runwhp's kernel, 380 and 14
+with WSL's, which skips the two new tests, and nerdctl's 7 every time.
+Runs took 365 to 411 s by default, 380 to 405 s with one vCPU, 497 to
+542 s with 16 and 412 to 425 s with WSL's kernel, against iteration 55's
+380 to 412, 380 to 384, 487 to 520 and 419 to 428 s. m56-1 to m56-3
+found the two bugs and the two test faults above.
 
 ## Iteration 55 results
 

@@ -20,14 +20,17 @@ networks, with no daemon between them. Containers are kept
 after they stop, can run in the background, and can be started again,
 stopped, signalled, attached to and run more commands in, and started
 again by Docker's restart policies, which `update` changes; they have
-Docker's capabilities, and its flags for those and for limits. runwhp's
+Docker's capabilities, and its flags for those and for limits, and see
+their own memory in `/proc/meminfo`. runwhp's
 daemon, which Windows starts at boot and logon, starts them as Docker's
 daemon does, and runs them in a logon of its own that outlives the
 user's. As Windows signs out or shuts down, they are stopped, not killed.
 Their logs carry the time of each
 line and are rotated. A container has half the
 machine's memory by default, but takes only what it uses, and gives back
-what it frees. Images, containers and volumes can be listed, measured and
+what it frees, and the containers of an image read its layers from the
+host's page cache, which keeps one copy for all of them. Images,
+containers and volumes can be listed, measured and
 pruned as Docker's can, and images tagged, imported, and saved to and
 loaded from archives Docker takes, with the same IDs. Images of other
 platforms than the host's, arm64, arm, riscv64, ppc64le and s390x, run,
@@ -203,7 +206,7 @@ A container's files:
 | `--no-healthcheck` | off | Run no healthcheck, though the image has one |
 | `--stop-signal` | the image's, else SIGTERM | The signal `stop` sends first |
 | `--stop-timeout` | `10` | Seconds `stop` and `restart` wait before SIGKILL, unless `-t` says |
-| `--privileged` | off | What Docker's `--privileged` gives that a guest of the container's own can: its cgroup at `/sys/fs/cgroup` read-write, with the cpu, cpuset, io, memory and pids controllers to delegate, as docker:dind and BuildKit use them; `/sys` read-write; and `/dev/fuse`, `/dev/net/tun` and `/dev/kmsg`; and every capability, CAP_SYS_BOOT too, with which a reboot ends the container, as in Docker. Not the guest's other devices, which are runwhp's. The guest boots with all its memory rather than growing to it, as kubelet sizes its node by the memory it finds at start; see [Memory](#memory). See **Cgroups** under [Containers](#containers) |
+| `--privileged` | off | What Docker's `--privileged` gives that a guest of the container's own can: its cgroup at `/sys/fs/cgroup` read-write, with the cpu, cpuset, io, memory and pids controllers to delegate, as docker:dind and BuildKit use them; `/sys` read-write; and `/dev/fuse`, `/dev/net/tun` and `/dev/kmsg`; and every capability, CAP_SYS_BOOT too, with which a reboot ends the container, as in Docker. Not the guest's other devices, which are runwhp's. Its guest grows as any other's, and its `/proc/meminfo` shows `-m`, by which kubelet sizes its node; see [Memory](#memory). See **Cgroups** under [Containers](#containers) |
 | `--cap-add`, `--cap-drop` | Docker's 14 capabilities | Add a capability to the container's, or take one away: `NET_ADMIN` or `ALL`, say; repeatable. See [Capabilities and limits](#capabilities-and-limits) |
 | `--security-opt` | Docker's seccomp profile | `no-new-privileges[:true\|false]` keeps setuid programs from giving privileges; `seccomp=FILE` gives a seccomp profile of Docker's format, `seccomp=unconfined` none; `systempaths=unconfined` leaves `/proc` and `/sys` unmasked and writable; repeatable |
 | `--device-cgroup-rule` | Docker's devices | `TYPE MAJOR:MINOR ACCESS`, `"c 10:229 rwm"` or `"b 7:* rw"` say: let the container make and open the devices it names; repeatable |
@@ -721,7 +724,7 @@ guest, and its CPU set is refused.
 
 **Changing them.** `update --cpus`, `update --cpuset-cpus` and `update --pids-limit` change a running or
 paused container at once, and `update --memory` one whose guest grows, on
-runwhp's own kernel and not privileged; see [Memory](#memory). More CPUs
+runwhp's own kernel; see [Memory](#memory). More CPUs
 than its VM has, and the memory of another container, change a stopped or a
 created one, and are refused for one that runs; then nothing changes, the
 restart policy included.
@@ -1449,22 +1452,69 @@ for the container's `runwhp.exe` shows what it has taken.
   refaults pages it has just lost, and at 4 MiB a second or more the guest
   grows on a crossing whatever is available, and is not counted idle.
   Once the guest has had more than half its memory available for
-  30 s, runwhp unplugs all but what it uses and a quarter more. Inside the
-  container, `/proc/meminfo` shows what the guest has now, not `-m`.
+  30 s, runwhp unplugs all but what it uses and a quarter more.
   With this machine's default of 7852 MiB, an idle alpine holds 88 MiB
   rather than 284, an idle postgres 160 rather than 437, and ten idle
-  services of a compose project 1235 MiB rather than 3317. A privileged
-  container's guest, a guest on another kernel, a volume server's and a
-  helper's boot with all their memory, as does every guest with
-  `RUNWHP_VIRTIO_MEM=0`. A privileged container is the kind that runs
-  Kubernetes, whose kubelet sizes its node by the memory it finds as it
-  starts, and an idle privileged alpine holds about 239 MiB rather than 89.
-  While it works, such a guest keeps the files it reads cached, up to all
-  its memory, until it is idle: 1.76 GiB of the host's after reading
-  1.5 GB, where a guest that grows held 245 MiB; `-m` bounds it.
-  `RUNWHP_VIRTIO_MEM=1` lets a guest on another kernel that has virtio-mem
-  grow. `update -m` changes the memory of a running container whose guest
-  grows.
+  services of a compose project 1235 MiB rather than 3317. Since
+  iteration 56 a privileged container's guest grows too, as Kubernetes'
+  nodes, Docker in Docker and BuildKit's own builders run in such
+  containers: kubelet sizes its node by the MemTotal it finds as it
+  starts, which is `-m` (see below). An idle privileged alpine holds
+  92 MiB rather than 252, and one that has read 1.5 GB 239 MiB rather
+  than 1.62 GiB, as the guest reclaims its cache as it reads rather than
+  keeping it until it is idle. A guest on another kernel, a volume
+  server's and a helper's boot with all their memory, as does every guest
+  with `RUNWHP_VIRTIO_MEM=0`. `RUNWHP_VIRTIO_MEM=1` lets a guest on
+  another kernel that has virtio-mem grow. `update -m` changes the memory
+  of a running container whose guest grows.
+- **What a container sees of its memory.** In a container whose guest
+  grows, `/proc/meminfo` shows the container's memory, not what its guest
+  has at the moment: MemTotal is `-m`; MemFree what the container's cgroup
+  does not use of it; MemAvailable that and the cgroup's page cache, less
+  shared memory, and reclaimable slab; CommitLimit half of `-m`; the
+  cache, LRU, anonymous, mapped, Shmem, dirty, slab, stack, page table and
+  huge page lines its cgroup's `memory.stat`; Buffers and SwapCached 0;
+  and the rest the guest's, in the kernel's format. init serves the file
+  through FUSE and mounts it over the container's `/proc/meminfo`, as
+  LXCFS does on Linux, so execs see it, and `free`, `top` and kubelet
+  read it. A container on another's network sees its own `-m`, or its
+  host's without one. Programs that ask the kernel instead, through
+  `sysinfo(2)` or glibc's `sysconf(_SC_PHYS_PAGES)`, as busybox's `free`
+  does for its total, and a `/proc` mounted in the container, such as a
+  pod's, still see what the guest has; see [gaps](docs/gaps.md). Reading
+  the file takes about 40 us, against 10 for the kernel's. A guest that
+  does not grow keeps the kernel's file, which shows about `-m` already,
+  as does every guest with `RUNWHP_MEMINFO=0`.
+- **Image layers are read from the host's page cache.** On runwhp's own
+  kernel, an image whose layers come to 2 GiB or less is memory to its
+  guest rather than a disk: runwhp maps each layer file's view, read-only,
+  into a virtio-pmem device's region of the guest's physical memory, and
+  init mounts the layers with ext4's DAX, which reads them in place. So
+  every guest of an image reads the same pages of the host's file cache,
+  and none keeps a copy: ten idle `node:22-alpine` containers commit
+  1088 MiB together rather than 1349 with the layers on a disk, and take
+  about 18 % less of the host's memory, shared pages included; ten
+  `python:3.12-slim` ones commit 1243 rather than 1423; and reading every
+  file of `kindest/node` takes 0.42 s rather than 0.98, and 1.2 s rather
+  than 6.2 when the host has none of it cached. A container whose memory is its
+  own gains little or nothing: ten idle `postgres:17-alpine` commit
+  1768 MiB rather than 1746, and a `go build` of runwhp in `golang:1.26`,
+  which reads 116 MiB of the image's layers, peaks at 1012 MiB rather than
+  1034, in the same 36 s. The guest's kernel describes the region's pages
+  as it does its RAM's, in 1/64 of it, 12.5 MiB a GiB of layers, and an
+  image of 1.8 GiB starts about 6 ms later than on a disk; bigger images
+  stay disks. Windows maps the region 2 MiB at a time, as the guest first
+  touches it; after the guest boots runwhp reads in what it touched, and
+  what earlier runs of the same layers touched while booting it maps and
+  reads in ahead. The shared pages are in no runwhp's commit, which is
+  `HOST MEM` in `stats`, but they are in each one's working set in Task
+  Manager. Containers of one image so share the memory of its layers, as
+  Docker's containers share one page cache on Linux, and a container can
+  learn by cache timing what code and data of the image another uses, as
+  between VMs whose memory is deduplicated; `RUNWHP_LAYER_DAX=0` keeps
+  the layers a disk, and `1` makes them memory on any kernel that has
+  virtio-pmem and DAX. Windows refuses to delete a layer file a container
+  maps, and runwhp deletes no layer a container uses.
 - **Start-up.** Describing pages costs about 8 ms of start-up per GiB the
   guest boots with. A container with the default memory runs `true` in
   about 180 ms, one with `-m 512m` in about the same. Iteration 8, which
@@ -1485,7 +1535,8 @@ for the container's `runwhp.exe` shows what it has taken.
   container, its processors' time as a share of one (`200%` is two vCPUs
   kept busy), what its guest uses of its memory (all but what Linux counts
   as available), what its runwhp holds of this machine's (`HOST MEM`, the
-  process's commit, guest RAM included), the network and disk bytes it has
+  process's commit, guest RAM included, the layers' pages it maps from the
+  host's file cache not), the network and disk bytes it has
   moved, and its processes' threads. The guest's numbers come from
   runwhp's init, the rest from runwhp itself.
 - **An idle guest gives back its page cache.** Files a container reads or
@@ -2583,9 +2634,14 @@ privileged container, through the API:
 A single-node kind cluster is made in about 15 s and Ready in about 30,
 as on WSL's Docker on this machine (15 and 31 s), and deleted in 0.7 s
 rather than 1.3; two nodes take about 20 s and 32 s. Each node's guest
-boots with all its memory, half the machine's unless `-m` says (see
-[Memory](#memory)), and takes only what it touches; the e2e tests ask for
-5 GiB free for two nodes.
+boots on 256 MiB and grows, kubelet finding the node's memory, `-m` or
+half the machine's, in `/proc/meminfo`, and the nodes read
+`kindest/node`'s layers from the host's page cache, one copy for all of
+them (see [Memory](#memory)). Two minutes after it is Ready, an idle
+single-node cluster holds 1110 MiB of the host's commit, against 2672
+when nodes booted with all their memory, and one of three nodes
+1835 MiB, against 4419, and the clusters come up 1 to 6 % later than
+those did. The e2e tests ask for 5 GiB free for two nodes.
 
 kube-proxy, kindnet, flannel and k3s's network policies need netfilter
 matches and targets, conntrack labels, ipsets and VXLAN, which runwhp's
@@ -2634,13 +2690,16 @@ PATH or given with `--containerd`. runwhp works with neither unless asked.
 - **The spec.** nerdctl on Windows writes a Linux image's spec with
   memory and CPUs in its Windows section, destinations as Windows paths and
   no hostname but in an annotation; the shim reads it that way, and reads a
-  Linux spec, as ctr writes one, too. `--memory` sizes the guest's RAM and
-  `--cpus` counts vCPUs, rounded up, with no quota; without
-  them, runwhp's defaults apply. nerdctl on Windows sends none of its
-  Linux options: `--privileged`, `--cap-*`, `--security-opt`, `--ulimit`,
-  `--sysctl`, `--pids-limit` and `--device-cgroup-rule` reach no runtime, so a
-  container has Docker's defaults, the seccomp profile and the device cgroup
-  among them; `--read-only` does reach the shim, and holds.
+  Linux spec, as ctr writes one, too. `--memory` is the container's
+  memory, which its guest grows to and its `/proc/meminfo` shows, and its
+  layers are read from the host's page cache, as runwhp's own containers'
+  are (see [Memory](#memory)); `--cpus` counts vCPUs, rounded up, with no
+  quota; without them, runwhp's defaults apply. nerdctl on Windows sends
+  none of its Linux options: `--privileged`, `--cap-*`, `--security-opt`,
+  `--ulimit`, `--sysctl`, `--pids-limit` and `--device-cgroup-rule` reach
+  no runtime, so a container has Docker's defaults, the seccomp profile
+  and the device cgroup among them; `--read-only` does reach the shim, and
+  holds.
   `--annotation io.runwhp.privileged=true` runs a container unconfined, as
   `--privileged` would. A Linux spec, as
   ctr writes one, is followed as runc would follow it: its capabilities,
@@ -2698,7 +2757,7 @@ configuration, [`kernel/runwhp.config`](kernel/runwhp.config), applies over
 | runwhp-init | ext4, overlayfs, tmpfs with xattrs, devtmpfs, virtio block, console and network devices, IPv4, IPv6 and Unix sockets |
 | Containers | Namespaces, cgroup v2 controllers, seccomp, BPF, IPv6, 32-bit binaries, `binfmt_misc`, FUSE, TUN, veth, bridges, nftables and iptables (both over nftables and legacy) |
 | Kubernetes in containers | What kube-proxy, kindnet, flannel and k3s use, since 6.18.64-5: the iptables matches and targets they add rules with (comment, statistic, multiport, physdev, limit, pkttype, connmark, connlabel, nfacct, REDIRECT, REJECT, NFLOG, NFQUEUE, the raw table), conntrack's netlink and labels, nftables' reject, numgen, fib, queue and limit, ipsets of the hash types and their match, and VXLAN |
-| Later work | Host file sharing: virtio-fs, which bind mounts now use, and 9p, which nothing uses yet; vsock, which `runwhp exec` uses; the virtio balloon with free page reporting, which gives back the memory a guest frees; virtio-mem, memory hot-plug and compaction, for guests that boot small and grow |
+| Later work | Host file sharing: virtio-fs, which bind mounts now use, and 9p, which nothing uses yet; vsock, which `runwhp exec` uses; the virtio balloon with free page reporting, which gives back the memory a guest frees; virtio-mem, memory hot-plug and compaction, for guests that boot small and grow; since 6.18.64-6, virtio-pmem, NVDIMM regions with page structures and ext4's DAX, through which a guest reads image layers from the host's page cache |
 
 CPU vulnerability mitigations stay at upstream's defaults. The kernel is
 LZ4-compressed, which decompresses fastest. To boot sooner it has no virtual
@@ -2824,8 +2883,13 @@ bzImage.
    read-only virtio-blk disk for the image's layers, serial `layers`, whose
    bytes runwhp makes up as they are read: a GPT disk whose partition i+1
    is layer i's ext4 file, on a 1 MiB boundary, with zeros between, or with
-   `RUNWHP_LAYER_DISK=0` one disk per layer; the writable layer; and one
-   disk per named volume. Every device offers
+   `RUNWHP_LAYER_DISK=0` one disk per layer, or on runwhp's own kernel,
+   for layers of 2 GiB or less, a virtio-pmem device instead: the same
+   disk as read-only memory past the hot-plug region, each layer file's
+   view mapped where its partition starts and the table and gaps from a
+   buffer of runwhp's, 2 MiB at a time as the guest first touches it, all
+   of which init mounts with DAX (see [Memory](#memory)); the writable
+   layer; and one disk per named volume. Every device offers
    notification suppression
    (`VIRTIO_RING_F_EVENT_IDX`): the guest asks for interrupts only once it
    has taken what it had, and runwhp for notifications only once it has run
