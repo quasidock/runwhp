@@ -141,7 +141,9 @@ func TestRestartAlways(t *testing.T) {
 
 // TestRestarting checks what a container waiting to start again allows.
 func TestRestarting(t *testing.T) {
-	setEnv(t, "RUNWHP_RESTART_BACKOFF", "2s")
+	// Each delay 2 s, not doubling, so that the sleep after stop below is
+	// past the next one whatever restart it stopped.
+	setEnv(t, "RUNWHP_RESTART_BACKOFF", "2s,2s")
 	name := newName(t)
 	detached(t, "--name", name, "--restart", "always", alpine, "sh", "-c", bootCounter("exit 1"))
 	s := waitState(t, name, 30*time.Second, "restarting", func(s stateJSON) bool { return s.Status == "restarting" })
@@ -170,14 +172,16 @@ func TestRestarting(t *testing.T) {
 	// wait waits through the delay for the next run's end: by then the
 	// second boot has logged. (How much of the delay is left to wait
 	// through depends on how long the steps above took: a prune reads
-	// every image record in the store.)
+	// every image record in the store. Under load they can take longer
+	// than the delay and the second run, and wait then waits for the
+	// third.)
 	start := time.Now()
 	if r := cli(t, "wait", name); strings.TrimSpace(r.stdout) != "1" {
 		t.Errorf("wait: %+v after %v", r, time.Since(start))
 	} else if logs := cli(t, "logs", name).stdout; !strings.Contains(logs, "boot 2") {
 		t.Errorf("wait returned after %v, before the next run: logs %q", time.Since(start), logs)
 	}
-	waitState(t, name, 30*time.Second, "restarting again", func(s stateJSON) bool { return s.Status == "restarting" && s.RestartCount == 2 })
+	s = waitState(t, name, 30*time.Second, "restarting again", func(s stateJSON) bool { return s.Status == "restarting" && s.RestartCount >= 2 })
 	start = time.Now()
 	if r := cli(t, "stop", name); r.code != 0 {
 		t.Fatalf("stop: %+v", r)
@@ -186,7 +190,8 @@ func TestRestarting(t *testing.T) {
 		t.Errorf("stop took %v: %+v", time.Since(start), s)
 	}
 	time.Sleep(2500 * time.Millisecond) // past the next run's delay
-	if r := cli(t, "logs", name); strings.Contains(r.stdout, "boot 3") {
+	// Waiting to restart for the nth time, it has booted n times.
+	if r := cli(t, "logs", name); strings.Contains(r.stdout, fmt.Sprintf("boot %d\n", s.RestartCount+1)) {
 		t.Errorf("ran after stop: %q", r.stdout)
 	}
 
