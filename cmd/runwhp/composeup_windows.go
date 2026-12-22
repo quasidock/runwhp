@@ -336,6 +336,7 @@ func (c *composeCtx) prepare(ctx context.Context, plan *upPlan, build, noBuild b
 			}
 		}
 	}
+	var builds []serviceBuild
 	for _, n := range order {
 		b := plan.builds[n]
 		ref, policy := plan.plans[n].Image, plan.plans[n].PullPolicy
@@ -354,9 +355,10 @@ func (c *composeCtx) prepare(ctx context.Context, plan *upPlan, build, noBuild b
 		if _, err := is.Get(ref); err == nil && !build && policy != "build" {
 			continue
 		}
-		if err := c.buildService(ctx, ref, b, false, false); err != nil {
-			return err
-		}
+		builds = append(builds, serviceBuild{service: n, ref: ref, build: b})
+	}
+	if err := c.buildServices(ctx, builds, c.stdout); err != nil {
+		return err
 	}
 	var toPull []pullItem
 	for _, n := range plan.names {

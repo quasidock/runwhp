@@ -404,26 +404,37 @@ func (e recordError) Unwrap() error { return e.err }
 func buildImage(ctx context.Context, root string, req buildRequest, out io.Writer) (*build.Result, error) {
 	defer boottrace.Report(os.Stderr)
 	defer buildtrace.Report(os.Stderr)
-	opts := req.opts
+	if _, err := vmm.ResolveKernel(ctx, root, vmm.ExplicitKernel(""), image.PullMissing); err != nil {
+		return nil, recordError{err}
+	}
+	group := build.NewGroup(buildVM(root, req), buildWorkers(), build.NewProgress(out, time.Now))
+	defer group.Close()
+	req.opts.Group = group
+	return buildInGroup(ctx, root, req)
+}
+
+// buildVM is the worker of the build req asks for.
+func buildVM(root string, req buildRequest) *build.VM {
 	policy := image.PullMissing
 	if req.pull {
 		policy = image.PullAlways
 	}
-	kernel := vmm.ExplicitKernel("")
-	if _, err := vmm.ResolveKernel(ctx, root, kernel, image.PullMissing); err != nil {
-		return nil, recordError{err}
-	}
-	progress := build.NewProgress(out, time.Now)
-	opts.Progress = progress
+	return &build.VM{Root: root, Images: image.Open(root), Policy: policy, Memory: req.memory, CPUs: req.cpus,
+		StorageSize: defaultDiskSize, Kernel: vmm.ExplicitKernel(""), Debug: req.debug,
+		Spawn: func(ctx context.Context) (build.GuestHost, error) { return spawnBuildWorker(ctx, root) }}
+}
+
+// buildInGroup is buildImage for one build of req.opts.Group's, whose
+// kernel is in the store.
+func buildInGroup(ctx context.Context, root string, req buildRequest) (*build.Result, error) {
+	opts := req.opts
+	progress := opts.Group.Progress()
 	opts.TempDir = filepath.Join(root, "tmp")
 	if err := os.MkdirAll(opts.TempDir, 0o755); err != nil {
 		return nil, recordError{err}
 	}
-	is := image.Open(root)
-	worker := &build.VM{Root: root, Images: is, Policy: policy, Memory: req.memory, CPUs: req.cpus,
-		StorageSize: defaultDiskSize, Kernel: kernel, Debug: req.debug,
-		Spawn: func(ctx context.Context) (build.GuestHost, error) { return spawnBuildWorker(ctx, root) }}
-	opts.Workers = buildWorkers()
+	worker := buildVM(root, req)
+	is := worker.Images
 	res, err := build.Build(ctx, worker, buildcache.Open(root), opts)
 	if err != nil {
 		return nil, err
@@ -437,7 +448,11 @@ func buildImage(ctx context.Context, root string, req buildRequest, out io.Write
 
 	rec := buildtrace.Begin("exporting to image")
 	defer rec.End()
-	v := progress.Vertex("exporting to image")
+	exporting := "exporting to image"
+	if opts.Name != "" {
+		exporting = "[" + opts.Name + "] " + exporting
+	}
+	v := progress.Vertex(exporting)
 	v.Log("exporting layers done")
 	if len(req.refs) == 0 {
 		if _, err := is.Record("", res.Config); err != nil {

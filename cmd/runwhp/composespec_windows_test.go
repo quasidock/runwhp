@@ -125,6 +125,40 @@ func TestBuildRequestOf(t *testing.T) {
 	}
 }
 
+// TestOrderJobs has builds wait for those whose images they are built
+// from, named by a context or by the Dockerfile, and not for the services
+// they depend on, nor for each other.
+func TestOrderJobs(t *testing.T) {
+	job := func(service, dockerfile string, after ...string) serviceJob {
+		j := serviceJob{serviceBuild: serviceBuild{service: service, build: &compose.Build{After: after}}}
+		j.req.opts.Dockerfile = []byte(dockerfile)
+		j.req.refs = []string{"index.docker.io/library/p-" + service + ":latest"}
+		return j
+	}
+	jobs := []serviceJob{
+		job("app", "ARG B=p-base\nFROM $B\nCOPY --from=p-tools:latest / /\nFROM p-other\n"),
+		job("base", "FROM alpine\n"),
+		job("tools", "FROM alpine\nRUN --mount=type=bind,from=p-base,target=/b true\n"),
+		job("x", "FROM p-y\n"), job("y", "FROM p-x\n"),
+		job("ctx", "FROM scratch\n", "base", "gone"),
+		job("bad", "FRM alpine\n"),
+	}
+	orderJobs(jobs)
+	// app's first two stages are not the target's; x waits for y, so y
+	// does not for x.
+	want := [][]int{nil, nil, {1}, {4}, nil, {1}, nil}
+	for i, j := range jobs {
+		if !slices.Equal(j.after, want[i]) {
+			t.Errorf("%s waits for %v, want %v", j.service, j.after, want[i])
+		}
+	}
+	jobs = []serviceJob{job("app", "FROM p-base\nCOPY --from=p-tools:latest / /\n"), job("base", "FROM alpine\n"), job("tools", "FROM p-base\n")}
+	orderJobs(jobs)
+	if !slices.Equal(jobs[0].after, []int{1, 2}) || !slices.Equal(jobs[2].after, []int{1}) {
+		t.Errorf("app waits for %v, tools for %v", jobs[0].after, jobs[2].after)
+	}
+}
+
 // TestBuildOrder puts a service after those whose images its build takes
 // as service: contexts, as it does those it depends on.
 func TestBuildOrder(t *testing.T) {

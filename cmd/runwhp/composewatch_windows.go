@@ -519,6 +519,7 @@ func (w *composeWatcher) rebuild(ctx context.Context, services []string) error {
 	w.log(fmt.Sprintf("Rebuilding service(s) %q after changes were detected...", services))
 	is := image.Open(c.root)
 	var old []string
+	var builds []serviceBuild
 	for _, n := range services {
 		s := c.project.Services[n]
 		ref := compose.ImageName(c.name, s)
@@ -532,10 +533,11 @@ func (w *composeWatcher) rebuild(ctx context.Context, services []string) error {
 			w.log(fmt.Sprintf("Build failed. Error: %v", err))
 			return err
 		}
-		if err := c.buildServiceTo(ctx, ref, b, false, false, w.build); err != nil {
-			w.log(fmt.Sprintf("Build failed. Error: %v", err))
-			return err
-		}
+		builds = append(builds, serviceBuild{service: n, ref: ref, build: b})
+	}
+	if err := c.buildServices(ctx, builds, w.build); err != nil {
+		w.log(fmt.Sprintf("Build failed. Error: %v", err))
+		return err
 	}
 	w.log(fmt.Sprintf("service(s) %q successfully built", services))
 	if err := c.recreateServices(ctx, services); err != nil {

@@ -106,10 +106,17 @@ func (v *VM) Close() error {
 	return nil
 }
 
+// pulling holds a *sync.Mutex for each image and platform builds of this
+// process have asked for, by store: builds at once pull it once.
+var pulling sync.Map
+
 // Image is Worker's: the tag's image, if it is of platform p; else a base
 // record of p's, so that the tag stays as it is.
 func (v *VM) Image(ctx context.Context, ref string, p ocispecs.Platform) (string, []byte, error) {
+	m, _ := pulling.LoadOrStore(v.Root+"|"+ref+"|"+platform.Format(p), &sync.Mutex{})
+	m.(*sync.Mutex).Lock()
 	img, err := v.Images.EnsureBase(ctx, ref, v.Policy, p)
+	m.(*sync.Mutex).Unlock()
 	if err != nil {
 		return "", nil, err
 	}

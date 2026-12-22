@@ -977,6 +977,7 @@ func (c *composeCtx) cmdBuild(args []string) int {
 		add(n)
 	}
 	var pr compose.Problems
+	var builds []serviceBuild
 	for _, n := range buildOrder(c.project) {
 		if len(fs.Args()) > 0 && !want[n] {
 			continue
@@ -990,58 +991,18 @@ func (c *composeCtx) cmdBuild(args []string) int {
 		if b == nil {
 			continue
 		}
-		if *quiet {
-			c.stdout = io.Discard
-		}
-		if err := c.buildService(ctx, compose.ImageName(c.name, s), b, *noCache, *pull); err != nil {
-			return c.failed(ctx, err)
-		}
+		builds = append(builds, serviceBuild{service: n, ref: compose.ImageName(c.name, s), build: b, noCache: *noCache, pull: *pull})
+	}
+	if *quiet {
+		c.stdout = io.Discard
+	}
+	if err := c.buildServices(ctx, builds, c.stdout); err != nil {
+		return c.failed(ctx, err)
 	}
 	for _, w := range pr.Warnings {
 		c.warn("%s", w)
 	}
 	return 0
-}
-
-// buildService builds a service's image, with BuildKit's progress on
-// stdout, as Docker Compose shows it.
-func (c *composeCtx) buildService(ctx context.Context, ref string, b *compose.Build, noCache, pull bool) error {
-	return c.buildServiceTo(ctx, ref, b, noCache, pull, c.stdout)
-}
-
-// buildServiceTo is buildService, with BuildKit's progress on out.
-func (c *composeCtx) buildServiceTo(ctx context.Context, ref string, b *compose.Build, noCache, pull bool, out io.Writer) error {
-	req, done, err := buildRequestOf(ctx, c.root, b, noCache, pull)
-	if err != nil {
-		return fmt.Errorf("building %s: %w", ref, err)
-	}
-	defer done()
-	var specs []sshSpec
-	for _, s := range b.SSH {
-		spec, err := parseSSH(s)
-		if err != nil {
-			return fmt.Errorf("building %s: %w", ref, err)
-		}
-		specs = append(specs, spec)
-	}
-	agents, closeAgents, err := openSSH(specs)
-	if err != nil {
-		return fmt.Errorf("building %s: %w", ref, err)
-	}
-	defer closeAgents()
-	req.opts.SSH = agents
-	release, err := c.gcHold()
-	if err != nil {
-		return err
-	}
-	defer release()
-	c.event("Image", ref, "Building")
-	if _, err := buildImage(ctx, c.root, req, out); err != nil {
-		c.event("Image", ref, "Error "+err.Error())
-		return fmt.Errorf("building %s: %w", ref, err)
-	}
-	c.event("Image", ref, "Built")
-	return nil
 }
 
 func (c *composeCtx) cmdPull(args []string) int {
