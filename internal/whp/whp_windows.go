@@ -161,6 +161,9 @@ const (
 	RegCr4    = 0x1F
 	RegEfer   = 0x2001
 
+	// RegMtrrDefType is IA32_MTRR_DEF_TYPE.
+	RegMtrrDefType = 0x200E
+
 	RegApicId = 0x3002
 
 	// RegInternalActivityState is WHV_INTERNAL_ACTIVITY_REGISTER.
@@ -303,9 +306,15 @@ func (p *Partition) MapGpa(host uintptr, gpa, size uint64, flags uint32) error {
 // PopulateGpa asks the hypervisor to fill in its page tables for a mapped
 // range ahead of the guest's first touches, committing the host's pages
 // for it as it goes (WHvAdviseGpaRange with WHvAdviseGpaRangeCodePopulate).
-func (p *Partition) PopulateGpa(gpa, size uint64) error {
-	r := struct{ gpa, size uint64 }{gpa, size}               // WHV_MEMORY_RANGE_ENTRY
-	advice := struct{ flags, access uint32 }{0, AccessWrite} // WHV_ADVISE_GPA_RANGE_POPULATE
+func (p *Partition) PopulateGpa(gpa, size uint64) error { return p.populate(gpa, size, AccessWrite) }
+
+// PopulateGpaRead is PopulateGpa for a range the guest only reads, a
+// file's view mapped read-only, which populating for writes is refused on.
+func (p *Partition) PopulateGpaRead(gpa, size uint64) error { return p.populate(gpa, size, AccessRead) }
+
+func (p *Partition) populate(gpa, size uint64, access uint32) error {
+	r := struct{ gpa, size uint64 }{gpa, size}          // WHV_MEMORY_RANGE_ENTRY
+	advice := struct{ flags, access uint32 }{0, access} // WHV_ADVISE_GPA_RANGE_POPULATE
 	const advicePopulate = 0
 	rc, _, _ := procAdviseGpaRange.Call(p.h, uintptr(unsafe.Pointer(&r)), 1, advicePopulate,
 		uintptr(unsafe.Pointer(&advice)), unsafe.Sizeof(advice))

@@ -125,6 +125,11 @@ type Result struct {
 	// had not written when Probe.BootDone came: those the next Prefault can
 	// do without.
 	BootUnwritten []uint64
+	// RegionFaults lists, for each region Prepared.MapRegion placed, in
+	// that order, the chunks of it, by offset, that the guest mapped before
+	// Probe.BootDone, in the order it did: what the next boot can map
+	// ahead.
+	RegionFaults [][]uint64
 }
 
 type machine struct {
@@ -136,6 +141,8 @@ type machine struct {
 	cpus   []*vcpu
 	stop   *stopper
 	pins   pinning
+
+	regions []*region // read-only memory past RAM, from Prepared.MapRegion
 
 	// devMu guards virtio, the transports of every function the bus has
 	// had, those it took off it included, and draining, set as the guest
@@ -236,9 +243,11 @@ type Prepared struct {
 	kernel       *boot.Kernel // placed, with layout
 	layout       boot.Layout
 	held         []func() // what free frees, in the reverse order
+	afterDelete  []func() // what is freed once the partition is deleted
 	freeMemory   bool
-	stopPrefault chan struct{}
-	ran          bool // Run or Close was called
+	stopPrefault chan struct{}  // closed as the machine is freed
+	prefaulting  sync.WaitGroup // the prefaults stopPrefault stops
+	ran          bool           // Run or Close was called
 }
 
 // Prepare makes a machine ready for a guest, as Run would, on the calling
@@ -308,9 +317,18 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	}
 	p.held = append(p.held, func() {
 		deleted.Go(func() {
-			defer boottrace.Span("vm partition deleted")()
+			end := boottrace.Span("vm partition deleted")
 			if err := part.Close(); err != nil {
 				m.logf("%v", err)
+			}
+			end()
+			// Behind: the next machine need not wait on them.
+			if len(p.afterDelete) > 0 {
+				go func() {
+					for _, f := range p.afterDelete {
+						f()
+					}
+				}()
 			}
 		})
 	})
@@ -326,20 +344,7 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 		plug = HotplugBase(plan.Memory)
 	}
 	m.mem = newGuestMemory(mem, p.low, p.high, plug, plan.Hotplug, &hostBacking{part: part, base: host})
-	if len(plan.Prefault) > 0 {
-		p.stopPrefault = make(chan struct{})
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer boottrace.Span("vm prefault")()
-			m.mem.prefault(plan.Prefault, p.stopPrefault)
-		}()
-		// Before the memory goes.
-		p.held = append(p.held, func() {
-			close(p.stopPrefault)
-			<-done
-		})
-	}
+	p.prefault(plan.Prefault, "vm prefault")
 	m.mem.record(true)
 
 	for i := range plan.CPUs {
@@ -382,6 +387,35 @@ func (p *Prepared) PlaceKernel(k *boot.Kernel) error {
 	p.kernel, p.layout = k, layout
 	boottrace.Mark("vm kernel placed")
 	return nil
+}
+
+// Prefault maps the chunks of guest RAM at addrs ahead of the guest, behind
+// the caller, as Plan.Prefault does: for the chunks a boot faults on
+// besides, because of what the machine was prepared without, such as its
+// devices.
+func (p *Prepared) Prefault(addrs []uint64) {
+	if !p.ran {
+		p.prefault(addrs, "vm prefault more")
+	}
+}
+
+func (p *Prepared) prefault(addrs []uint64, trace string) {
+	if len(addrs) == 0 {
+		return
+	}
+	if p.stopPrefault == nil {
+		p.stopPrefault = make(chan struct{})
+		// Before the memory goes.
+		p.held = append(p.held, func() {
+			close(p.stopPrefault)
+			p.prefaulting.Wait()
+		})
+	}
+	addrs = slices.Clone(addrs)
+	p.prefaulting.Go(func() {
+		defer boottrace.Span(trace)()
+		p.m.mem.prefault(addrs, p.stopPrefault)
+	})
 }
 
 // free frees what the machine holds of the host, in the reverse of the
@@ -578,6 +612,9 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	result.Stats = m.stats()
 	result.BootFaults = m.mem.record(false)
 	result.BootUnwritten = m.mem.unwrittenChunks()
+	for _, r := range m.regions {
+		result.RegionFaults = append(result.RegionFaults, r.bootFaulted())
+	}
 	if ts := m.transports(); err == nil && ctx.Err() == nil && len(ts) > 0 && !slices.ContainsFunc(ts, (*virtio.Transport).Driven) {
 		err = fmt.Errorf("the guest stopped (%s) with no driver for its devices: its kernel needs CONFIG_VIRTIO_PCI, CONFIG_PCI_MSI and CONFIG_PCI_MMCONFIG built in", result.Reason)
 	}
@@ -728,6 +765,9 @@ func (p *Probe) BootDone() {
 	defer p.mu.Unlock()
 	if p.m != nil {
 		p.m.mem.bootDone()
+		for _, r := range p.m.regions {
+			r.bootDone()
+		}
 	}
 }
 
@@ -875,8 +915,18 @@ func (m *machine) setBootRegisters(l boot.Layout) error {
 		whp.Reg64(boot.EFER),
 		whp.Reg64(boot.CR0),
 	}
+	names = append(names, whp.RegMtrrDefType)
+	values = append(values, whp.Reg64(mtrrDefTypeWB))
 	return m.part.SetRegs(0, names, values)
 }
+
+// mtrrDefTypeWB is IA32_MTRR_DEF_TYPE with MTRRs on (bit 11), fixed ranges
+// off and write-back (6) as the default type, which every vCPU starts
+// with. With MTRRs off, as WHP leaves them, Linux maps memory that is not
+// RAM uncached, even when it asks for write-back, as for a region from
+// MapRegion: reads of it ran at some 60 MB/s. The hypervisor's own page
+// tables, not the guest's MTRRs, give RAM its type.
+const mtrrDefTypeWB = 1<<11 | 6
 
 // prepareCPUs describes the vCPUs' topology in CPUID, holds every
 // application processor until the boot processor starts it with INIT and
@@ -893,8 +943,8 @@ func (m *machine) prepareCPUs() ([]uint32, error) {
 	var ids []uint32
 	for _, v := range m.cpus {
 		if v.index != 0 {
-			err := m.part.SetRegs(v.index, []uint32{whp.RegInternalActivityState},
-				[]whp.RegValue{whp.Reg64(whp.ActivityStartupSuspend)})
+			err := m.part.SetRegs(v.index, []uint32{whp.RegInternalActivityState, whp.RegMtrrDefType},
+				[]whp.RegValue{whp.Reg64(whp.ActivityStartupSuspend), whp.Reg64(mtrrDefTypeWB)})
 			if err != nil {
 				return nil, fmt.Errorf("holding CPU %d until the guest starts it: %w", v.index, err)
 			}
@@ -927,10 +977,14 @@ func (v *vcpu) loop() {
 			// RAM is never a device's: the guest touched a chunk that is
 			// not mapped yet.
 			reason = exitMemFault
+		} else if reason == whp.ExitMemoryAccess && m.regionAt(exit.MemGpa()) != nil {
+			// Nor is read-only memory: a chunk of it not mapped yet, or a
+			// write.
+			reason = exitRegionFault
 		}
 		v.live.kind.Store(reason)
 		switch reason {
-		case whp.ExitMemoryAccess, exitMemFault:
+		case whp.ExitMemoryAccess, exitMemFault, exitRegionFault:
 			v.live.addr.Store(exit.MemGpa())
 		case whp.ExitIoPort:
 			v.live.addr.Store(uint64(exit.IoPort()))
@@ -966,6 +1020,11 @@ func (v *vcpu) handle(reason uint32, exit *whp.ExitContext) uint32 {
 			v.dump()
 			m.stop.stop("", false, err)
 		}
+	case exitRegionFault:
+		if err := v.regionFault(exit); err != nil {
+			v.dump()
+			m.stop.stop("", false, err)
+		}
 	case whp.ExitIoPort:
 		if err := v.handleIO(exit); err != nil {
 			m.stop.stop("", false, err)
@@ -998,10 +1057,12 @@ func (v *vcpu) handle(reason uint32, exit *whp.ExitContext) uint32 {
 }
 
 // Kinds of exit counted apart from their reasons: memory-access exits on
-// RAM that was not mapped yet, and those served without the emulator.
+// RAM that was not mapped yet, those served without the emulator, and
+// those on read-only memory.
 const (
-	exitMemFault = 0x10001
-	exitMmioFast = 0x10002
+	exitMemFault    = 0x10001
+	exitMmioFast    = 0x10002
+	exitRegionFault = 0x10003
 )
 
 // fault maps the RAM a memory-access exit touched, so the instruction can
@@ -1009,18 +1070,42 @@ const (
 // mapping does not take, and stops the guest rather than spin.
 func (v *vcpu) fault(exit *whp.ExitContext) error {
 	gpa, rip := exit.MemGpa(), exit.Rip()
-	if gpa == v.lastFault[0] && rip == v.lastFault[1] {
-		if v.faultRepeats++; v.faultRepeats > 8 {
-			return fmt.Errorf("the guest keeps faulting on RAM at %#x, rip %#x%s", gpa, rip, v.on())
-		}
-	} else {
-		v.lastFault, v.faultRepeats = [2]uint64{gpa, rip}, 0
+	if v.repeated(gpa, rip) {
+		return fmt.Errorf("the guest keeps faulting on RAM at %#x, rip %#x%s", gpa, rip, v.on())
 	}
 	if boottrace.On {
 		defer boottrace.Span(fmt.Sprintf("vm fault %#x on CPU %d, rip %#x", gpa&^(2<<20-1), v.index, rip))()
 	}
 	_, err := v.m.mem.Fault(gpa)
 	return err
+}
+
+// repeated reports whether the vCPU has faulted at gpa from rip many
+// times in a row.
+func (v *vcpu) repeated(gpa, rip uint64) bool {
+	if gpa == v.lastFault[0] && rip == v.lastFault[1] {
+		v.faultRepeats++
+		return v.faultRepeats > 8
+	}
+	v.lastFault, v.faultRepeats = [2]uint64{gpa, rip}, 0
+	return false
+}
+
+// regionFault maps the chunk of read-only memory a memory-access exit
+// touched, as fault does RAM. A write to it stops the guest.
+func (v *vcpu) regionFault(exit *whp.ExitContext) error {
+	gpa, rip := exit.MemGpa(), exit.Rip()
+	if v.repeated(gpa, rip) {
+		return fmt.Errorf("the guest keeps faulting on read-only memory at %#x, rip %#x%s", gpa, rip, v.on())
+	}
+	if boottrace.On {
+		defer boottrace.Span(fmt.Sprintf("vm read-only memory fault %#x on CPU %d, rip %#x", gpa&^(regionChunk-1), v.index, rip))()
+	}
+	kind, _ := exit.MemAccess()
+	if err := v.m.regionAt(gpa).fault(gpa, kind == whp.AccessWrite); err != nil {
+		return fmt.Errorf("%w%s", err, v.on())
+	}
+	return nil
 }
 
 func (v *vcpu) handleIO(exit *whp.ExitContext) error {
@@ -1312,6 +1397,8 @@ func exitName(kind uint32) string {
 		return "mmio-fast"
 	case exitMemFault:
 		return "memfault"
+	case exitRegionFault:
+		return "regionfault"
 	case whp.ExitUnrecoverableException:
 		return "triple-fault"
 	case whp.ExitApicEoi:
@@ -1391,6 +1478,9 @@ func (m *machine) stats() []string {
 	}
 	if m.mem != nil {
 		out = append(out, m.mem.stats())
+		for _, r := range m.regions {
+			out = append(out, r.stats())
+		}
 	}
 	for i, t := range m.transports() {
 		switch d := t.Device().(type) {
@@ -1403,6 +1493,8 @@ func (m *machine) stats() []string {
 			out = append(out, fmt.Sprintf("virtio %d: net, %d frames (%d KiB) from the guest, %d frames (%d KiB) to it, %d dropped",
 				i, d.TxFrames.Load(), d.TxBytes.Load()>>10, d.RxFrames.Load(), d.RxBytes.Load()>>10, d.RxDropped.Load()))
 		case *virtio.Balloon:
+			out = append(out, fmt.Sprintf("virtio %d: %s", i, d.Stats()))
+		case *virtio.Pmem:
 			out = append(out, fmt.Sprintf("virtio %d: %s", i, d.Stats()))
 		case *virtio.Fs:
 			out = append(out, fmt.Sprintf("virtio %d: fs %q, %d requests (%d on the vCPU that sent them), %d KiB from the guest, %d KiB to it",
