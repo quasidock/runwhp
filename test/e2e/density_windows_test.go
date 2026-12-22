@@ -86,3 +86,69 @@ func lineWith(out, s string) string {
 	}
 	return ""
 }
+
+// TestLayersDAX checks that a guest on runwhp's kernel reads its image's
+// layers in place, from the host's page cache: they are persistent memory,
+// pmem0, a partition each, not a disk; every file reads back as it does
+// from the disk, and adds nothing to the container's page cache; a write
+// to them fails, and the guest goes on; RUNWHP_LAYER_DAX=0 gives the disk;
+// and a member, whose layers are disks added to the guest, runs beside
+// them.
+func TestLayersDAX(t *testing.T) {
+	parallel(t)
+	ownKernel(t)
+	// The digest of every file under /usr, and how much the container's
+	// page cache grew reading them, in MiB.
+	const read = `cached() { awk '/^Cached:/ {print $2}' /proc/meminfo; }
+a=$(cached)
+find /usr -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16
+echo $(( ($(cached) - a) / 1024 ))
+ls /sys/block | tr '\n' ' '`
+	type reading struct {
+		digest string
+		cached int
+		disks  string
+	}
+	readUsr := func(t *testing.T) reading {
+		t.Helper()
+		r := run(t, "python:3.12-slim", "sh", "-c", read)
+		f := strings.Split(r.stdout, "\n")
+		if r.code != 0 || len(f) != 3 {
+			t.Fatalf("reading /usr: %+v", r)
+		}
+		n, err := strconv.Atoi(f[1])
+		if err != nil {
+			t.Fatalf("reading /usr: %+v", r)
+		}
+		return reading{f[0], n, f[2]}
+	}
+	dax := readUsr(t)
+	if !strings.Contains(dax.disks, "pmem0 ") || dax.cached > 16 {
+		t.Errorf("with the layers read in place, the guest has %q, and reading /usr cached %d MiB", dax.disks, dax.cached)
+	}
+
+	t.Run("disk", func(t *testing.T) {
+		setEnv(t, "RUNWHP_LAYER_DAX", "0")
+		blk := readUsr(t)
+		if strings.Contains(blk.disks, "pmem") || blk.cached < 48 {
+			t.Errorf("with RUNWHP_LAYER_DAX=0, the guest has %q, and reading /usr cached %d MiB", blk.disks, blk.cached)
+		}
+		if blk.digest != dax.digest {
+			t.Errorf("/usr's files read %s from the disk, %s in place", blk.digest, dax.digest)
+		}
+	})
+
+	const write = `d=$(cat /sys/block/pmem0/dev)
+mknod /tmp/p b ${d%:*} ${d#*:}
+cat /sys/block/pmem0/ro
+dd if=/dev/zero of=/tmp/p bs=4096 count=1 seek=4 2>&1 | head -1
+echo goes on`
+	r := run(t, "--privileged", alpine, "sh", "-c", write)
+	if r.code != 0 || !strings.HasPrefix(r.stdout, "1\n") || !strings.Contains(r.stdout, "Operation not permitted") || !strings.HasSuffix(r.stdout, "goes on\n") {
+		t.Errorf("writing to the layers: %+v", r)
+	}
+
+	name := newName(t)
+	detached(t, "--name", name, alpine, "sleep", "300")
+	expect(t, run(t, "--network", "container:"+name, "python:3.12-slim", "python3", "-c", "print(6 * 7)"), "42\n", 0)
+}
