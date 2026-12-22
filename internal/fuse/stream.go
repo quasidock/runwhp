@@ -700,6 +700,14 @@ func (f *Forwarder) ServeAsync(req []byte, reply [][]byte, done func(uint32)) {
 		done(errorReply(reply, unique, EIO))
 		return
 	}
+	if _, twice := f.pending[unique]; twice {
+		// The kernel never has two requests of one unique out: the second
+		// would take the first's place, which nothing would then answer.
+		f.mu.Unlock()
+		f.Failed.Add(1)
+		done(errorReply(reply, unique, EINVAL))
+		return
+	}
 	now, send := f.answered(op, req)
 	if now {
 		f.Answered.Add(1)
