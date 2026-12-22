@@ -44,6 +44,13 @@ type FsAsyncHandler interface {
 	ServeAsync(req []byte, reply [][]byte, done func(written uint32))
 }
 
+// FsPoller is implemented by FsAsyncHandlers whose replies the vCPU that
+// waits for them can look for itself. Poll does so, for a while at most,
+// until done reports they have come.
+type FsPoller interface {
+	Poll(done func() bool)
+}
+
 // InlineHandler is implemented by handlers that know which requests may take
 // long. Inline reports whether req may be served on the vCPU that sent it;
 // those it refuses go to a worker.
@@ -166,6 +173,9 @@ func (f *Fs) NotifyDeferred(t *Transport, qi int) func() {
 			for _, ch := range chains {
 				f.Inline.Add(1)
 				f.serveThen(ch, w.done)
+			}
+			if p, ok := f.Handler.(FsPoller); ok {
+				p.Poll(w.came)
 			}
 			if w.wait(f.AsyncWait) {
 				// Every completion has come: none will touch it again.
@@ -358,6 +368,9 @@ func (w *asyncWaiter) done() {
 		w.ready <- struct{}{}
 	}
 }
+
+// came reports whether every completion has come.
+func (w *asyncWaiter) came() bool { return w.left.Load() == 0 }
 
 // wait waits up to d for every completion, and reports whether they all
 // came, in which case w may be used again.

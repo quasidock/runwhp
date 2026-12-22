@@ -180,6 +180,11 @@ func (s *Stream) ring(what byte) error {
 	return err
 }
 
+// Ended is why no more can come, once the other side has ended the stream
+// or this one closed it, and nil before. What the other side sent before is
+// still there to read.
+func (s *Stream) Ended() error { return s.ended() }
+
 // ended is why no more can come, once the bell has ended or the stream was
 // closed.
 func (s *Stream) ended() error {
@@ -192,12 +197,19 @@ func (s *Stream) ended() error {
 	return nil
 }
 
-// Buffered is how many bytes wait to be read. Only the goroutine that may
-// read may call it.
+// Buffered is how many bytes wait to be read. Any goroutine may call it;
+// if another reads meanwhile, there may be fewer.
 func (s *Stream) Buffered() (int, error) {
 	s.use.RLock()
 	defer s.use.RUnlock()
-	return s.buffered()
+	if s.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	n := s.in.r.written.Load() - s.in.r.read.Load()
+	if n > RingSize {
+		return 0, ErrCorrupt
+	}
+	return int(n), nil
 }
 
 func (s *Stream) buffered() (int, error) {

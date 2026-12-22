@@ -75,9 +75,26 @@ func (f *movingFS) Write(c Context, node, fh uint64, off int64, data []byte) (in
 // answered, none EIO, each write is made once, and a lock waiter waits on
 // at the new server.
 func TestForwarderFollows(t *testing.T) {
+	t.Run("pipe", func(t *testing.T) {
+		testForwarderFollows(t, func() (io.ReadWriteCloser, io.ReadWriteCloser, func()) {
+			c, s := halfPipes()
+			return c, s, func() { s.r.CloseWithError(io.EOF) }
+		})
+	})
+	t.Run("memory", func(t *testing.T) {
+		testForwarderFollows(t, func() (io.ReadWriteCloser, io.ReadWriteCloser, func()) {
+			c, s := memoryPipes(t)
+			return c, s, s.CloseRead
+		})
+	})
+}
+
+// testForwarderFollows is TestForwarderFollows over the streams that pipes
+// returns: a client's end, a server's, and what ends the server's reading.
+func testForwarderFollows(t *testing.T, pipes func() (client, server io.ReadWriteCloser, stop func())) {
 	fs := &movingFS{lockFS: newLockFS(), writes: map[int64]int{}}
-	client, server := halfPipes()
-	m := NewMove(func() { server.r.CloseWithError(io.EOF) }, func() { fs.hold(true) })
+	client, server, stop := pipes()
+	m := NewMove(stop, func() { fs.hold(true) })
 	movedA := make(chan error, 1)
 	go func() {
 		err := ServeStreamMove(server, &Server{FS: fs}, nil, m)
@@ -95,7 +112,7 @@ func TestForwarderFollows(t *testing.T) {
 			t.Errorf("the old server: %v, want ErrMoved", err)
 		}
 		fs.hold(false)
-		c, s := halfPipes()
+		c, s, _ := pipes()
 		go func() { servedB <- ServeStream(s, &Server{FS: fs}, nil) }()
 		return c, nil
 	}
@@ -139,6 +156,7 @@ func TestForwarderFollows(t *testing.T) {
 			<-sem
 			wg.Done()
 		})
+		f.Poll(func() bool { return int(done.Load()) > i })
 	}
 	wg.Wait()
 	if failed.Load() != 0 {

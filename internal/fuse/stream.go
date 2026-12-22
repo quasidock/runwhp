@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -118,7 +119,7 @@ var errFrameTooLong = errors.New("fuse: frame too long")
 
 // readFrame reads one frame into buf, growing it as needed, and returns
 // the message, which aliases buf, and its replyMax.
-func readFrame(r *bufio.Reader, buf *[]byte) ([]byte, uint32, error) {
+func readFrame(r io.Reader, buf *[]byte) ([]byte, uint32, error) {
 	var h [frameHeaderLen]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return nil, 0, err
@@ -423,6 +424,11 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 			serve(own, replyMax)
 			pool.Put(bp)
 		}()
+		// Go runs the goroutine just made next, on this thread, and this one
+		// after it, or on another thread, or once it waits: the request is
+		// served as soon as one served inline, and still holds up no other if
+		// it has to wait for the other sessions, a lock or the disk.
+		runtime.Gosched()
 	}
 	token, moved := m.taken()
 	if moved {
@@ -473,6 +479,7 @@ type Forwarder struct {
 	conn    io.ReadWriteCloser
 	cw      *combiningWriter
 	gen     uint64 // counts the streams
+	poller  atomic.Pointer[poller]
 	pending map[uint64]forwarded
 	failed  error
 	// holding is set from a NoteMoved until the new server has been sent
@@ -515,6 +522,13 @@ func (f *Forwarder) start(conn io.ReadWriteCloser) {
 	var cw *combiningWriter
 	cw = newCombiningWriter(conn, func(err error) { f.writeFailed(cw, err) })
 	f.conn, f.cw = conn, cw
+	if c, ok := conn.(Polled); ok {
+		p := &poller{conn: c, gen: gen}
+		f.poller.Store(p)
+		go p.run(f)
+		return
+	}
+	f.poller.Store(nil)
 	go f.read(conn, gen)
 }
 
@@ -615,55 +629,76 @@ func (f *Forwarder) read(conn io.ReadWriteCloser, gen uint64) {
 	moved := "" // the token of the NoteMoved read
 	for {
 		msg, _, err := readFrame(br, &buf)
+		if err == nil {
+			err = f.reply(msg, gen, &moved)
+		}
 		if err != nil {
-			if moved != "" && f.Resume != nil {
-				f.follow(moved)
-				return
-			}
-			f.fail(err)
+			f.streamEnded(moved, err)
 			return
 		}
-		if len(msg) < outHeaderLen {
-			f.fail(fmt.Errorf("fuse: reply of %d bytes is shorter than its header", len(msg)))
-			return
-		}
-		unique := le.Uint64(msg[8:])
-		if unique == 0 {
-			// A note, which no request asked for.
-			switch kind := le.Uint32(msg[4:]); {
-			case kind == NoteRunwhp:
-				if n := f.notify.Load(); n != nil {
-					(*n)(append([]byte(nil), msg[outHeaderLen:]...))
-				}
-			case kind == NoteBreak && f.breaks.Load() != nil:
-				(*f.breaks.Load())(append([]byte(nil), msg[outHeaderLen:]...))
-			case kind == NoteMoved && f.Resume != nil && len(msg) > outHeaderLen:
-				moved = string(msg[outHeaderLen:])
-				f.mu.Lock()
-				f.holding, f.movedGen = true, gen
-				f.mu.Unlock()
-			default:
-				f.fail(fmt.Errorf("fuse: a note of kind %#x", kind))
-				return
-			}
-			continue
-		}
-		Mark(TraceReplyRead, unique)
-		f.mu.Lock()
-		p, ok := f.pending[unique]
-		delete(f.pending, unique)
-		f.mu.Unlock()
-		if !ok {
-			f.fail(fmt.Errorf("fuse: reply to request %d, which is not waiting", unique))
-			return
-		}
-		if len(msg) > capacity(p.reply) {
-			p.done(errorReply(p.reply, unique, ERANGE))
-			continue
-		}
-		p.done(scatter(p.reply, msg))
-		Mark(TraceCompleted, unique)
 	}
+}
+
+// errBadReply wraps what is wrong with a reply: the stream cannot go on,
+// nor be followed.
+type errBadReply struct{ error }
+
+func (e errBadReply) Unwrap() error { return e.error }
+
+// streamEnded is called once, as a stream's reading ends with err: the
+// session has failed, unless a NoteMoved, whose token is moved, said where
+// it went.
+func (f *Forwarder) streamEnded(moved string, err error) {
+	var bad errBadReply
+	if moved != "" && f.Resume != nil && !errors.As(err, &bad) {
+		f.follow(moved)
+		return
+	}
+	f.fail(err)
+}
+
+// reply deals with a message read from f's stream number gen: a reply,
+// which it completes the request with, or a note. It sets moved to a
+// NoteMoved's token.
+func (f *Forwarder) reply(msg []byte, gen uint64, moved *string) error {
+	if len(msg) < outHeaderLen {
+		return errBadReply{fmt.Errorf("fuse: reply of %d bytes is shorter than its header", len(msg))}
+	}
+	unique := le.Uint64(msg[8:])
+	if unique == 0 {
+		// A note, which no request asked for.
+		switch kind := le.Uint32(msg[4:]); {
+		case kind == NoteRunwhp:
+			if n := f.notify.Load(); n != nil {
+				(*n)(append([]byte(nil), msg[outHeaderLen:]...))
+			}
+		case kind == NoteBreak && f.breaks.Load() != nil:
+			(*f.breaks.Load())(append([]byte(nil), msg[outHeaderLen:]...))
+		case kind == NoteMoved && f.Resume != nil && len(msg) > outHeaderLen:
+			*moved = string(msg[outHeaderLen:])
+			f.mu.Lock()
+			f.holding, f.movedGen = true, gen
+			f.mu.Unlock()
+		default:
+			return errBadReply{fmt.Errorf("fuse: a note of kind %#x", kind)}
+		}
+		return nil
+	}
+	Mark(TraceReplyRead, unique)
+	f.mu.Lock()
+	p, ok := f.pending[unique]
+	delete(f.pending, unique)
+	f.mu.Unlock()
+	if !ok {
+		return errBadReply{fmt.Errorf("fuse: reply to request %d, which is not waiting", unique)}
+	}
+	if len(msg) > capacity(p.reply) {
+		p.done(errorReply(p.reply, unique, ERANGE))
+		return nil
+	}
+	p.done(scatter(p.reply, msg))
+	Mark(TraceCompleted, unique)
+	return nil
 }
 
 // follow takes the session to the server it was handed on to, with token:
