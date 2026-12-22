@@ -238,13 +238,25 @@ func (b *builder) leaseCaches(ctx context.Context, p *Process) (release func(), 
 			mounts = append(mounts, m)
 		}
 	}
-	slices.SortStableFunc(mounts, func(a, b *Mount) int { return strings.Compare(a.ID, b.ID) })
+	// Private ones last, as they take what volumes are left, and wait for
+	// none.
+	slices.SortStableFunc(mounts, func(a, b *Mount) int {
+		if a.Private != b.Private {
+			if b.Private {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	for i, m := range mounts {
-		if i > 0 && mounts[i-1].ID == m.ID {
+		if i > 0 && mounts[i-1].ID == m.ID && !m.Private {
 			continue
 		}
 		var r func()
-		if m.VolumeRoot != "" {
+		if m.Private {
+			r, err = b.leasePrivate(m)
+		} else if m.VolumeRoot != "" {
 			r, err = b.leaseSeeded(ctx, m.ID)
 		} else {
 			r, err = b.cache.LockVolume(ctx, m.ID, func() {
@@ -260,6 +272,26 @@ func (b *builder) leaseCaches(ctx context.Context, p *Process) (release func(), 
 		held = append(held, r)
 	}
 	return release, nil
+}
+
+// leasePrivate holds the first volume of a sharing=private cache mount that
+// no other step has, the mount's own or one beside it, and has m mount it.
+// Later steps find the volumes, and what is in them, again.
+func (b *builder) leasePrivate(m *Mount) (func(), error) {
+	for n := 0; ; n++ {
+		id := m.ID
+		if n > 0 {
+			id = fmt.Sprintf("%s-p%d", m.ID, n)
+		}
+		r, ok, err := b.cache.TryLockVolume(id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			m.ID = id
+			return r, nil
+		}
+	}
 }
 
 // leaseSeeded holds a volume of the build's own, which only its stages

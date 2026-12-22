@@ -196,6 +196,9 @@ type Mount struct {
 	Layers []string
 	// ID is a cache mount's volume, and CacheID its id=, or its target.
 	ID, CacheID string
+	// Private is a cache mount's sharing=private: the step takes another
+	// volume, rather than wait, while another step has the cache's.
+	Private bool
 	// ReadOnly is false for a bind or layers mount that takes writes,
 	// which the step's guest throws away.
 	ReadOnly bool
@@ -239,6 +242,9 @@ type Cache interface {
 	// step of any build on the store until release is called. It waits
 	// until ctx ends, calling waiting once if it has to.
 	LockVolume(ctx context.Context, name string, waiting func()) (release func(), err error)
+	// TryLockVolume is LockVolume, but reports false at once if another
+	// step holds the volume.
+	TryLockVolume(name string) (release func(), ok bool, err error)
 }
 
 // builder is one build's state.

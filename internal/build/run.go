@@ -185,7 +185,7 @@ func (b *builder) runMounts(ctx context.Context, s *stage, c *instructions.RunCo
 				key = append(key, "cache", id, target, fmt.Sprint(m.ReadOnly), "from", skey)
 				continue
 			}
-			out = append(out, Mount{Kind: "cache", Target: target, ID: CacheVolume(id), CacheID: id, ReadOnly: m.ReadOnly, UID: m.UID, GID: m.GID, Mode: m.Mode})
+			out = append(out, Mount{Kind: "cache", Target: target, ID: CacheVolume(id), CacheID: id, Private: m.CacheSharing == instructions.MountSharingPrivate, ReadOnly: m.ReadOnly, UID: m.UID, GID: m.GID, Mode: m.Mode})
 			key = append(key, "cache", id, target, fmt.Sprint(m.ReadOnly))
 		case instructions.MountTypeTmpfs:
 			if target == "" {

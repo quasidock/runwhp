@@ -3,6 +3,7 @@ package build
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -216,6 +217,41 @@ func TestCacheMountWaits(t *testing.T) {
 	release()
 	if err := <-ended; err != nil || w.count() != 1 {
 		t.Errorf("once the cache is free: %v, %d steps", err, w.count())
+	}
+}
+
+// TestCacheMountPrivate has a step whose private cache another has take a
+// volume beside it, which a later one takes again while the first is held.
+func TestCacheMountPrivate(t *testing.T) {
+	cache, w := newMemCache(), newFakeWorker()
+	vol := CacheVolume("/c")
+	ids := func(dockerfile string) (out []string) {
+		t.Helper()
+		if _, err := Build(context.Background(), w, cache, Options{Dockerfile: []byte(dockerfile), NoCache: true}); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range w.steps[len(w.steps)-1].Run.Mounts {
+			out = append(out, strings.TrimPrefix(m.ID, vol))
+		}
+		return out
+	}
+	one := "FROM alpine:3.20\nRUN --mount=type=cache,target=/c,sharing=private true\n"
+	if got := ids(one); !slices.Equal(got, []string{""}) {
+		t.Errorf("a free cache: %q", got)
+	}
+	release, _, _ := cache.TryLockVolume(vol)
+	for range 2 {
+		if got := ids(one); !slices.Equal(got, []string{"-p1"}) {
+			t.Errorf("a held cache: %q", got)
+		}
+	}
+	release()
+	// Private beside one that waits, whatever their order.
+	if got := ids("FROM alpine:3.20\nRUN --mount=type=cache,id=/c,target=/a,sharing=private --mount=type=cache,target=/c true\n"); !slices.Equal(got, []string{"-p1", ""}) {
+		t.Errorf("a private and a shared mount of one cache: %q", got)
+	}
+	if len(cache.volumes) != 0 {
+		t.Errorf("volumes still held: %v", cache.volumes)
 	}
 }
 
