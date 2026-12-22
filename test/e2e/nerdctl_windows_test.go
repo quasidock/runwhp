@@ -221,6 +221,11 @@ func TestNerdctlRun(t *testing.T) {
 	if r.code != 0 || kb != 512<<10 {
 		t.Errorf("--memory 512m: MemTotal %d kB, %+v", kb, r)
 	}
+	// Its layers are read from the host's page cache, as on runwhp's own
+	// kernel, which the shim boots by path.
+	if r := e.run("", "--rm", img, "ls", "/sys/block"); r.code != 0 || !strings.Contains(r.stdout, "pmem0") {
+		t.Errorf("block devices %+v, want the layers' pmem0", r)
+	}
 	// The default hostname is the container's ID's first 12 digits.
 	r = e.run("", "--name", "named", img, "hostname")
 	if id := strings.TrimSpace(e.ok("inspect", "--format", "{{.ID}}", "named").stdout); r.stdout != id[:12]+"\n" {

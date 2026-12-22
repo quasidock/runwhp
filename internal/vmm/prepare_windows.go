@@ -17,6 +17,7 @@ import (
 	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/kernel"
 	"github.com/quasidock/runwhp/internal/storefile"
 	"github.com/quasidock/runwhp/internal/vm"
 )
@@ -44,6 +45,13 @@ func shapeOf(cfg *container.Config, opts guestOpts) GuestShape {
 	return GuestShape{Kernel: cfg.Kernel, Init: cfg.GuestInit, Modules: cfg.Modules,
 		Memory: cmp.Or(opts.memory, cfg.Memory), CPUs: max(cmp.Or(opts.cpus, cfg.VCPUs()), 1),
 		Grow: opts.serve == ""}
+}
+
+// ownKernel says whether the guest boots runwhp's own kernel: none named,
+// or the pinned build named by its path in a store, as runwhp containerd
+// names the user's store's to its shims.
+func (s GuestShape) ownKernel() bool {
+	return s.Kernel == "" || kernel.IsPath(s.Kernel, kernel.Default)
 }
 
 func (s GuestShape) equal(t GuestShape) bool {
@@ -86,7 +94,7 @@ func prepareGuest(ctx context.Context, root string, shape GuestShape, policy ima
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	k, done, err := openKernel(path, shape.Kernel == "")
+	k, done, err := openKernel(path, shape.ownKernel())
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -110,7 +118,7 @@ func prepareGuest(ctx context.Context, root string, shape GuestShape, policy ima
 		p, err := vm.Prepare(plan)
 		ch <- prepared{p, err}
 	}()
-	g := &guestBoot{kernel: k, own: shape.Kernel == "", plug: plug}
+	g := &guestBoot{kernel: k, own: shape.ownKernel(), plug: plug}
 	g.modules, err = readModules(shape.Modules)
 	if err == nil {
 		g.init, err = readInit(shape.Init)

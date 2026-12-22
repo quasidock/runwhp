@@ -231,7 +231,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	defer early.Close()
 
 	done := boottrace.Span("open storage")
-	storage, err := openStorage(ctx, root, cfg, hooks.creating && !hooks.reaching, shape.Kernel == "", logf)
+	storage, err := openStorage(ctx, root, cfg, hooks.creating && !hooks.reaching, shape.ownKernel(), logf)
 	done()
 	if err != nil {
 		return fail, err

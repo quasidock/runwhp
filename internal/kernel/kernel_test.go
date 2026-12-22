@@ -363,6 +363,35 @@ func TestDefaultPin(t *testing.T) {
 	}
 }
 
+// TestIsPath checks that the pinned build's path in any store is known for
+// it, and nothing else is.
+func TestIsPath(t *testing.T) {
+	p := Pin{Tag: "6.18.64-6", Digest: "sha256:" + strings.Repeat("ab", 32)}
+	other := Pin{Tag: "6.18.64-5", Digest: "sha256:" + strings.Repeat("cd", 32)}
+	path, err := Open(filepath.Join(t.TempDir(), "store")).Path(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upper := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(path))), "KERNELS", "sha256", strings.ToUpper(strings.Repeat("ab", 32)), "bzimage")
+	for _, c := range []struct {
+		path string
+		pin  Pin
+		want bool
+	}{
+		{path, p, true},
+		{upper, p, true}, // as Windows's paths are
+		{path, other, false},
+		{filepath.Join(filepath.Dir(path), "vmlinux"), p, false},
+		{filepath.Join(t.TempDir(), "bzImage"), p, false},
+		{filepath.Join(t.TempDir(), "kernels", "sha512", strings.Repeat("ab", 32), "bzImage"), p, false},
+		{path, Pin{Tag: "dev"}, false},
+	} {
+		if got := IsPath(c.path, c.pin); got != c.want {
+			t.Errorf("IsPath(%s, %s) = %v, want %v", c.path, c.pin.Digest, got, c.want)
+		}
+	}
+}
+
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil

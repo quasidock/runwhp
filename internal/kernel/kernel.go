@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -51,6 +52,20 @@ func (s *Store) Path(p Pin) (string, error) {
 		return "", fmt.Errorf("kernel pin %s: unsupported digest %q", p.Tag, p.Digest)
 	}
 	return filepath.Join(s.Root, "kernels", "sha256", h.Hex, "bzImage"), nil
+}
+
+// IsPath says whether path is where some store keeps p's bzImage, as Path
+// gives it for that store's root: the pinned build, named by its path, as
+// runwhp containerd names the user's store's to its shims.
+func IsPath(path string, p Pin) bool {
+	h, err := v1.NewHash(p.Digest)
+	if err != nil || h.Algorithm != "sha256" {
+		return false
+	}
+	dir := filepath.Dir(filepath.Clean(path))
+	return strings.EqualFold(filepath.Base(path), "bzImage") && strings.EqualFold(filepath.Base(dir), h.Hex) &&
+		strings.EqualFold(filepath.Base(filepath.Dir(dir)), "sha256") &&
+		strings.EqualFold(filepath.Base(filepath.Dir(filepath.Dir(dir))), "kernels")
 }
 
 // Ensure returns the path of the pinned kernel, fetching it first if it is

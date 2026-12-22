@@ -38,7 +38,7 @@ func memInfoView() bool { return os.Getenv("RUNWHP_MEMINFO") != "0" }
 // virtio-mem and memory hot-plug.
 func plugLayout(shape GuestShape) hotplug {
 	env := os.Getenv("RUNWHP_VIRTIO_MEM")
-	if !shape.Grow || env == "0" || shape.Kernel != "" && env != "1" {
+	if !shape.Grow || env == "0" || !shape.ownKernel() && env != "1" {
 		return hotplug{}
 	}
 	l := memplug.LayoutFor(shape.Memory)
