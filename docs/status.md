@@ -1,5 +1,15 @@
 # Status
 
+- **Iteration 58** (2026-12-23): Shared-volume speed. The requests of
+  containers that share a volume go to the guest that serves it, the
+  volume's own or a running container's, through memory they share, rather
+  than through a pipe, another process and vsock: an uncached `fstat` takes
+  21 µs rather than 155, `tar -x` of 10,000 files 6.6 s rather than 21,
+  or 9.5 rather than 30 beside a container that has the volume's disk,
+  `ls -lR` 0.35 s rather than 1.6, and 200 MB are read back in 0.18 s
+  rather than 0.66. A directory's listing is cached until a name in it
+  comes or goes, with no change waiting for it. The kernel is unchanged.
+  See [Iteration 58 results](#iteration-58-results).
 - **Iteration 57** (2026-12-22): Build parity. `--cache-to` and
   `--cache-from`, and compose's `cache_to` and `cache_from`, keep a
   build's cache in a registry, a directory or the image itself, and a
@@ -5800,6 +5810,95 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 58 results
+
+Iteration 58 took on shared-volume speed, as the user chose, over release
+and install, images and registries, and daemon and Windows loose ends. The
+user chose requests through memory shared with the serving guest, fewer
+requests, and cached listings; that the kernel stay upstream's, with a
+change of its configuration allowed, which was not needed. A file's owner,
+mode and times answered before the server has them, a patch to virtio-fs,
+caching for a holder's clients and an extended attribute cache were left
+out.
+
+- **A stream in shared memory.** `internal/shmstream` carries bytes each
+  way through a ring in memory two processes, or a process and a guest,
+  share. A side that sleeps says so there, and is woken with a byte on the
+  connection the frames used to take. FUSE's forwarder and server, the
+  hand-over of sessions and the recalls run over it unchanged.
+- **The memory.** 64 MiB of the page file's, committed 256 KiB at a time,
+  placed in the serving guest as a virtio-pmem device with an ext4 file
+  system, which init mounts with DAX, nowhere, and maps a file of for each
+  session. A volume's server has it from its boot; a container's guest is
+  given it as the container is first asked to serve. The relay duplicates
+  its handle into the client's runwhp.
+- **Who looks.** The vCPU that sent a request looks for the reply for up
+  to 200 us, reading others' too; the serving guest's reader looks for the
+  next request for 100 us, 50 in a container's guest, and its idle-priority
+  threads for 500 after. A change is served on the reader's thread, unless
+  it waits.
+- **Fewer requests.** The container's runwhp answers a FLUSH unless its
+  owner asked for POSIX locks on the file, and a RELEASE as it sends it.
+- **Cached listings.** An OPENDIR is answered with whether the listing the
+  kernel cached is still right, so nothing is recalled and no change waits.
+  A guest that looks names up lists anew, which brings their attributes.
+- **Starts do not wait.** A container goes on booting while its session is
+  given its memory, holding its requests; should a holder end meanwhile, it
+  connects to the volume's server.
+- **Found, and fixed:**
+  - A lock request waiting as its session closed could try a descriptor
+    just closed, and answer EBADF: 2 of 60 runs of TestLocks on iteration
+    57's code, none of 150 since.
+  - A volume's server that ran for 30 s logged that its container had not
+    started, with every goroutine's stack: it has none to start.
+  - A holder made every file on a thread of its own, for init's umask; it
+    does so now only for a mode the umask would change.
+  - TestHostPorts took a UDP port from those Windows had reserved, and
+    failed 7 times in 12, on iteration 57's code too.
+- **Tests.** The stream, with a million messages and corrupt indexes, the
+  looking vCPUs, early answers, hand-overs over both kinds of stream,
+  memory given and refused over a real pipe, the memory handed out until
+  none is left, and the listings' rules in unit tests;
+  TestSharedVolumeMemory, TestSharedVolumeMemoryKilled,
+  TestSharedVolumeListing and TestVolumeLiveMemory in the e2e suite. The
+  plan's e2e test of more containers than the memory has room for became
+  the unit test of handing it out, as it would have taken 60 guests.
+
+Benches, `out/bench/i58*.sh` against iteration 57's build; the numbers are
+in `out/bench/i58/results.txt`:
+- An uncached `fstat` 20.8 us against 154.8, within 100: met.
+- `tar -x` of 10,000 files 6.6 s against 21.1, within 10, and by a holder's
+  client 9.5 against 30.3, 31 % against a target of 45: met.
+- `ls -lR` of them 0.35 s against 1.61, within 1.0: met. A second look at
+  them, 10 ms against 179, sends one request a directory that is waited
+  for, and one more for `find`'s own `lstat`.
+- 200 MB written and synced in 0.77 s against 1.13, over the target of 0.7:
+  missed. About 0.17 s of it is the container's kernel, 0.21 the fsync and
+  0.13 the server's writes. Read back uncached in 0.18 s against 0.66,
+  within 0.4: met.
+- `run --rm` takes 156.7 ms against 158.3, and on a free volume 164.0
+  against 163.9 (medians of 40), both within 1: met.
+- A start on a held volume 167.5 to 171.0 ms against 169.8 to 170.1; a
+  holder's own `tar -x` 290 ms against 300: met.
+- An idle server with a client commits 3.8 MiB more, within 4, the same
+  build differing from itself by 1.7, and uses the CPU it did: met.
+- Recorded: four containers making 1,000 files each 2.28 s against 4.20;
+  two SQLite writers 1.31 against 1.97, every row kept; `tar -x` into a
+  tmpfs volume 7.5 against 27.4.
+- Recorded: a client that writes as its holder stops stalls for 130 ms, as
+  before, and loses no write. Not tried: giving the memory's handle from
+  the daemon's session, as a scheduled task, to the user's. Where that is
+  refused, the stream of iteration 57 is used.
+
+The matrix ran clean three times in a row on the final code (m58-2 to
+m58-4), each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel,
+and nerdctl in each: 403 tests passed and 2 skipped with runwhp's kernel,
+391 and 14 with WSL's, the four new tests passing in all four, and nerdctl's 7
+every time. Runs took 413 to 418 s by default, 421 to 426 s with one vCPU,
+511 to 528 s with 16 and 433 to 440 s with WSL's kernel, against iteration
+57's 375 to 414, 379 to 411, 494 to 535 and 423 to 435 s. m58-1 was clean
+too, on a build from before the last commit.
 
 ## Iteration 57 results
 

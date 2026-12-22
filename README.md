@@ -1801,8 +1801,8 @@ Any number of containers can use a volume at once, as with Docker:
 A volume's disk can be in one VM only. A volume containers use at once is
 therefore served by a guest of its own, the volume's server, in a runwhp of
 its own: the server's guest mounts the disk's ext4 file system, and each
-container's runwhp passes its guest's file requests to it, over virtio-fs
-and a named pipe, each container a session of its own. So the containers
+container's runwhp passes its guest's file requests to it, from virtio-fs
+through memory the two share, each container a session of its own. So the containers
 see one file system, with what Linux keeps in one: names that differ in
 case alone, extended attributes, owners and modes, hard links, special
 files, and locks, `flock(2)`'s and POSIX's, which hold between containers
@@ -1850,6 +1850,28 @@ containers.
   its upper layer on a shared volume. A volume shared for good cannot be
   made a container's alone again, but by making it anew; one shared before
   iteration 55 by a running container's refusal stays so.
+- **How requests travel.** The guest that serves a volume, the volume's own
+  or a running container's, shares 64 MiB of memory with the runwhps of the
+  containers it serves, of which each container's session takes one: a ring
+  each way. The vCPU that made a request writes it there and looks for the
+  answer, and init in the serving guest looks for the request, so while
+  both are at work a request takes no system call, no other process and no
+  other thread. A side that has found nothing for a while sleeps, having
+  said so in the memory, and is woken with a byte through the volume's
+  named pipe and the guest's vsock, whose end also ends the session.
+  - The memory is Windows's page file's, committed as it is used. The
+    serving guest finds it as a virtio-pmem device with a small ext4 file
+    system, as Linux gives a program no simpler way to a range of physical
+    memory without a driver: init mounts it with DAX, nowhere that a
+    container sees, and maps a file of it for each session. A container's
+    guest gets the device as its container is first asked to serve.
+  - No container's guest sees it, but for a privileged one that serves its
+    own volume; its runwhp alone does, and checks what it reads there.
+  - Where there is none to share, the frames go through the pipe, as before
+    iteration 58, several times slower: on a kernel other than runwhp's,
+    with a runwhp from before, once some 60 containers use the volume at
+    once, or with `RUNWHP_VOLUME_SHM=0`. A container's `--debug` log says
+    `through shared memory` of each volume where it is so.
 - **The server.** The first container to need it starts it, which adds
   about 0.1 s to its start, and it stops 10 seconds after the last container's guest
   stops, freezing the file system first, as a container's guest freezes
@@ -1890,23 +1912,25 @@ containers.
     as names in it come and go: its times, size and link count may be a
     second old in another container.
 
+  A directory's listing is cached until a name in it comes or goes. The
+  kernel asks the server as it opens a directory, which answers whether the
+  listing it has is still right, so no change waits for it to be recalled.
+
   `RUNWHP_VOLUME_CACHE_MS`, read by the runwhp that starts the server,
   sets how long leases last, and 0 leases nothing. inotify's watchers see
   the others' changes too, as with host changes to a bind mount: the
   server tells each container of what the others change, a batch every
   20 ms, and the container's init replays it; see [Watching
   files](#watching-files).
-- **What it costs.** Each request a container's kernel sends crosses two
-  processes and two guests: on the test machine, about 0.2 ms, against
-  about 0.1 ms to a bind mount and nothing at all on a volume a container
-  has alone, whose requests its own kernel serves. What a container
-  caches costs nothing: a `stat`, a path's elements, a read of a page it
-  has. Making, removing or renaming a file is a request or more, about
-  0.7-1.4 ms, and listing a directory four, so unpacking an archive or
-  installing dependencies takes about as long as on a bind mount, `ls
-  -lR` over ten times as long, and both far longer than on a volume a
-  container has alone: keep such trees on a volume of one container's.
-  See [Iteration 29 results](docs/status.md#iteration-29-results).
+- **What it costs.** On the test machine a request takes about 0.02 ms,
+  and one that changes something 0.07, against nothing at all on a volume a
+  container has alone, whose requests its own kernel serves. What a
+  container caches costs nothing: a `stat`, a path's elements, a read of a
+  page it has. Making a file takes about 0.3 ms and removing one 0.15, so
+  unpacking an archive or installing dependencies is about three times
+  as fast as on a bind mount, and still far slower than on a volume a
+  container has alone: `tar -x` of 10,000 files takes 6.6 s, against
+  0.3. See [Iteration 58 results](docs/status.md#iteration-58-results).
 
 ### Cleaning up
 
@@ -3150,15 +3174,11 @@ asks consent twice, to register it and to remove it.
 - Now that Docker Compose works through the API, should it take over from
   `runwhp compose`? And should `docker-api start` offer `runwhp daemon
   enable --docker-api`, which starts the API at boot and logon?
-- A shared volume's request now costs about 0.2 ms, and containers cache
-  what no other changes, recalled before another's change returns. What
-  is left is mostly hand-offs still: the server's process passing bytes
-  between the pipe and its guest's vsock on goroutines of its own, about
-  20 µs each way, and the container's vCPU woken by the thread that read
-  its reply, about 30 µs. Would the vCPU that kicked reading the pipe
-  itself, and the server's vCPU writing to it, be worth a vCPU that may
-  then wait on a pipe? And should a directory's content be cached too,
-  recalled as its names change, which would make listing it free?
+- A shared volume's request now costs about 0.02 ms, and what is left of
+  `tar -x` on one is the number of requests, about eight a file, and the
+  server's own file system. Bind mounts keep the owner, mode and times tar
+  sets on a file it has just made until it closes it; should a shared
+  volume's containers do so too, though another may then see them late?
 - A container's watchers see host changes because init replays each one
   through the guest's file system, with the server answering for changes
   made already. A notification queue in the kernel's virtio-fs, as has been

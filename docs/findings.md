@@ -2369,3 +2369,50 @@
 - **Test data checked out with CRLF failed `TestMeminfo`.** With
   `core.autocrlf` on, git gave a guest's saved `/proc/meminfo` Windows line
   ends; `.gitattributes` keeps them now.
+- **WHP shares writable memory between a guest and other processes.** A
+  section of the page file, reserved whole and committed 2 MiB at a time,
+  is mapped into a guest for reading and writing with `WHvMapGpaRange`, as
+  a file's view is, also while the guest runs, and into other processes
+  with a duplicated handle. With both sides spinning, 100,000 round trips
+  between a process and a guest's init took 86 ns each.
+- **ext4 with DAX is a program's way to a range of physical memory.**
+  runwhp's kernel has neither `/dev/mem` nor UIO, and a block device cannot
+  be mapped in place. The host formats the memory as ext4 before the guest
+  sees it as a virtio-pmem device; init mounts it `dax=always`, makes an
+  `O_TMPFILE`, writes it once, so that no extent is left unwritten, asks
+  `FS_IOC_FIEMAP` where it lies, and maps it: 0.9 ms for the mount and
+  2.9 for a 1 MiB file. `fsmount` keeps it out of the container's sight.
+- **Plugged into a running guest, 64 MiB of it take Linux some 10 ms,**
+  for their page structures, on top of 2.7 ms for the bus's rescan. Waited
+  for, it made the first start beside a volume's holder 16 ms slower; the
+  container now goes on booting meanwhile.
+- **A request between guests costs what waking threads costs, no more.**
+  An uncached `fstat` on a shared volume took 155 us through the pipe and
+  vsock. Through shared memory, with each side asleep between requests, it
+  took 246; with the vCPU looking for its reply, 183, of which 125 in the
+  server's guest, where a spinning thread woke the reader through Go's
+  scheduler; with the reader looking itself, 22. From the container's queue
+  to its vCPU let go takes 7 of those, less than a bind mount's 15.
+- **A goroutine made beside a busy one waits for another thread.** A
+  change handed to a goroutine while its maker went on looking at the
+  memory took over 400 us to be served; with `runtime.Gosched` after `go`,
+  Go runs the new goroutine next on the same thread, and 64.
+- **Large frames were copied six times, one after another.** A 512 KiB
+  write took 1.75 ms, 0.33 of them the server's `pwrite`. Showing the other
+  side 32 KiB at a time, writing frames straight into the ring, handing
+  the buffer read into to the goroutine that serves it and using the
+  request's again took it to 1.2.
+- **The kernel asks before it lists a directory from its cache,** with an
+  OPENDIR, whose reply says whether the listing may be kept
+  (`FOPEN_CACHE_DIR`, `FOPEN_KEEP_CACHE`), so a server that knows which
+  guest listed what needs recall nothing. Without KEEP, the kernel drops
+  what it has. It forgets a directory's atime at each listing, though, so
+  `find`'s `lstat` of each directory is a request again.
+- **A listing from the cache brings no attributes,** where READDIRPLUS
+  brings every entry's: once their leases end, `ls -l` asks for each. The
+  server has a guest that looks names up in a directory list it anew.
+- **Windows reserves ranges of UDP ports,** some 600 from 49244 on this
+  machine on 22 December, apart from TCP's: a bind to one fails with "An
+  attempt was made to access a socket in a way forbidden by its access
+  permissions". `netsh interface ipv4 show excludedportrange protocol=udp`
+  lists them.

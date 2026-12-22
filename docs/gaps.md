@@ -78,10 +78,11 @@
 - Volumes cannot be resized. `runwhp volume` cannot copy files in or out:
   `cp` reaches a volume only through a container that mounts it.
 - A volume a running container has the disk of is served to the others
-  by its guest, uncached: they cache nothing of it past an open, so each
-  of their requests is a round trip, about 0.3 ms for a name that is not
-  there, and the holder's changes raise no inotify event in them. The
-  others' changes do in the holder, as in one kernel.
+  by its guest, uncached: they cache nothing of it past an open, nor its
+  directories' listings, so each of their requests is a round trip, about
+  0.02 ms, and `tar -x` of 10,000 files takes them 9.5 s, against 6.6
+  through a server. The holder's changes raise no inotify event in them.
+  The others' changes do in the holder, as in one kernel.
 - When that holder ends, its clients' sessions move to the volume's own
   server: a file they hold open that was removed (an orphan) cannot be
   reopened there, and answers ESTALE; a lock request that was waiting is
@@ -89,22 +90,27 @@
   nothing on: its clients get I/O errors from the volume until each starts
   again, as when a server dies. A volume the guest of a `container:NAME`
   member has is refused to other containers, as before.
-- Each request to a shared volume crosses two processes and two guests,
-  about 0.2 ms on the test machine, against about 0.1 ms to a bind mount
-  and none to a volume a container has alone. A container caches the
-  names and attributes it is given, and the pages of the files it opens,
-  until another container changes them, so a `stat`, a path's elements
-  and a cached read cost nothing; but making, removing or renaming a file
-  is a request or more, 0.7-1.4 ms, `ls -lR` of 10,000 files takes 2.3 s
-  and `tar -x` of them 27 s, against 0.18 s and 30 s on a bind mount, and
-  listing a directory is four requests each time, as its content is never
-  cached. Reads and writes move 200-300 MB/s, the guest's vsock taking
-  what reaches it in 4 KiB pieces, and large writes took about 10 % longer
-  than in iteration 28.
-- What a container caches of a shared volume is recalled before another
-  container's change to it returns, and the change waits for it: 3.5 ms
-  at p50 and 10 ms at p99 when two containers work in one directory at
-  once, the object then going to nobody for two seconds. A recall that
+- Each request to a shared volume goes to another guest, about 0.02 ms on
+  the test machine, and 0.07 for a change, against none to a volume a
+  container has alone: `ls -lR` of 10,000 files takes 0.35 s and `tar -x` of
+  them 6.6 s, against 0.03 and 0.3. 200 MB are written and synced in 0.77 s,
+  against 0.5, the data being copied from the container's guest to the
+  server's.
+- Those are a shared volume's times through memory. Its requests go
+  through a pipe, at 0.15 ms and more each, as they did before iteration
+  58, on a kernel other than runwhp's, and for containers past about the
+  60th that uses the volume at once. A privileged container that serves its
+  volume to others can find the memory they share, as `/dev/pmem1` once it
+  makes the node, and read or garble their requests; it has the volume's
+  disk already, and their runwhps end a stream that makes no sense.
+- A program that keeps a directory of a shared volume open and starts its
+  listing again with `rewinddir` may miss, for up to a second, names
+  another container has made or removed since. One that opens the
+  directory again does not.
+- What a container caches of a shared volume, but for listings, is recalled
+  before another container's change to it returns, and the change waits for
+  it: before iteration 58, 3.5 ms at p50 and 10 ms at p99 when two
+  containers work in one directory at once, the object then going to nobody for two seconds. A recall that
   cannot be made in time, its guest starved of the host's CPU, or a lock
   its kernel needs held longer, waits out the container's lease, a
   second. A file removed
@@ -116,7 +122,9 @@
   volume, keep their vCPUs busy for 500 µs after each request, at the
   lowest priority: a container asking every millisecond or so keeps two
   of the host's cores busy for as long as it does, or the holder's
-  guest's every vCPU.
+  guest's every vCPU. The first 100 µs of it, 50 in a holder's guest, are
+  at the usual priority, on one vCPU, and a container's vCPU that waits
+  for a reply stays busy for up to 200 µs.
 - A container sees other containers' writes to a shared volume through
   shared memory mappings only once they sync them, and no inotify event
   for them. The events for their other changes come in batches, every
@@ -127,8 +135,8 @@
   as a holder hands it on or a created holder boots again onto its server,
   is a container's alone again once its server stops, idle.
 - A tmpfs volume's files are in its own guest's memory, served through
-  FUSE as a shared volume is: `tar -x` of 10,000 files into one takes 28 s,
-  against 0.5 s into `--tmpfs`, and 200 MB move at 240-290 MB/s. Without a
+  FUSE as a shared volume is: `tar -x` of 10,000 files into one takes 7.5 s,
+  against 0.5 s into `--tmpfs`, and 200 MB move at 450-900 MB/s. Without a
   size in its `o`, it holds at most 512 MiB, half its guest's memory,
   where Docker's holds half the host's. Every start on one when no other
   container uses it boots that guest, about 90 ms.
