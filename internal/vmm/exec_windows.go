@@ -30,7 +30,7 @@ type ExecStreams struct {
 // guestspec.ExecPort).
 type ExecSession struct {
 	ctl    io.ReadWriteCloser
-	events *json.Decoder
+	events *bufio.Reader
 	ctlMu  sync.Mutex
 
 	conns   []io.Closer
@@ -63,10 +63,10 @@ func StartExec(ctx context.Context, dial ExecDialer, ex *guestspec.Exec, streams
 	if err != nil {
 		return nil, err
 	}
-	s := &ExecSession{ctl: ctl, events: json.NewDecoder(r), detach: ex.Detach,
+	s := &ExecSession{ctl: ctl, events: r, detach: ex.Detach,
 		started: make(chan struct{}), done: make(chan struct{})}
 	var ev guestspec.ExecEvent
-	if err := s.events.Decode(&ev); err != nil {
+	if err := guestspec.ReadMessage(s.events, &ev); err != nil {
 		ctl.Close()
 		return nil, fmt.Errorf("init did not answer runwhp exec: %w", err)
 	}
@@ -122,7 +122,7 @@ func StartExec(ctx context.Context, dial ExecDialer, ex *guestspec.Exec, streams
 func (s *ExecSession) read() {
 	for {
 		var ev guestspec.ExecEvent
-		if err := s.events.Decode(&ev); err != nil {
+		if err := guestspec.ReadMessage(s.events, &ev); err != nil {
 			s.end(guestspec.ExecEvent{Exited: true, Exit: guestspec.ExitSignalBase + guestspec.SIGKILL,
 				Error: "the container stopped while the command ran"})
 			return

@@ -581,7 +581,7 @@ func (s *VolumeServer) importHandover(v *volume.Volume, g *Guest, h *volumeHando
 		return
 	}
 	var reply guestspec.ImportReply
-	if err := json.NewDecoder(c).Decode(&reply); err != nil {
+	if err := guestspec.ReadMessage(bufio.NewReader(c), &reply); err != nil {
 		s.logf("taking up the sessions container %s handed on: %v", h.From, err)
 		return
 	}

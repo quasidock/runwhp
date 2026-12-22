@@ -89,13 +89,9 @@ func (r *breakRelay) run(ctx context.Context) {
 	go func() {
 		br := bufio.NewReader(conn)
 		for {
-			line, err := br.ReadBytes('\n')
-			if err != nil {
-				return
-			}
 			var d guestspec.BreakDone
-			if json.Unmarshal(line, &d) != nil {
-				continue
+			if err := guestspec.ReadMessage(br, &d); err != nil {
+				return // init's messages can be read, all of them
 			}
 			if f := r.fwds[d.Vol]; f != nil {
 				f.SendNote(d.Ack)

@@ -181,11 +181,7 @@ func (w *guestWatch) batch(conn *virtio.VsockConn, r *bufio.Reader, seq uint64, 
 	if _, err := conn.Write(append(b, '\n')); err != nil {
 		return ack, err
 	}
-	line, err := r.ReadBytes('\n')
-	if err != nil {
-		return ack, err
-	}
-	if err := json.Unmarshal(line, &ack); err != nil {
+	if err := guestspec.ReadMessage(r, &ack); err != nil {
 		return ack, err
 	}
 	if ack.Seq != seq {

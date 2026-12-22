@@ -170,7 +170,7 @@ const DefaultCPUs = 4
 // lines, and keeps how the container ended.
 type eventWriter struct {
 	mu     sync.Mutex
-	buf    []byte
+	lines  guestspec.MessageSplitter
 	status guestspec.Status
 	ok     bool
 	// onReady, if set, is called when a container booted to wait for its
@@ -211,61 +211,58 @@ type eventWriter struct {
 func (w *eventWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.buf = append(w.buf, p...)
-	for {
-		i := strings.IndexByte(string(w.buf), '\n')
-		if i < 0 {
-			break
-		}
-		var ev guestspec.Event
-		if err := json.Unmarshal(w.buf[:i], &ev); err == nil {
-			if boottrace.On {
-				w.trace(&ev)
-			}
-			if (ev.Ready || ev.Started) && w.onBooted != nil {
-				w.onBooted()
-				w.onBooted = nil
-			}
-			switch {
-			case ev.Exited:
-				w.status, w.ok = guestspec.Status{Exit: ev.Exit, Error: ev.Error}, true
-				if ev.Final && w.onFinal != nil {
-					w.onFinal()
-				}
-				if !ev.Final && w.onStepEnded != nil {
-					w.onStepEnded(w.status)
-				}
-			case ev.Ready && w.onReady != nil:
-				w.onReady()
-			case ev.Started && w.onStarted != nil:
-				w.onStarted(ev.Pid)
-			case ev.Ended && w.onEnded != nil:
-				w.onEnded()
-			case ev.Stats != nil && w.onStats != nil:
-				w.onStats(ev.Stats)
-			case ev.Top != nil && w.onTop != nil:
-				w.onTop(ev.Top)
-			case ev.Freeze != nil && w.onFreeze != nil:
-				w.onFreeze(ev.Freeze)
-			case ev.Limits != nil && w.onLimits != nil:
-				w.onLimits(ev.Limits)
-			case ev.Network != nil && w.onNetwork != nil:
-				w.onNetwork(ev.Network)
-			case ev.Memory != nil && w.onMemory != nil:
-				w.onMemory(ev.Memory)
-			case ev.Member != nil && w.onMember != nil:
-				w.onMember(ev.Member)
-			case ev.Listen != nil && w.onListen != nil:
-				w.onListen(ev.Listen)
-			case ev.ServeVolume != nil && w.onServeVolume != nil:
-				w.onServeVolume(ev.ServeVolume)
-			case ev.Handover != nil && w.onHandover != nil:
-				w.onHandover(ev.Handover)
-			}
-		}
-		w.buf = w.buf[i+1:]
-	}
+	w.lines.Write(p, w.message)
 	return len(p), nil
+}
+
+// message takes one of init's events. w.mu is held.
+func (w *eventWriter) message(line []byte) {
+	var ev guestspec.Event
+	if err := json.Unmarshal(line, &ev); err == nil {
+		if boottrace.On {
+			w.trace(&ev)
+		}
+		if (ev.Ready || ev.Started) && w.onBooted != nil {
+			w.onBooted()
+			w.onBooted = nil
+		}
+		switch {
+		case ev.Exited:
+			w.status, w.ok = guestspec.Status{Exit: ev.Exit, Error: ev.Error}, true
+			if ev.Final && w.onFinal != nil {
+				w.onFinal()
+			}
+			if !ev.Final && w.onStepEnded != nil {
+				w.onStepEnded(w.status)
+			}
+		case ev.Ready && w.onReady != nil:
+			w.onReady()
+		case ev.Started && w.onStarted != nil:
+			w.onStarted(ev.Pid)
+		case ev.Ended && w.onEnded != nil:
+			w.onEnded()
+		case ev.Stats != nil && w.onStats != nil:
+			w.onStats(ev.Stats)
+		case ev.Top != nil && w.onTop != nil:
+			w.onTop(ev.Top)
+		case ev.Freeze != nil && w.onFreeze != nil:
+			w.onFreeze(ev.Freeze)
+		case ev.Limits != nil && w.onLimits != nil:
+			w.onLimits(ev.Limits)
+		case ev.Network != nil && w.onNetwork != nil:
+			w.onNetwork(ev.Network)
+		case ev.Memory != nil && w.onMemory != nil:
+			w.onMemory(ev.Memory)
+		case ev.Member != nil && w.onMember != nil:
+			w.onMember(ev.Member)
+		case ev.Listen != nil && w.onListen != nil:
+			w.onListen(ev.Listen)
+		case ev.ServeVolume != nil && w.onServeVolume != nil:
+			w.onServeVolume(ev.ServeVolume)
+		case ev.Handover != nil && w.onHandover != nil:
+			w.onHandover(ev.Handover)
+		}
+	}
 }
 
 // trace notes init's events for RUNWHP_TRACE=boot, and places its stamps
