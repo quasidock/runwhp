@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/quasidock/runwhp/internal/buildtrace"
@@ -217,32 +218,60 @@ func (b *builder) dispatchAll(ctx context.Context) error {
 }
 
 // leaseCaches holds the cache volumes p mounts until the function it
-// returns is called: a volume is one guest's at a time, and stages may
-// build at once. Taken in order of their IDs, no two steps wait on each
-// other.
-func (b *builder) leaseCaches(p *Process) func() {
+// returns is called: a volume is one guest's at a time, and stages, and
+// other builds, may run steps at once. It waits for those others have,
+// until ctx ends, and says so in the step's output. Taken in order of their
+// IDs, no two steps wait on each other.
+func (b *builder) leaseCaches(ctx context.Context, p *Process) (release func(), err error) {
 	if p == nil {
-		return func() {}
+		return func() {}, nil
 	}
-	var ids []string
-	for _, m := range p.Mounts {
-		if m.Kind == "cache" {
-			ids = append(ids, m.ID)
+	var held []func()
+	release = func() {
+		for _, r := range held {
+			r()
 		}
 	}
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
-	held := make([]*sync.Mutex, 0, len(ids))
-	for _, id := range ids {
-		v, _ := b.caches.LoadOrStore(id, &sync.Mutex{})
-		m := v.(*sync.Mutex)
-		m.Lock()
-		held = append(held, m)
-	}
-	return func() {
-		for _, m := range held {
-			m.Unlock()
+	var mounts []*Mount
+	for i := range p.Mounts {
+		if m := &p.Mounts[i]; m.Kind == "cache" {
+			mounts = append(mounts, m)
 		}
+	}
+	slices.SortStableFunc(mounts, func(a, b *Mount) int { return strings.Compare(a.ID, b.ID) })
+	for i, m := range mounts {
+		if i > 0 && mounts[i-1].ID == m.ID {
+			continue
+		}
+		var r func()
+		if m.VolumeRoot != "" {
+			r, err = b.leaseSeeded(ctx, m.ID)
+		} else {
+			r, err = b.cache.LockVolume(ctx, m.ID, func() {
+				if p.Output != nil {
+					fmt.Fprintf(p.Output, "waiting for cache mount %s, in use by another step\n", cmpOr(m.CacheID, m.ID))
+				}
+			})
+		}
+		if err != nil {
+			release()
+			return nil, err
+		}
+		held = append(held, r)
+	}
+	return release, nil
+}
+
+// leaseSeeded holds a volume of the build's own, which only its stages
+// share.
+func (b *builder) leaseSeeded(ctx context.Context, id string) (func(), error) {
+	v, _ := b.seededHeld.LoadOrStore(id, make(chan struct{}, 1))
+	held := v.(chan struct{})
+	select {
+	case held <- struct{}{}:
+		return func() { <-held }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 

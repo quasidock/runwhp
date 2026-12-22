@@ -194,8 +194,8 @@ type Mount struct {
 	// Layers are a layers mount's, by diff ID, bottom first: a stage's or
 	// an image's, for a bind from= one.
 	Layers []string
-	// ID is a cache mount's volume.
-	ID string
+	// ID is a cache mount's volume, and CacheID its id=, or its target.
+	ID, CacheID string
 	// ReadOnly is false for a bind or layers mount that takes writes,
 	// which the step's guest throws away.
 	ReadOnly bool
@@ -235,6 +235,10 @@ type Worker interface {
 type Cache interface {
 	Get(key string) (buildcache.Entry, bool)
 	Put(e buildcache.Entry) error
+	// LockVolume holds the cache mount volume name against every other
+	// step of any build on the store until release is called. It waits
+	// until ctx ends, calling waiting once if it has to.
+	LockVolume(ctx context.Context, name string, waiting func()) (release func(), err error)
 }
 
 // builder is one build's state.
@@ -258,9 +262,9 @@ type builder struct {
 	argsMu   sync.Mutex
 	// pool lends workers to stages.
 	pool *pool
-	// caches holds a *sync.Mutex for each cache volume, by ID: a step
-	// that mounts it holds it.
-	caches sync.Map
+	// seededHeld holds a chan struct{} for each seeded cache volume, by
+	// ID: a step that mounts it fills it.
+	seededHeld sync.Map
 	// seeded is the store of cache volumes from= seeds, made when first
 	// needed and removed with the build, under seededMu.
 	seeded   string
@@ -1154,7 +1158,10 @@ func (b *builder) layerStep(ctx context.Context, s *stage, msg string, key []str
 		if step.Build != nil && len(pending) == 0 {
 			l, err = step.Build(ctx)
 		} else {
-			release := b.leaseCaches(step.Run)
+			var release func()
+			if release, err = b.leaseCaches(ctx, step.Run); err != nil {
+				return false, err
+			}
 			l, err = s.w.Step(ctx, step)
 			release()
 		}

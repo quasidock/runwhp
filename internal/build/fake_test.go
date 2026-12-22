@@ -280,9 +280,42 @@ func (w *fakeWorker) Import(r io.Reader) (Layer, error) {
 type memCache struct {
 	mu      sync.Mutex
 	entries map[string]buildcache.Entry
+	volumes map[string]bool // those held
 }
 
-func newMemCache() *memCache { return &memCache{entries: map[string]buildcache.Entry{}} }
+func newMemCache() *memCache {
+	return &memCache{entries: map[string]buildcache.Entry{}, volumes: map[string]bool{}}
+}
+
+func (c *memCache) TryLockVolume(name string) (func(), bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.volumes[name] {
+		return nil, false, nil
+	}
+	c.volumes[name] = true
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.volumes, name)
+	}, true, nil
+}
+
+func (c *memCache) LockVolume(ctx context.Context, name string, waiting func()) (func(), error) {
+	for first := true; ; first = false {
+		if release, ok, _ := c.TryLockVolume(name); ok {
+			return release, nil
+		}
+		if first {
+			waiting()
+		}
+		select {
+		case <-time.After(time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
 
 func (c *memCache) Get(key string) (buildcache.Entry, bool) {
 	c.mu.Lock()

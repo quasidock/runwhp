@@ -179,3 +179,46 @@ func TestForkFails(t *testing.T) {
 		t.Errorf("%d guests ran at once on one worker", st.maxRunning)
 	}
 }
+
+// TestCacheMountWaits runs two builds that mount one cache at once: the
+// second waits for the first's step, and says so.
+func TestCacheMountWaits(t *testing.T) {
+	cache := newMemCache()
+	release, _, _ := cache.TryLockVolume(CacheVolume("/c"))
+	df := []byte("FROM alpine:3.20\nRUN --mount=type=cache,target=/c true\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	said := make(chan string, 1)
+	out := writerFunc(func(p []byte) (int, error) {
+		if strings.Contains(string(p), "waiting") {
+			said <- string(p)
+		}
+		return len(p), nil
+	})
+	w := newFakeWorker()
+	ended := make(chan error, 1)
+	build := func(ctx context.Context) {
+		_, err := Build(ctx, w, cache, Options{Dockerfile: df, Progress: NewProgress(out, nil)})
+		ended <- err
+	}
+	go build(ctx)
+	if got := <-said; !strings.Contains(got, "waiting for cache mount /c, in use by another step") {
+		t.Errorf("the wait: %q", got)
+	}
+	cancel()
+	if err := <-ended; !errors.Is(err, context.Canceled) {
+		t.Errorf("a build cancelled as it waits: %v", err)
+	}
+	go build(context.Background())
+	<-said
+	if w.count() != 0 {
+		t.Error("the step ran without its cache")
+	}
+	release()
+	if err := <-ended; err != nil || w.count() != 1 {
+		t.Errorf("once the cache is free: %v, %d steps", err, w.count())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
