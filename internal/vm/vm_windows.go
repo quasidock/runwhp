@@ -143,6 +143,10 @@ type machine struct {
 	pins   pinning
 
 	regions []*region // read-only memory past RAM, from Prepared.MapRegion
+	// shared is the memory the guest shares with other processes, from
+	// MapShared, and sharedBase the first address it may have.
+	shared     atomic.Pointer[sharedRegion]
+	sharedBase uint64
 
 	// devMu guards virtio, the transports of every function the bus has
 	// had, those it took off it included, and draining, set as the guest
@@ -293,6 +297,7 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	if plan.Hotplug > 0 {
 		span = HotplugBase(plan.Memory) + plan.Hotplug
 	}
+	m.sharedBase = HotplugBase(plan.Memory) + plan.Hotplug
 	host, mem, err := whp.ReserveMemory(span)
 	if err != nil {
 		return nil, err
@@ -981,10 +986,12 @@ func (v *vcpu) loop() {
 			// Nor is read-only memory: a chunk of it not mapped yet, or a
 			// write.
 			reason = exitRegionFault
+		} else if reason == whp.ExitMemoryAccess && m.shared.Load().contains(exit.MemGpa()) {
+			reason = exitSharedFault
 		}
 		v.live.kind.Store(reason)
 		switch reason {
-		case whp.ExitMemoryAccess, exitMemFault, exitRegionFault:
+		case whp.ExitMemoryAccess, exitMemFault, exitRegionFault, exitSharedFault:
 			v.live.addr.Store(exit.MemGpa())
 		case whp.ExitIoPort:
 			v.live.addr.Store(uint64(exit.IoPort()))
@@ -1025,6 +1032,10 @@ func (v *vcpu) handle(reason uint32, exit *whp.ExitContext) uint32 {
 			v.dump()
 			m.stop.stop("", false, err)
 		}
+	case exitSharedFault:
+		if err := m.shared.Load().fault(exit.MemGpa()); err != nil {
+			m.stop.stop("", false, fmt.Errorf("%w%s", err, v.on()))
+		}
 	case whp.ExitIoPort:
 		if err := v.handleIO(exit); err != nil {
 			m.stop.stop("", false, err)
@@ -1063,6 +1074,7 @@ const (
 	exitMemFault    = 0x10001
 	exitMmioFast    = 0x10002
 	exitRegionFault = 0x10003
+	exitSharedFault = 0x10004
 )
 
 // fault maps the RAM a memory-access exit touched, so the instruction can
@@ -1399,6 +1411,8 @@ func exitName(kind uint32) string {
 		return "memfault"
 	case exitRegionFault:
 		return "regionfault"
+	case exitSharedFault:
+		return "sharedfault"
 	case whp.ExitUnrecoverableException:
 		return "triple-fault"
 	case whp.ExitApicEoi:
