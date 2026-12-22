@@ -40,6 +40,8 @@ type share struct {
 	root path   // NT path of Path, with links in it resolved
 	win  string // Win32 path of Path
 	eas  bool   // the volume keeps extended attributes, so WSL metadata
+	// held, for a share not on a drive, is what its files are opened from.
+	held *heldRoot
 	node *node
 }
 
@@ -178,10 +180,13 @@ func New(shares []Share, logf func(format string, a ...any)) (*FS, error) {
 	for _, s := range shares {
 		sh, err := openShare(s)
 		if err != nil {
+			fs.Close()
 			return nil, err
 		}
 		st, err := statPath(sh.root)
 		if err != nil {
+			sh.held.close()
+			fs.Close()
 			return nil, fmt.Errorf("%s: %w", s.Path, err)
 		}
 		typ := uint32(fuse.ModeDir)
@@ -223,14 +228,31 @@ func openShare(s Share) (*share, error) {
 	if !s.File && !isDir {
 		return nil, fmt.Errorf("%s is not a directory", s.Path)
 	}
-	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+	win, err := finalPath(h, 0)
 	if err != nil {
 		return nil, fmt.Errorf("%s: resolving the path: %w", s.Path, err)
 	}
-	win := windows.UTF16ToString(buf[:n])
+	if p := ntPath(win); p.onDrive() {
+		if _, err := statPath(p); errors.Is(err, windows.STATUS_REPARSE_POINT_ENCOUNTERED) || volumesByName {
+			// On a volume mounted in a folder, whose mount point is a link:
+			// by the volume's own name, there is none on the way.
+			if v, err := finalPath(h, volumeNameGUID); err == nil {
+				win = v
+			}
+		}
+	}
+	var held *heldRoot
+	if p := ntPath(win); !p.onDrive() {
+		if !isDir {
+			p = p[:strings.LastIndexByte(string(p), '\\')]
+		}
+		if held, err = holdRoot(p); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.Path, err)
+		}
+	}
 	var flags uint32
 	if err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		held.close()
 		return nil, fmt.Errorf("%s: %w", s.Path, err)
 	}
 	return &share{
@@ -238,7 +260,26 @@ func openShare(s Share) (*share, error) {
 		root:  ntPath(win),
 		win:   win,
 		eas:   flags&windows.FILE_SUPPORTS_EXTENDED_ATTRIBUTES != 0,
+		held:  held,
 	}, nil
+}
+
+// volumesByName, set by tests, names every share's volume by its GUID, as
+// that of one on a volume mounted in a folder is: making such a mount takes
+// an administrator.
+var volumesByName bool
+
+// volumeNameGUID has GetFinalPathNameByHandle name the volume by its GUID.
+const volumeNameGUID = 1
+
+// finalPath is the path of what h is open on, with no links in it.
+func finalPath(h windows.Handle, flags uint32) (string, error) {
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), flags)
+	if err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buf[:n]), nil
 }
 
 // Close closes every handle the guest left open.
@@ -251,6 +292,9 @@ func (fs *FS) Close() error {
 			fs.finish(h)
 		}
 		delete(fs.handles, fh)
+	}
+	for _, sh := range fs.shares {
+		sh.held.close()
 	}
 	return nil
 }

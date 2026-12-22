@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -96,20 +97,54 @@ func ntPath(win string) path {
 	return path(`\??\` + win)
 }
 
-// open opens or creates p. It never follows a reparse point at p itself.
-// The handle is synchronous, so reads and writes at an offset complete before
-// they return. created reports whether the file is new.
+// pathAttrs has Windows refuse a path that leads through a link, a junction
+// say, with STATUS_REPARSE_POINT_ENCOUNTERED: no path hostfs makes does, as
+// no node of a directory is a link's, unless a link has since taken the
+// directory's place, and it may lead anywhere on the host. Cloud files'
+// directories, which are reparse points too, their filter resolves before
+// Windows sees them.
+const pathAttrs = windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE
+
+// open opens or creates p, opening a link at p itself, not what it leads
+// to. The handle is synchronous, so reads and writes at an offset complete
+// before they return. created reports whether the file is new.
 func open(p path, access, disposition, options, attrs uint32, ea []byte) (h windows.Handle, created bool, err error) {
 	return createFile(p, access, disposition, options|windows.FILE_OPEN_REPARSE_POINT, attrs, ea)
 }
 
+// openParent opens the directory p is in, for nameInfo.
+func openParent(p path) (windows.Handle, error) {
+	dir := p[:strings.LastIndexByte(string(p), '\\')]
+	if strings.HasSuffix(string(dir), ":") {
+		dir += `\` // a drive's root, not the drive
+	}
+	h, _, err := createFile(dir, windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, 0, nil)
+	return h, err
+}
+
+// createFile is open, but for a link at p, which it refuses.
 func createFile(p path, access, disposition, options, attrs uint32, ea []byte) (windows.Handle, bool, error) {
 	defer traceCreate(disposition, ea).Since(fstrace.Start())
-	name, err := windows.NewNTUnicodeString(string(p))
+	if !p.onDrive() {
+		var h windows.Handle
+		var created bool
+		err := atHeld(p, func(root windows.Handle, name string) (err error) {
+			h, created, err = ntCreate(root, name, pathAttrs, access, disposition, options, attrs, ea)
+			return err
+		})
+		return h, created, err
+	}
+	return ntCreate(0, string(p), pathAttrs, access, disposition, options, attrs, ea)
+}
+
+// ntCreate calls NtCreateFile for the file called file from the directory
+// root, or by its whole path if root is 0.
+func ntCreate(root windows.Handle, file string, objAttrs, access, disposition, options, attrs uint32, ea []byte) (windows.Handle, bool, error) {
+	name, err := windows.NewNTUnicodeString(file)
 	if err != nil {
 		return 0, false, fuse.EINVAL
 	}
-	oa := &windows.OBJECT_ATTRIBUTES{ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	oa := &windows.OBJECT_ATTRIBUTES{RootDirectory: root, ObjectName: name, Attributes: objAttrs}
 	oa.Length = uint32(unsafe.Sizeof(*oa))
 	var iosb windows.IO_STATUS_BLOCK
 	var h windows.Handle
@@ -306,11 +341,18 @@ func statName(p path) (fileStat, bool, error) {
 // reparse point at p.
 func queryByName(p path, class uint32, b []byte) error {
 	defer traceByName.Since(fstrace.Start())
-	name, err := windows.NewNTUnicodeString(string(p))
+	if !p.onDrive() {
+		return atHeld(p, func(root windows.Handle, name string) error { return ntQueryByName(root, name, class, b) })
+	}
+	return ntQueryByName(0, string(p), class, b)
+}
+
+func ntQueryByName(root windows.Handle, file string, class uint32, b []byte) error {
+	name, err := windows.NewNTUnicodeString(file)
 	if err != nil {
 		return fuse.EINVAL
 	}
-	oa := &windows.OBJECT_ATTRIBUTES{ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	oa := &windows.OBJECT_ATTRIBUTES{RootDirectory: root, ObjectName: name, Attributes: pathAttrs}
 	oa.Length = uint32(unsafe.Sizeof(*oa))
 	var iosb windows.IO_STATUS_BLOCK
 	r, _, _ := procQueryByName.Call(uintptr(unsafe.Pointer(oa)), uintptr(unsafe.Pointer(&iosb)),
@@ -344,12 +386,15 @@ func setInfo(h windows.Handle, class uint32, buf []byte) error {
 }
 
 // nameInfo builds FILE_RENAME_INFORMATION(_EX) or FILE_LINK_INFORMATION
-// naming target by its full NT path. The three share one layout: a flags
-// word or BOOLEAN, a root directory handle, the name's length and the name.
-func nameInfo(flags uint32, target path) []byte {
-	name := utf16.Encode([]rune(string(target)))
-	b := buffer(20 + 2*len(name))
+// naming the target name in the directory parent, from openParent: Windows
+// would follow links on the way to a target given by its whole path. The
+// three share one layout: a flags word or BOOLEAN, a root directory handle,
+// the name's length and the name.
+func nameInfo(flags uint32, parent windows.Handle, target string) []byte {
+	name := utf16.Encode([]rune(target))
+	b := buffer(max(20+2*len(name), 24)) // at least the structure's size
 	le.PutUint32(b[0:], flags)
+	le.PutUint64(b[8:], uint64(parent))
 	le.PutUint32(b[16:], uint32(2*len(name)))
 	for i, c := range name {
 		le.PutUint16(b[20+2*i:], c)
@@ -496,6 +541,10 @@ func errno(err error) error {
 			return fuse.EMLINK
 		case windows.STATUS_MEDIA_WRITE_PROTECTED:
 			return fuse.EROFS
+		case windows.STATUS_REPARSE_POINT_ENCOUNTERED:
+			// A link is where a directory was: the guest looks its name up
+			// again.
+			return fuse.ESTALE
 		case windows.STATUS_STOPPED_ON_SYMLINK, windows.STATUS_IO_REPARSE_TAG_NOT_HANDLED, windows.STATUS_REPARSE_POINT_NOT_RESOLVED:
 			return fuse.ELOOP
 		case windows.STATUS_INVALID_HANDLE:

@@ -471,6 +471,11 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 		return errno(err)
 	}
 	defer closeHandle(h)
+	dir, err := openParent(dst)
+	if err != nil {
+		return errno(err)
+	}
+	defer closeHandle(dir)
 	st, err := statHandle(h)
 	if err != nil {
 		return errno(err)
@@ -501,13 +506,13 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 		f |= windows.FILE_RENAME_REPLACE_IF_EXISTS
 	}
 	move := func() error {
-		err := setInfo(h, classRenameX, nameInfo(f, dst))
+		err := setInfo(h, classRenameX, nameInfo(f, dir, baseName(dst)))
 		if err != nil && unsupported(err) {
 			var b uint32
 			if replace {
 				b = 1
 			}
-			err = setInfo(h, classRename, nameInfo(b, dst))
+			err = setInfo(h, classRename, nameInfo(b, dir, baseName(dst)))
 		}
 		return err
 	}
@@ -520,7 +525,7 @@ func (fs *FS) Rename(c fuse.Context, parent uint64, name string, newParent uint6
 		if rerr := fs.removeEmptyDir(dst); rerr != nil {
 			return rerr
 		}
-		err = setInfo(h, classRenameX, nameInfo(f, dst))
+		err = setInfo(h, classRenameX, nameInfo(f, dir, baseName(dst)))
 	}
 	if err != nil {
 		if errors.Is(errno(err), fuse.EEXIST) || (!replace && oldErr == nil) {
@@ -607,8 +612,13 @@ func (fs *FS) Link(c fuse.Context, id, newParent uint64, newName string) (fuse.E
 		return fuse.Entry{}, errno(err)
 	}
 	defer closeHandle(h)
+	dir, err := openParent(dst)
+	if err != nil {
+		return fuse.Entry{}, errno(err)
+	}
+	defer closeHandle(dir)
 	done := fs.adding(np, baseName(dst))
-	err = setInfo(h, classLink, nameInfo(0, dst))
+	err = setInfo(h, classLink, nameInfo(0, dir, baseName(dst)))
 	done(err == nil)
 	if err != nil {
 		err = errno(err)
