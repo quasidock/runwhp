@@ -14,11 +14,14 @@
 package hostfs
 
 import (
+	"encoding/binary"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/quasidock/runwhp/internal/fuse"
 )
+
+var le = binary.LittleEndian
 
 // maxName is the longest name, in bytes, Linux allows.
 const maxName = 255

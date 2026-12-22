@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -59,6 +60,9 @@ var testRootfs = []Mount{{Type: LayerMountType, Source: `C:\snap\3`,
 	Options: []string{"rw", `parentLayerPaths=["C:\\snap\\2","C:\\snap\\1"]`}}}
 
 func TestPlain(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("its paths are Windows's, as containerd gives them there")
+	}
 	cfg, err := Config(Task{Namespace: "default", ID: "f42fb0e7", Spec: loadSpec(t, "plain.json", ""), Rootfs: testRootfs})
 	if err != nil {
 		t.Fatal(err)

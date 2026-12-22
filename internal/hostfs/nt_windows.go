@@ -3,7 +3,6 @@
 package hostfs
 
 import (
-	"encoding/binary"
 	"errors"
 	"runtime"
 	"strings"
@@ -17,8 +16,6 @@ import (
 	"github.com/quasidock/runwhp/internal/fstrace"
 	"github.com/quasidock/runwhp/internal/fuse"
 )
-
-var le = binary.LittleEndian
 
 // File information classes for NtQueryInformationFile and
 // NtSetInformationFile. x/sys/windows has some of them, and names class 72,
