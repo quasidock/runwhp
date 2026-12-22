@@ -8,7 +8,9 @@ package whp
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -269,7 +271,36 @@ func Present() bool {
 	return Capability(CapHypervisorPresent, unsafe.Pointer(&present), 4) == nil && present != 0
 }
 
-type Partition struct{ h uintptr }
+// Partition is a WHP partition.
+//
+// Windows does not check the handles it is given: a call on a partition that
+// is being deleted, or has been, uses memory it has freed, and a
+// WHvCancelRunVirtualProcessor then ends the process with
+// STATUS_HEAP_CORRUPTION, or damages its heap for something else to find.
+// So the calls made from threads other than the vCPUs' hold use, shared,
+// and Close takes it whole: after it they fail with ErrClosed. The others
+// are for the partition's owner, who makes none once it has closed it.
+type Partition struct {
+	h      uintptr
+	use    sync.RWMutex
+	closed bool // guarded by use
+}
+
+// ErrClosed is what calls on a closed partition return.
+var ErrClosed = errors.New("the partition is closed")
+
+// enter keeps the partition from being deleted until leave is called, or
+// reports false if it has been.
+func (p *Partition) enter() bool {
+	p.use.RLock()
+	if p.closed {
+		p.use.RUnlock()
+		return false
+	}
+	return true
+}
+
+func (p *Partition) leave() { p.use.RUnlock() }
 
 func CreatePartition() (*Partition, error) {
 	if err := whpDLL.Load(); err != nil {
@@ -280,7 +311,7 @@ func CreatePartition() (*Partition, error) {
 	if err := check("WHvCreatePartition", r); err != nil {
 		return nil, err
 	}
-	return &Partition{h}, nil
+	return &Partition{h: h}, nil
 }
 
 func (p *Partition) SetProperty(code uint32, buf unsafe.Pointer, size uint32) error {
@@ -293,12 +324,24 @@ func (p *Partition) Setup() error {
 	return check("WHvSetupPartition", r)
 }
 
+// Close deletes the partition, once the calls other threads are making on
+// it have returned. A second Close does nothing.
 func (p *Partition) Close() error {
+	p.use.Lock()
+	defer p.use.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
 	r, _, _ := procDeletePartition.Call(p.h)
 	return check("WHvDeletePartition", r)
 }
 
 func (p *Partition) MapGpa(host uintptr, gpa, size uint64, flags uint32) error {
+	if !p.enter() {
+		return ErrClosed
+	}
+	defer p.leave()
 	r, _, _ := procMapGpaRange.Call(p.h, host, uintptr(gpa), uintptr(size), uintptr(flags))
 	return check("WHvMapGpaRange", r)
 }
@@ -313,6 +356,10 @@ func (p *Partition) PopulateGpa(gpa, size uint64) error { return p.populate(gpa,
 func (p *Partition) PopulateGpaRead(gpa, size uint64) error { return p.populate(gpa, size, AccessRead) }
 
 func (p *Partition) populate(gpa, size uint64, access uint32) error {
+	if !p.enter() {
+		return ErrClosed
+	}
+	defer p.leave()
 	r := struct{ gpa, size uint64 }{gpa, size}          // WHV_MEMORY_RANGE_ENTRY
 	advice := struct{ flags, access uint32 }{0, access} // WHV_ADVISE_GPA_RANGE_POPULATE
 	const advicePopulate = 0
@@ -324,6 +371,10 @@ func (p *Partition) populate(gpa, size uint64, access uint32) error {
 // UnmapGpa removes a mapping made by MapGpa. The range must be exactly one
 // that was mapped.
 func (p *Partition) UnmapGpa(gpa, size uint64) error {
+	if !p.enter() {
+		return ErrClosed
+	}
+	defer p.leave()
 	r, _, _ := procUnmapGpaRange.Call(p.h, uintptr(gpa), uintptr(size))
 	return check("WHvUnmapGpaRange", r)
 }
@@ -343,8 +394,14 @@ func (p *Partition) Run(index uint32, ctx *ExitContext) error {
 	return check("WHvRunVirtualProcessor", r)
 }
 
-// Cancel makes a running Run call return with ExitCanceled. Safe from any thread.
-func (p *Partition) Cancel(index uint32) { procCancelRunVP.Call(p.h, uintptr(index), 0) }
+// Cancel makes a running Run call return with ExitCanceled. Safe from any
+// thread; it does nothing once the partition is closed.
+func (p *Partition) Cancel(index uint32) {
+	if p.enter() {
+		procCancelRunVP.Call(p.h, uintptr(index), 0)
+		p.leave()
+	}
+}
 
 func (p *Partition) SetRegs(index uint32, names []uint32, values []RegValue) error {
 	r, _, _ := procSetVPRegisters.Call(p.h, uintptr(index),
@@ -372,6 +429,10 @@ func (p *Partition) TranslateGva(index uint32, gva uint64) (uint64, bool) {
 // RequestInterrupt asks the hypervisor's local APIC emulation to deliver an
 // edge-triggered interrupt. It is safe to call from any thread.
 func (p *Partition) RequestInterrupt(deliveryMode, destMode, destination, vector uint32) error {
+	if !p.enter() {
+		return ErrClosed
+	}
+	defer p.leave()
 	// WHV_INTERRUPT_CONTROL {Type:8, DestinationMode:4, TriggerMode:4, ...; Destination; Vector}
 	ctl := struct {
 		flags       uint64
@@ -385,6 +446,10 @@ func (p *Partition) RequestInterrupt(deliveryMode, destMode, destination, vector
 // VPRuntime reports how long a virtual processor has run, in total and in
 // the hypervisor on its behalf (WHV_PROCESSOR_RUNTIME_COUNTERS).
 func (p *Partition) VPRuntime(index uint32) (total, hypervisor time.Duration, err error) {
+	if !p.enter() {
+		return 0, 0, ErrClosed
+	}
+	defer p.leave()
 	var c struct{ total, hypervisor uint64 } // 100 ns units
 	var written uint32
 	const counterSetRuntime = 0
