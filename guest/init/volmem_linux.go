@@ -41,8 +41,9 @@ var (
 // memoryStream is a session's stream through the shared memory.
 type memoryStream struct {
 	*shmstream.Stream
-	mem  []byte
-	conn *sessionConn // its bell
+	mem   []byte
+	conn  *sessionConn // its bell
+	looks time.Duration
 }
 
 // giveMemory answers a session's hello that asks for memory, on conn, and
@@ -79,13 +80,22 @@ func giveMemory(conn *sessionConn, held bool) (*memoryStream, error) {
 	if conn.spin != nil {
 		conn.spin.add(st)
 	}
-	return &memoryStream{st, mem, conn}, nil
+	looks := readerLooks
+	if held {
+		looks = readerLooksHeld
+	}
+	return &memoryStream{st, mem, conn, looks}, nil
 }
 
 // readerLooks is how long a session's reader looks for the next request
 // itself before it sleeps, and the spinner's threads look for it: waking it
 // costs more than most requests take to come.
-const readerLooks = 50 * time.Microsecond
+// In a container's guest it looks for less long, as it takes the
+// container's processes' time.
+const (
+	readerLooks     = 100 * time.Microsecond
+	readerLooksHeld = 50 * time.Microsecond
+)
 
 // lookers counts the readers that look. All but one of the vCPUs may be
 // taken so, as the readers run at the usual priority: the others' work, the
@@ -103,7 +113,7 @@ func (m *memoryStream) Read(p []byte) (int, error) {
 					break
 				}
 				shmstream.Pause()
-				if i%16 == 0 && time.Since(start) > readerLooks {
+				if i%16 == 0 && time.Since(start) > m.looks {
 					break
 				}
 			}

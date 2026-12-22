@@ -269,8 +269,7 @@ func TestQuiet(t *testing.T) {
 			s.WriteQuiet(make([]byte, 100))
 		}
 	})
-	s.Write(nil)
-	s.wakeReader()
+	s.WakeReader()
 	within(t, "the read of them all", func() { total += <-got })
 	if total != 2+100*many {
 		t.Errorf("read %d bytes, want %d", total, 2+100*many)

@@ -33,7 +33,8 @@ type FsHandler interface {
 // FsAsyncHandler is implemented by FsHandlers that pass requests on, to be
 // served elsewhere, rather than serve them on the goroutine that calls
 // them. ServeAsync takes one request, as Serve does, and returns at once;
-// done is called, once, with the length of the reply written into reply.
+// done is called, once, with the length of the reply written into reply;
+// req is the handler's until then, and no longer.
 // The device calls ServeAsync on the vCPU that sent the request, and holds
 // no worker while it waits, so requests that wait long, such as a lock
 // request, hold up no other.
@@ -95,7 +96,17 @@ type fsChain struct {
 	head  uint16
 	req   []byte
 	reply [][]byte
+	// pooled, if set, is req's buffer, from largeRequests.
+	pooled *[]byte
 }
+
+// largeRequests are the buffers of an FsAsyncHandler's large requests,
+// used again once they are answered: making one afresh, half a MiB of
+// zeroes for a large write, costs about as much as copying it.
+var largeRequests = sync.Pool{New: func() any { return new([]byte) }}
+
+// largeRequest is the size past which a request's buffer is one of them.
+const largeRequest = 64 << 10
 
 func (f *Fs) DeviceID() uint32 { return 26 }
 func (f *Fs) NumQueues() int   { return fsRequestQueue + max(f.RequestQueues, 1) }
@@ -231,6 +242,7 @@ func (f *Fs) take(t *Transport, qi int) []fsChain {
 	if q == nil {
 		return nil
 	}
+	_, async := f.Handler.(FsAsyncHandler)
 	bad := false
 	var chains []fsChain
 	for {
@@ -250,7 +262,15 @@ func (f *Fs) take(t *Transport, qi int) []fsChain {
 				n += len(b.Data)
 			}
 		}
-		ch.req = make([]byte, 0, n)
+		if async && n > largeRequest {
+			ch.pooled = largeRequests.Get().(*[]byte)
+			if cap(*ch.pooled) < n {
+				*ch.pooled = make([]byte, 0, n)
+			}
+			ch.req = (*ch.pooled)[:0]
+		} else {
+			ch.req = make([]byte, 0, n)
+		}
 		for _, b := range c.Buffers {
 			if b.Writable {
 				ch.reply = append(ch.reply, b.Data)
@@ -293,6 +313,9 @@ func (f *Fs) serveThen(ch fsChain, then func()) {
 			f.BytesIn.Add(uint64(len(ch.req)))
 			f.BytesOut.Add(uint64(written))
 			f.complete(ch, written)
+			if ch.pooled != nil {
+				largeRequests.Put(ch.pooled)
+			}
 			if then != nil {
 				then()
 			}

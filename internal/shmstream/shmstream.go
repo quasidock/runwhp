@@ -338,6 +338,21 @@ func (s *Stream) Peek(p []byte) (bool, error) {
 // Write writes all of p, waiting while the ring is full.
 func (s *Stream) Write(p []byte) (int, error) { return s.write(p, false) }
 
+// piece is the most a write puts in the ring before it tells the other
+// side.
+const piece = 32 << 10
+
+// WakeReader rings for the other side's reader, if it sleeps: for what
+// WriteQuiet wrote.
+func (s *Stream) WakeReader() error {
+	s.use.RLock()
+	defer s.use.RUnlock()
+	if err := s.ended(); err != nil {
+		return err
+	}
+	return s.wakeReader()
+}
+
 // WriteQuiet writes p without waking a reader that sleeps, which finds it
 // with what is next written to it, for what nobody waits for.
 func (s *Stream) WriteQuiet(p []byte) (int, error) { return s.write(p, true) }
@@ -386,7 +401,9 @@ func (s *Stream) tryWrite(p []byte, quiet bool) (int, error) {
 		// What fills it may all have been written quietly.
 		return 0, s.wakeReader()
 	}
-	n = min(n, len(p))
+	// A piece at a time, so that the other side copies the first out while
+	// the next is copied in.
+	n = min(n, len(p), piece)
 	at := int(d.at % RingSize)
 	c := copy(d.buf[at:], p[:n])
 	copy(d.buf, p[c:n])

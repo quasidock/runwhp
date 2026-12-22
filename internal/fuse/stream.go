@@ -155,6 +155,7 @@ type outFrame struct {
 // package shmstream's Stream.
 type quietWriter interface {
 	WriteQuiet(p []byte) (int, error)
+	WakeReader() error
 }
 
 // combiningWriter writes frames from many goroutines without one of its
@@ -242,6 +243,9 @@ func (cw *combiningWriter) send(f outFrame) bool {
 }
 
 func (cw *combiningWriter) write(q []outFrame) error {
+	if qw, ok := cw.w.(quietWriter); ok {
+		return cw.writeEach(qw, q)
+	}
 	n := 0
 	for _, f := range q {
 		n += frameHeaderLen + len(f.msg)
@@ -250,30 +254,52 @@ func (cw *combiningWriter) write(q []outFrame) error {
 		cw.buf = make([]byte, 0, max(n, 64<<10))
 	}
 	b := cw.buf[:0]
-	quiet := true
 	for _, f := range q {
 		b = le.AppendUint32(b, uint32(len(f.msg)))
 		b = le.AppendUint32(b, f.replyMax)
 		b = append(b, f.msg...)
-		quiet = quiet && f.quiet
 	}
-	var err error
-	if qw, ok := cw.w.(quietWriter); ok && quiet {
-		_, err = qw.WriteQuiet(b)
-	} else {
-		_, err = cw.w.Write(b)
-	}
-	if Tracing {
-		for _, f := range q {
-			if f.replyMax != 0 && len(f.msg) >= inHeaderLen {
-				Mark(TraceSent, le.Uint64(f.msg[8:]))
-			}
-		}
-	}
+	_, err := cw.w.Write(b)
+	markSent(q)
 	if cap(cw.buf) > 4*streamBuffer {
 		cw.buf = nil // a burst of large frames: let it go
 	}
 	return err
+}
+
+// writeEach writes the frames one by one, as a write to a stream in memory
+// costs no system call, and need not be gathered into one: the other side
+// is woken once, after them.
+func (cw *combiningWriter) writeEach(w quietWriter, q []outFrame) error {
+	quiet := true
+	for _, f := range q {
+		var h [frameHeaderLen]byte
+		le.PutUint32(h[0:], uint32(len(f.msg)))
+		le.PutUint32(h[4:], f.replyMax)
+		if _, err := w.WriteQuiet(h[:]); err != nil {
+			return err
+		}
+		if _, err := w.WriteQuiet(f.msg); err != nil {
+			return err
+		}
+		quiet = quiet && f.quiet
+	}
+	markSent(q)
+	if quiet {
+		return nil
+	}
+	return w.WakeReader()
+}
+
+func markSent(q []outFrame) {
+	if !Tracing {
+		return
+	}
+	for _, f := range q {
+		if f.replyMax != 0 && len(f.msg) >= inHeaderLen {
+			Mark(TraceSent, le.Uint64(f.msg[8:]))
+		}
+	}
 }
 
 // stop fails every later send; frames queued are dropped.
@@ -329,7 +355,12 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 // its new server and closes conn. A frame read after m was asked is
 // dropped: the guest's side sends it again.
 func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error {
-	br := bufio.NewReaderSize(conn, streamBuffer)
+	// A stream in memory is read with no system call: a buffer would only
+	// have each frame copied once more.
+	var br io.Reader = conn
+	if _, ok := conn.(quietWriter); !ok {
+		br = bufio.NewReaderSize(conn, streamBuffer)
+	}
 	cw := newCombiningWriter(conn, func(error) {
 		// Replies can no longer be sent: end the stream, which ends the
 		// reading too.
@@ -389,12 +420,12 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 		op := Opcode(msg)
 		cw.send(outFrame{msg: reply[:n], quiet: op == opRelease || op == opReleasedir, release: func() { replies.Put(bp) }})
 	}
-	var buf []byte // the frame read; served inline, or copied
+	buf := large.Get().(*[]byte) // what a frame is read into
 	var err error
 	for {
 		var msg []byte
 		var replyMax uint32
-		msg, replyMax, err = readFrame(br, &buf)
+		msg, replyMax, err = readFrame(br, buf)
 		if err != nil || m != nil && m.asked.Load() {
 			break
 		}
@@ -423,13 +454,20 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 			serve(msg, replyMax)
 			continue
 		}
+		// The goroutine gets a copy of a small message, and of a large one
+		// the buffer it was read into.
 		pool := &small
+		var bp *[]byte
+		own := msg
 		if len(msg) > pageSize {
 			pool = &large
+			bp = buf
+			buf = large.Get().(*[]byte)
+		} else {
+			bp = small.Get().(*[]byte)
+			own = (*bp)[:len(msg)]
+			copy(own, msg)
 		}
-		bp := pool.Get().(*[]byte)
-		own := (*bp)[:len(msg)]
-		copy(own, msg)
 		if op != OpSetlkw {
 			sem <- struct{}{}
 		}
