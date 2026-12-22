@@ -235,6 +235,48 @@ func TestSpinner(t *testing.T) {
 	}
 }
 
+// TestQuiet writes what wakes nobody: a reader that sleeps gets it with
+// the next write that does, or once the ring is full.
+func TestQuiet(t *testing.T) {
+	c, s, _, sb, _ := pair(t)
+	got := make(chan int, 1)
+	total := 0
+	read := func(want int) {
+		go func() {
+			b := make([]byte, want)
+			n, _ := io.ReadFull(c, b)
+			got <- n
+		}()
+	}
+	read(2)
+	time.Sleep(20 * time.Millisecond) // it sleeps
+	s.WriteQuiet([]byte{1})
+	select {
+	case <-got:
+		t.Fatal("read before anything woke it")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if sb.rings.Load() != 0 {
+		t.Error("a quiet write rang the bell")
+	}
+	s.Write([]byte{2})
+	within(t, "the read", func() { total += <-got })
+	// More, quietly, than the ring holds, and never a write that wakes.
+	const many = 3 * RingSize / 100
+	read(100 * many)
+	within(t, "the quiet writes", func() {
+		for range many {
+			s.WriteQuiet(make([]byte, 100))
+		}
+	})
+	s.Write(nil)
+	s.wakeReader()
+	within(t, "the read of them all", func() { total += <-got })
+	if total != 2+100*many {
+		t.Errorf("read %d bytes, want %d", total, 2+100*many)
+	}
+}
+
 // TestWait has one goroutine wait while others read.
 func TestWait(t *testing.T) {
 	c, s, _, _, _ := pair(t)

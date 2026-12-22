@@ -146,6 +146,15 @@ type outFrame struct {
 	msg      []byte
 	replyMax uint32
 	release  func() // called once msg has been written, or dropped
+	// quiet says nobody waits for msg: the other side, if it sleeps, may
+	// read it with the next.
+	quiet bool
+}
+
+// quietWriter is a stream that can write without waking the other side:
+// package shmstream's Stream.
+type quietWriter interface {
+	WriteQuiet(p []byte) (int, error)
 }
 
 // combiningWriter writes frames from many goroutines without one of its
@@ -241,12 +250,19 @@ func (cw *combiningWriter) write(q []outFrame) error {
 		cw.buf = make([]byte, 0, max(n, 64<<10))
 	}
 	b := cw.buf[:0]
+	quiet := true
 	for _, f := range q {
 		b = le.AppendUint32(b, uint32(len(f.msg)))
 		b = le.AppendUint32(b, f.replyMax)
 		b = append(b, f.msg...)
+		quiet = quiet && f.quiet
 	}
-	_, err := cw.w.Write(b)
+	var err error
+	if qw, ok := cw.w.(quietWriter); ok && quiet {
+		_, err = qw.WriteQuiet(b)
+	} else {
+		_, err = cw.w.Write(b)
+	}
 	if Tracing {
 		for _, f := range q {
 			if f.replyMax != 0 && len(f.msg) >= inHeaderLen {
@@ -369,7 +385,9 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 			replies.Put(bp)
 			return
 		}
-		cw.send(outFrame{msg: reply[:n], release: func() { replies.Put(bp) }})
+		// The guest's side answers a RELEASE itself: see answered.
+		op := Opcode(msg)
+		cw.send(outFrame{msg: reply[:n], quiet: op == opRelease || op == opReleasedir, release: func() { replies.Put(bp) }})
 	}
 	var buf []byte // the frame read; served inline, or copied
 	var err error
@@ -481,7 +499,10 @@ type Forwarder struct {
 	gen     uint64 // counts the streams
 	poller  atomic.Pointer[poller]
 	pending map[uint64]forwarded
-	failed  error
+	// locked holds the owners that asked about POSIX locks, by file, since
+	// they last closed it: see answered.
+	locked map[lockOwner]bool
+	failed error
 	// holding is set from a NoteMoved until the new server has been sent
 	// what was waiting; requests that come meanwhile are queued.
 	holding  bool
@@ -489,9 +510,51 @@ type Forwarder struct {
 	movedGen uint64 // the stream whose NoteMoved came last
 
 	// Requests counts the requests forwarded, Failed those answered EIO
-	// because the stream had ended, and Moves the times the session
-	// followed its server's hand-over.
-	Requests, Failed, Moves atomic.Uint64
+	// because the stream had ended, Answered those the guest did not wait
+	// for the server for, and Moves the times the session followed its
+	// server's hand-over.
+	Requests, Failed, Answered, Moves atomic.Uint64
+}
+
+type lockOwner struct{ node, owner uint64 }
+
+// answered reports whether the guest is answered before the server is
+// asked, or without its being asked at all; f.mu is held.
+//
+//   - A FLUSH, sent at each close(2), only lets go of the closing
+//     process's POSIX locks on the file: if it has asked for none, there
+//     is nothing to do. So it is not sent.
+//   - A RELEASE, as the last close is done, has no answer but success,
+//     which nobody looks at; the server must still have it, to close the
+//     file and let go of its flock(2) locks. So it is sent, and waits for
+//     its reply as others do, to be sent again should the session move,
+//     but its guest does not wait. The stream keeps the order, so what the
+//     guest sends next comes after it.
+func (f *Forwarder) answered(op uint32, req []byte) (now, send bool) {
+	body := req[inHeaderLen:]
+	switch op {
+	case opGetlk, opSetlk, opSetlkw:
+		// fh, owner, start, end, type, pid, flags
+		if len(body) >= 44 && le.Uint32(body[40:])&LockFlock == 0 {
+			if f.locked == nil {
+				f.locked = map[lockOwner]bool{}
+			}
+			f.locked[lockOwner{le.Uint64(req[16:]), le.Uint64(body[8:])}] = true
+		}
+	case opFlush:
+		// fh, unused, padding, owner
+		if len(body) < 24 {
+			return false, true
+		}
+		k := lockOwner{le.Uint64(req[16:]), le.Uint64(body[16:])}
+		if !f.locked[k] {
+			return true, false
+		}
+		delete(f.locked, k)
+	case opRelease, opReleasedir:
+		return true, true
+	}
+	return false, true
 }
 
 type forwarded struct {
@@ -598,6 +661,21 @@ func (f *Forwarder) ServeAsync(req []byte, reply [][]byte, done func(uint32)) {
 		f.Failed.Add(1)
 		done(errorReply(reply, unique, EIO))
 		return
+	}
+	now, send := f.answered(op, req)
+	if now {
+		f.Answered.Add(1)
+	}
+	if !send {
+		f.mu.Unlock()
+		done(errorReply(reply, unique, 0))
+		return
+	}
+	if now {
+		guest, guestReply := done, reply
+		defer func() { guest(errorReply(guestReply, unique, 0)) }()
+		reply, done = [][]byte{make([]byte, outHeaderLen)}, func(uint32) {}
+		fr.replyMax = outHeaderLen
 	}
 	f.pending[unique] = forwarded{req, fr.replyMax, reply, done}
 	if f.holding {
@@ -861,7 +939,7 @@ func (f *Forwarder) Stats() string {
 	f.mu.Lock()
 	waiting := len(f.pending)
 	f.mu.Unlock()
-	s := fmt.Sprintf("fuse requests forwarded: %d, %d waiting, %d failed", f.Requests.Load(), waiting, f.Failed.Load())
+	s := fmt.Sprintf("fuse requests forwarded: %d, %d answered at once, %d waiting, %d failed", f.Requests.Load(), f.Answered.Load(), waiting, f.Failed.Load())
 	if m := f.Moves.Load(); m != 0 {
 		s += fmt.Sprintf(", moved %d times", m)
 	}

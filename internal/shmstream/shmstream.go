@@ -336,10 +336,21 @@ func (s *Stream) Peek(p []byte) (bool, error) {
 }
 
 // Write writes all of p, waiting while the ring is full.
-func (s *Stream) Write(p []byte) (int, error) {
+func (s *Stream) Write(p []byte) (int, error) { return s.write(p, false) }
+
+// WriteQuiet writes p without waking a reader that sleeps, which finds it
+// with what is next written to it, for what nobody waits for.
+func (s *Stream) WriteQuiet(p []byte) (int, error) { return s.write(p, true) }
+
+func (s *Stream) write(p []byte, quiet bool) (int, error) {
 	written := 0
 	for written < len(p) {
-		n, err := s.tryWrite(p[written:])
+		// With the ring full, a reader that sleeps must be woken to make
+		// room.
+		if quiet && len(p)-written > RingSize/2 {
+			quiet = false
+		}
+		n, err := s.tryWrite(p[written:], quiet)
 		written += n
 		if err != nil {
 			return written, err
@@ -352,8 +363,8 @@ func (s *Stream) Write(p []byte) (int, error) {
 }
 
 // tryWrite writes as much of p as there is room for. If there is none, it
-// has asked the other side for the bell once there is.
-func (s *Stream) tryWrite(p []byte) (int, error) {
+// has asked the other side for the bell once there is, and woken it.
+func (s *Stream) tryWrite(p []byte, quiet bool) (int, error) {
 	s.use.RLock()
 	defer s.use.RUnlock()
 	if err := s.ended(); err != nil {
@@ -368,8 +379,12 @@ func (s *Stream) tryWrite(p []byte) (int, error) {
 		d.r.writerIdle.Store(1)
 		n, err = s.room()
 	}
-	if n == 0 || err != nil {
+	if err != nil {
 		return 0, err
+	}
+	if n == 0 {
+		// What fills it may all have been written quietly.
+		return 0, s.wakeReader()
 	}
 	n = min(n, len(p))
 	at := int(d.at % RingSize)
@@ -377,10 +392,19 @@ func (s *Stream) tryWrite(p []byte) (int, error) {
 	copy(d.buf, p[c:n])
 	d.at += uint64(n)
 	d.r.written.Store(d.at)
-	if d.r.readerIdle.Load() != 0 && d.r.readerIdle.Swap(0) != 0 {
-		err = s.ring(bellRing)
+	if !quiet {
+		err = s.wakeReader()
 	}
 	return n, err
+}
+
+// wakeReader rings the bell if the other side's reader sleeps.
+func (s *Stream) wakeReader() error {
+	r := s.out.r
+	if r.readerIdle.Load() != 0 && r.readerIdle.Swap(0) != 0 {
+		return s.ring(bellRing)
+	}
+	return nil
 }
 
 // room is how many bytes the ring written to has room for.

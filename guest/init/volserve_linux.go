@@ -357,13 +357,6 @@ func mountTmpfsVolume(options string) error {
 	return syscall.Chmod(dataDir, uint32(mode))
 }
 
-// sessionStream is what carries a session's frames: its connection, or
-// memory shared with the container's runwhp. stop ends the reading alone.
-type sessionStream struct {
-	io.ReadWriteCloser
-	stop func()
-}
-
 // serveSession serves one container's requests until its connection ends.
 // hv, if set, is the volume the container has the disk of, which the
 // session can be handed on from.
@@ -374,7 +367,10 @@ func serveSession(vol *volfs.Volume, conn *sessionConn, hv *heldVolume) {
 		debugf("a session's hello: %v", err)
 		return
 	}
-	stream := sessionStream{ReadWriteCloser: conn, stop: func() { unix.Shutdown(conn.fd, unix.SHUT_RD) }}
+	// What carries the frames: the connection, or memory shared with the
+	// container's runwhp. stopReading ends the reading alone.
+	var stream io.ReadWriteCloser = conn
+	stopReading := func() { unix.Shutdown(conn.fd, unix.SHUT_RD) }
 	if hello.Memory {
 		m, err := giveMemory(conn, hv != nil)
 		if err != nil {
@@ -383,7 +379,7 @@ func serveSession(vol *volfs.Volume, conn *sessionConn, hv *heldVolume) {
 		}
 		if m != nil {
 			defer m.free()
-			stream = sessionStream{ReadWriteCloser: m, stop: m.CloseRead}
+			stream, stopReading = m, m.CloseRead
 		}
 	}
 	start := time.Now()
@@ -413,7 +409,7 @@ func serveSession(vol *volfs.Volume, conn *sessionConn, hv *heldVolume) {
 		hs := &heldSession{token: newToken(), s: s, srv: srv, moved: make(chan struct{}), release: make(chan struct{})}
 		// Ending the reading alone wakes the read waiting, and leaves the
 		// replies, and the note that the session moved, to go.
-		hs.move = fuse.NewMove(stream.stop, s.Hold)
+		hs.move = fuse.NewMove(stopReading, s.Hold)
 		if !hv.add(hs) {
 			s.Close()
 			return
