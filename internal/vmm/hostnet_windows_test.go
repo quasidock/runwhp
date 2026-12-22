@@ -24,6 +24,18 @@ func freePort(t *testing.T) uint16 {
 	return uint16(ln.Addr().(*net.TCPAddr).Port)
 }
 
+// freeUDPPort is freePort for UDP: Windows reserves ranges of ports for each
+// protocol, which nothing else may bind.
+func freeUDPPort(t *testing.T) uint16 {
+	t.Helper()
+	c, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	return uint16(c.LocalAddr().(*net.UDPAddr).Port)
+}
+
 // Without addresses, ports are published on the default ones, found with
 // the first port.
 func TestHostPortsDefaultAddresses(t *testing.T) {
@@ -85,7 +97,7 @@ func TestHostPorts(t *testing.T) {
 		return err == nil
 	}
 
-	a, b := freePort(t), freePort(t)
+	a, b := freePort(t), freeUDPPort(t)
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
