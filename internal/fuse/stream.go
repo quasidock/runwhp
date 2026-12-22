@@ -978,6 +978,9 @@ func (f *Forwarder) Stats() string {
 	waiting := len(f.pending)
 	f.mu.Unlock()
 	s := fmt.Sprintf("fuse requests forwarded: %d, %d answered at once, %d waiting, %d failed", f.Requests.Load(), f.Answered.Load(), waiting, f.Failed.Load())
+	if f.poller.Load() != nil {
+		s += ", through shared memory"
+	}
 	if m := f.Moves.Load(); m != 0 {
 		s += fmt.Sprintf(", moved %d times", m)
 	}

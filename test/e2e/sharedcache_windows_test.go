@@ -108,8 +108,6 @@ func forwarded(t *testing.T, v, script string) int {
 
 // TestSharedVolumeCacheSpeed: a container looking at files a second time
 // asks the server for nothing, caching what it was given the first time.
-// (Listing a directory is a request each time: a directory's content is
-// not cached.)
 func TestSharedVolumeCacheSpeed(t *testing.T) {
 	parallel(t)
 	// Leases of a minute, which the volume's server, started by this
