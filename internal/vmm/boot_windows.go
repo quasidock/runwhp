@@ -280,6 +280,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		growTo = shape.Memory
 	}
 	spec := containerSpec(cfg, storage, lr.file != nil, keep, network, hooks, opts, growTo, logf)
+	spec.MemInfo = growTo > 0 && opts.serve == "" && memInfoView()
 	if cfg.TTY {
 		if bio.Terminal {
 			spec.Rows, spec.Cols, _ = TerminalSize(os.Stdout)

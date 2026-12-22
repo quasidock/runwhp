@@ -142,10 +142,17 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		}
 		held.mounts = append(slices.Clip(held.mounts), console)
 	}
+	viewFD := -1
+	if op, fd, ok := meminfoMount(); ok {
+		held.mounts, viewFD = append(slices.Clip(held.mounts), op), fd
+	}
 	debugf("exec %q as %d:%d in %s (stdin %v, tty %v)", args, user.UID, user.GID, cwd, spec.Stdin, spec.TTY)
 	pid, done, err := children.start(func() (int, error) {
 		return held.forkExec(exe, args, attr)
 	})
+	if viewFD >= 0 {
+		syscall.Close(viewFD) // moved, or not to be
+	}
 	streams.started(err)
 	if err != nil {
 		return guestspec.Status{}, execFailure(spec.Args[0], err)

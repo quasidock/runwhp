@@ -25,6 +25,11 @@ type hotplug struct{ base, addr, size uint64 }
 // again.
 const hotplugCmdline = " memhp_default_state=online memory_hotplug.online_policy=auto-movable"
 
+// memInfoView says whether a container in a guest that grows sees its own
+// memory in /proc/meminfo rather than what the guest has now.
+// RUNWHP_MEMINFO=0 turns the view off.
+func memInfoView() bool { return os.Getenv("RUNWHP_MEMINFO") != "0" }
+
 // plugLayout is how a guest of shape boots. Containers' guests that are
 // big enough grow on runwhp's own kernel, which has virtio-mem; other
 // kernels, volume servers and helpers boot with all their memory.

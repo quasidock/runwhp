@@ -186,6 +186,10 @@ type Spec struct {
 	// Limits are what the container's processes may use together, if
 	// anything is limited.
 	Limits *Limits `json:"limits,omitempty"`
+	// MemInfo says the guest grows: the container's /proc/meminfo is to
+	// give its memory, Limits.Memory, as MemTotal, and its cgroup's use,
+	// rather than what the guest has now.
+	MemInfo bool `json:"memInfo,omitempty"`
 	// Rlimits are --ulimit's limits on the container's process and on every
 	// exec, over init's own.
 	Rlimits []Rlimit `json:"rlimits,omitempty"`

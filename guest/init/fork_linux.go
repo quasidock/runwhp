@@ -87,12 +87,18 @@ var stepNames = [...]string{
 }
 
 // childMount is a mount the child makes, or with detach, a mount it takes
-// away: mount(2)'s arguments, made before the fork, nil for an empty one.
+// away, or with move, a detached mount it moves onto target: mount(2)'s
+// arguments, made before the fork, nil for an empty one; for a move, source
+// is "" and fd the mount's.
 type childMount struct {
 	source, target, fstype, data *byte
 	flags                        uintptr
-	detach                       bool
+	detach, move, optional       bool
+	fd                           uintptr
 }
+
+// atFDCWD is AT_FDCWD as a system call's argument.
+var atFDCWD = func() uintptr { n := unix.AT_FDCWD; return uintptr(n) }()
 
 // childLimit is a resource limit the child sets.
 type childLimit struct {
@@ -257,7 +263,13 @@ func (c confinement) child(exe string, args []string, attr *syscall.ProcAttr) (*
 				return nil, err
 			}
 		}
-		cm.flags, cm.detach = m.flags, m.detach
+		cm.flags, cm.detach, cm.optional = m.flags, m.detach, m.optional
+		if m.move {
+			cm.move, cm.fd = true, uintptr(m.fd)
+			if cm.source, err = syscall.BytePtrFromString(""); err != nil {
+				return nil, err
+			}
+		}
 		ch.mounts = append(ch.mounts, cm)
 	}
 	// What init's children have, unless the container says otherwise.
@@ -355,15 +367,22 @@ func forkAndExecInChild(ch *child, pipe int) (pid uintptr, err1 syscall.Errno) {
 	}
 	step = stepMounts
 	for i = 0; i < len(ch.mounts); i++ {
-		if ch.mounts[i].detach {
+		switch {
+		case ch.mounts[i].detach:
 			_, _, err1 = syscall.RawSyscall(syscall.SYS_UMOUNT2, uintptr(unsafe.Pointer(ch.mounts[i].target)), unix.MNT_DETACH, 0)
 			if err1 == syscall.EINVAL {
 				err1 = 0 // nothing mounted there
 			}
-		} else {
+		case ch.mounts[i].move:
+			_, _, err1 = syscall.RawSyscall6(unix.SYS_MOVE_MOUNT, ch.mounts[i].fd, uintptr(unsafe.Pointer(ch.mounts[i].source)),
+				atFDCWD, uintptr(unsafe.Pointer(ch.mounts[i].target)), unix.MOVE_MOUNT_F_EMPTY_PATH, 0)
+		default:
 			_, _, err1 = syscall.RawSyscall6(syscall.SYS_MOUNT, uintptr(unsafe.Pointer(ch.mounts[i].source)),
 				uintptr(unsafe.Pointer(ch.mounts[i].target)), uintptr(unsafe.Pointer(ch.mounts[i].fstype)),
 				ch.mounts[i].flags, uintptr(unsafe.Pointer(ch.mounts[i].data)), 0)
+		}
+		if err1 != 0 && ch.mounts[i].optional {
+			err1 = 0
 		}
 		if err1 != 0 {
 			goto childerror

@@ -20,6 +20,7 @@ type statsJSON struct {
 	MemLimit       uint64  `json:"memLimit"`
 	HostCommit     uint64  `json:"hostCommit"`
 	HostWorkingSet uint64  `json:"hostWorkingSet"`
+	VMMemory       uint64  `json:"vmMemory"`
 	NetRx          uint64  `json:"netRx"`
 	NetTx          uint64  `json:"netTx"`
 	BlockRead      uint64  `json:"blockRead"`

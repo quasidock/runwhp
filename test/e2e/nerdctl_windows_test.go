@@ -217,7 +217,8 @@ func TestNerdctlRun(t *testing.T) {
 	r := e.run("", "--rm", "--memory", "512m", img, "sh", "-c", "grep MemTotal /proc/meminfo")
 	var kb int
 	fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(r.stdout, "MemTotal:")), "%d", &kb)
-	if r.code != 0 || kb < 400<<10 || kb > 512<<10 {
+	// Its guest grows, and shows the container its memory.
+	if r.code != 0 || kb != 512<<10 {
 		t.Errorf("--memory 512m: MemTotal %d kB, %+v", kb, r)
 	}
 	// The default hostname is the container's ID's first 12 digits.

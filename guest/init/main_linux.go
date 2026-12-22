@@ -204,6 +204,11 @@ func runContainer(spec *guestspec.Spec, ports map[string]*os.File, ctl *controll
 	mem := openMemFiles()
 	ctl.mem.Store(mem)
 	stamp("cgroups made")
+	if spec.MemInfo {
+		// While /dev is still the guest's devtmpfs, with /dev/fuse.
+		startMemView(mem)
+		stamp("meminfo view started")
+	}
 	bindCgroup(spec)
 	if !asMember {
 		// And sysfs and runwhp's hosts file, for networks the container

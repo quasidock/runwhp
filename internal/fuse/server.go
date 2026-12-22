@@ -166,6 +166,10 @@ type Server struct {
 	// guest reads what other guests wrote before the open, rather than
 	// trusting its cache until the file's size or mtime is seen to change.
 	NoKeepCache bool
+	// DirectIO has the kernel send every read and write of an open file to
+	// the server, past the page cache and whatever size the file has: for
+	// files whose content is made as they are read, as Files' are.
+	DirectIO bool
 	// TimeGran is the granularity of the file system's times, in
 	// nanoseconds. Zero means 100, as NTFS and ReFS keep them.
 	TimeGran uint32
@@ -509,6 +513,9 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 			if c.Replay || c.Break {
 				openFlags = 0
 			}
+			if s.DirectIO {
+				openFlags = fopenDirectIO
+			}
 		} else {
 			fh, err = s.FS.Opendir(c, node)
 		}
@@ -532,9 +539,12 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		}
 		w.entry(&e, entryTimeout(&e, t), attrTimeout(&e.Attr, t))
 		w.u64(fh)
-		if c.Replay || c.Break {
+		switch {
+		case s.DirectIO:
+			w.u32(fopenDirectIO)
+		case c.Replay || c.Break:
 			w.u32(0)
-		} else {
+		default:
 			w.u32(s.keepCacheFor(c, e.Node))
 		}
 		w.u32(0)

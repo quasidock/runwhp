@@ -35,6 +35,19 @@ func memTotal(t *testing.T, out string) uint64 {
 	return n << 10
 }
 
+// guestMemory reports the RAM the guest of running container name has
+// now, as stats gives it, or 0 for a guest that does not grow. In a guest
+// that grows, the container's /proc/meminfo gives the container's memory
+// rather than the guest's.
+func guestMemory(t *testing.T, name string) uint64 {
+	t.Helper()
+	s := statsOf(t, name)[name]
+	if s.Error != "" {
+		t.Fatalf("stats of %s: %+v", name, s)
+	}
+	return s.VMMemory
+}
+
 // TestMemoryAboveHole boots a guest with RAM above 4 GiB and moves data
 // through it. The kernel fills its Normal zone, the RAM above 4 GiB,
 // before the RAM below, so a tmpfs file of 512 MiB lands there. The guest
@@ -79,28 +92,29 @@ echo after $(normal)`, size)
 // TestMemoryDefault checks that a container gets half this machine's
 // memory unless -m says otherwise, and that a kept container records it.
 // On runwhp's kernel, its guest boots on less and grows: the container's
-// memory.max is the container's memory.
+// memory.max, and the MemTotal of its /proc/meminfo, are the container's
+// memory.
 func TestMemoryDefault(t *testing.T) {
 	parallel(t)
 	want := defaultMemory()
-	r := run(t, alpine, "sh", "-c", "grep MemTotal /proc/meminfo; cat /sys/fs/cgroup/memory.max")
+	name := newName(t)
+	detached(t, "--name", name, alpine, "sleep", "300")
+	r := execIn(t, name, "sh", "-c", "grep MemTotal /proc/meminfo; cat /sys/fs/cgroup/memory.max")
 	total := memTotal(t, r.stdout)
 	if otherKernel() {
 		if total < want*95/100 || total > want {
 			t.Errorf("MemTotal is %d MiB; want about %d MiB", total>>20, want>>20)
 		}
 	} else {
-		if total > want/2 {
-			t.Errorf("MemTotal is %d MiB of %d MiB: the guest did not boot on less", total>>20, want>>20)
+		if total != want {
+			t.Errorf("MemTotal is %d MiB; want the container's %d MiB", total>>20, want>>20)
+		}
+		if got := guestMemory(t, name); got == 0 || got > want/2 {
+			t.Errorf("the guest has %d MiB of %d MiB: it did not boot on less", got>>20, want>>20)
 		}
 		if !strings.Contains(r.stdout, fmt.Sprintf("\n%d\n", want)) {
 			t.Errorf("memory.max is not %d:\n%s", want, r.stdout)
 		}
-	}
-
-	name := newName(t)
-	if r := cli(t, keepArgs("--name", name, alpine, "true")...); r.code != 0 {
-		t.Fatalf("run: %+v", r)
 	}
 	if got := stateOf(t, name).Memory; got != want {
 		t.Errorf("state records %d bytes of memory; want %d", got, want)
@@ -175,23 +189,26 @@ func TestMemoryPlugged(t *testing.T) {
 	detached(t, "--name", name, "-m", "4g", "--tmpfs", "/t:size=3g", alpine, "sleep", "300")
 	total := func() uint64 {
 		t.Helper()
-		return memTotal(t, execIn(t, name, "grep", "MemTotal", "/proc/meminfo").stdout)
+		return guestMemory(t, name)
 	}
 	if r := execIn(t, name, "sh", "-c", "ls /sys/bus/virtio/drivers/virtio_mem | grep -q virtio"); r.code != 0 {
 		t.Fatalf("no device is bound to the virtio_mem driver: %+v", r)
 	}
-	if before := total(); before > 512<<20 {
-		t.Fatalf("MemTotal is %d MiB before: the guest did not boot on less", before>>20)
+	if before := total(); before == 0 || before > 512<<20 {
+		t.Fatalf("the guest has %d MiB before: it did not boot on less", before>>20)
+	}
+	if got := memTotal(t, execIn(t, name, "grep", "MemTotal", "/proc/meminfo").stdout); got != 4<<30 {
+		t.Errorf("the container's MemTotal is %d MiB; want its 4096", got>>20)
 	}
 	if r := execIn(t, name, "sh", "-c", "head -c 2147483648 /dev/zero >/t/f"); r.code != 0 {
 		// Whether the guest's OOM killer, or the container's cgroup's,
 		// killed it, and the memory then; dmesg is not readable from a
 		// container, even privileged.
-		t.Fatalf("filling 2 GiB: %+v\nMemTotal %d MiB; then:\n%s", r, total()>>20, execIn(t, name, "sh", "-c",
+		t.Fatalf("filling 2 GiB: %+v\nthe guest has %d MiB; then:\n%s", r, total()>>20, execIn(t, name, "sh", "-c",
 			"grep oom_kill /proc/vmstat; cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory.high; grep -E 'Mem|Shmem:|Cma' /proc/meminfo").stdout)
 	}
 	if full := total(); full < 2<<30 {
-		t.Errorf("MemTotal is %d MiB holding 2 GiB", full>>20)
+		t.Errorf("the guest has %d MiB holding 2 GiB", full>>20)
 	}
 	if r := execIn(t, name, "rm", "/t/f"); r.code != 0 {
 		t.Fatalf("freeing memory: %+v", r)
@@ -199,7 +216,7 @@ func TestMemoryPlugged(t *testing.T) {
 	start := time.Now()
 	for now := total(); now > 1<<30; now = total() {
 		if time.Since(start) > 90*time.Second {
-			t.Fatalf("MemTotal is still %d MiB 90 s after freeing 2 GiB", now>>20)
+			t.Fatalf("the guest still has %d MiB 90 s after freeing 2 GiB", now>>20)
 		}
 		time.Sleep(time.Second)
 	}
@@ -250,19 +267,23 @@ func needBalloon(t *testing.T, name string) {
 // Windows and gives it back.
 // TestMemoryPrivileged checks that a privileged container's guest boots
 // with all its memory, for a kubelet that sizes its node from what the
-// guest has as it starts, where another container's boots on less.
+// guest has as it starts, where another container's boots on less, and
+// shows the container its memory as MemTotal.
 func TestMemoryPrivileged(t *testing.T) {
 	parallel(t)
 	if otherKernel() {
 		t.Skip("a guest on another kernel boots with all its memory")
 	}
 	for _, c := range []struct {
-		flag string
-		full bool
-	}{{"--privileged=false", false}, {"--privileged", true}} {
-		r := run(t, c.flag, "-m", "1g", alpine, "grep", "MemTotal", "/proc/meminfo")
-		if got := memTotal(t, r.stdout); got > 768<<20 != c.full {
-			t.Errorf("%s -m 1g: MemTotal %d MiB", c.flag, got>>20)
+		flag  string
+		grows bool
+	}{{"--privileged=false", true}, {"--privileged", false}} {
+		name := newName(t)
+		detached(t, "--name", name, c.flag, "-m", "1g", alpine, "sleep", "300")
+		total := memTotal(t, execIn(t, name, "grep", "MemTotal", "/proc/meminfo").stdout)
+		guest := guestMemory(t, name)
+		if c.grows && (guest == 0 || guest > 768<<20 || total != 1<<30) || !c.grows && (guest != 0 || total < 768<<20) {
+			t.Errorf("%s -m 1g: the guest has %d MiB (0 if it does not grow), MemTotal %d MiB", c.flag, guest>>20, total>>20)
 		}
 	}
 }
@@ -285,16 +306,17 @@ func TestMemoryThrash(t *testing.T) {
 	}
 	start := time.Now()
 	for {
-		r := execIn(t, name, "sh", "-c", `cat /f >/dev/null && grep MemTotal /proc/meminfo && grep workingset_refault_file /sys/fs/cgroup/memory.stat`)
+		r := execIn(t, name, "sh", "-c", `cat /f >/dev/null && grep workingset_refault_file /sys/fs/cgroup/memory.stat`)
 		if r.code != 0 {
 			t.Fatalf("reading the file: %+v", r)
 		}
-		if memTotal(t, r.stdout) >= 800<<20 {
+		guest := guestMemory(t, name)
+		if guest >= 800<<20 {
 			t.Logf("grew in %.1f s", time.Since(start).Seconds())
 			return
 		}
 		if time.Since(start) > 60*time.Second {
-			t.Fatalf("reading a 600 MiB file again and again for 60 s, the guest did not grow: %s", r.stdout)
+			t.Fatalf("reading a 600 MiB file again and again for 60 s, the guest did not grow: it has %d MiB; %s", guest>>20, r.stdout)
 		}
 	}
 }

@@ -44,11 +44,16 @@ type confinement struct {
 }
 
 // mountOp is a mount, or with detach the taking away of one, that a
-// process makes in its own mount namespace before it execs.
+// process makes in its own mount namespace before it execs. With move, it
+// moves the detached mount fd holds onto target instead. An optional one
+// that fails is passed over.
 type mountOp struct {
 	source, target, fstype, data string
 	flags                        uintptr
 	detach                       bool
+	move                         bool
+	fd                           int
+	optional                     bool
 }
 
 func confinementOf(spec *guestspec.Spec) confinement {

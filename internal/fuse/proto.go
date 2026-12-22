@@ -134,7 +134,10 @@ const MaxPages = 128
 const pageSize = 4096
 
 // Open reply flags.
-const fopenKeepCache = 1 << 1
+const (
+	fopenDirectIO  = 1 << 0
+	fopenKeepCache = 1 << 1
+)
 
 // Flags asking the server to clear a file's setuid and setgid bits, as the
 // kernel asks with HANDLE_KILLPRIV_V2: on a write, in WRITE's write_flags;

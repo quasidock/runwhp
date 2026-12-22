@@ -254,6 +254,7 @@ func (h *memberHost) join(ctx context.Context, root string, rec *container.Conta
 
 	// Its -m is its cgroup's limit, in a guest that grows or not.
 	spec := containerSpec(cfg, storage, lr.file != nil, keep, nil, bootHooks{waitStart: req.WaitStart}, guestOpts{}, cfg.Memory, vh.logf)
+	spec.MemInfo = vh.plug != nil && memInfoView()
 	spec.Member = k
 	spec.Trace = req.Trace
 	if spec.Emulator != nil {
