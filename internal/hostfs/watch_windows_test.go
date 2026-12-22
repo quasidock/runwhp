@@ -69,6 +69,21 @@ func quiet(t *testing.T, c <-chan guestspec.WatchChange, d time.Duration, what s
 	}
 }
 
+// hostDoes makes a change on the host, again while something, such as a
+// virus scanner looking at a file just written, holds what it changes.
+func hostDoes(t *testing.T, change func() error) {
+	t.Helper()
+	var err error
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if err = change(); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestWatchHostChanges(t *testing.T) {
 	dir := testDir(t)
 	write(t, filepath.Join(dir, "sub", "old"), "x")
@@ -86,17 +101,17 @@ func TestWatchHostChanges(t *testing.T) {
 	if f := walk(t, fs, "0/a.txt"); ch.Ino != f.Attr.Ino {
 		t.Errorf("create's ino %d, want %d", ch.Ino, f.Attr.Ino)
 	}
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello again"), 0o644)
+	hostDoes(t, func() error { return os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello again"), 0o644) })
 	expect(t, c, guestspec.WatchModify, "a.txt")
-	os.Mkdir(filepath.Join(dir, "d"), 0o755)
+	hostDoes(t, func() error { return os.Mkdir(filepath.Join(dir, "d"), 0o755) })
 	if ch := expect(t, c, guestspec.WatchCreate, "d"); ch.Mode != fuse.ModeDir {
 		t.Errorf("mkdir: mode %o", ch.Mode)
 	}
-	os.Rename(filepath.Join(dir, "sub", "old"), filepath.Join(dir, "sub", "new"))
+	hostDoes(t, func() error { return os.Rename(filepath.Join(dir, "sub", "old"), filepath.Join(dir, "sub", "new")) })
 	if ch := expect(t, c, guestspec.WatchRename, "sub/new"); ch.Old != "sub/old" {
 		t.Errorf("rename from %q", ch.Old)
 	}
-	os.Remove(filepath.Join(dir, "a.txt"))
+	hostDoes(t, func() error { return os.Remove(filepath.Join(dir, "a.txt")) })
 	expect(t, c, guestspec.WatchRemove, "a.txt")
 	// A name Windows forbids shows as the guest names it.
 	write(t, filepath.Join(dir, "q"+string(rune(0xf000+'?'))), "")
