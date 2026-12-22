@@ -334,18 +334,12 @@ func (b *builder) seededRoot() (string, error) {
 			return "", err
 		}
 		b.seeded = dir
+		// Once the workers are done with them.
+		b.group.mu.Lock()
+		b.group.atClose = append(b.group.atClose, func() { os.RemoveAll(dir) })
+		b.group.mu.Unlock()
 	}
 	return b.seeded, nil
-}
-
-// removeSeeded removes the build's seeded cache volumes.
-func (b *builder) removeSeeded() {
-	b.seededMu.Lock()
-	defer b.seededMu.Unlock()
-	if b.seeded != "" {
-		os.RemoveAll(b.seeded)
-		b.seeded = ""
-	}
 }
 
 // derefOr is *p, or def if p is nil.

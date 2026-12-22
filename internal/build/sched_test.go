@@ -19,6 +19,7 @@ type forkState struct {
 
 	mu                  sync.Mutex
 	forks, closed       int
+	onClose             func() // a worker closing
 	running, maxRunning int
 }
 
@@ -44,6 +45,9 @@ func (w *forkingWorker) Fork(ctx context.Context) (Worker, error) {
 func (w *forkingWorker) Close() error {
 	w.st.mu.Lock()
 	w.st.closed++
+	if w.st.onClose != nil {
+		w.st.onClose()
+	}
 	w.st.mu.Unlock()
 	return nil
 }

@@ -428,7 +428,7 @@ func (b *builder) build(ctx context.Context) (*Result, error) {
 	if err := b.resolve(ctx, target); err != nil {
 		return nil, b.located(err)
 	}
-	defer b.removeSeeded() // once the workers are done with them
+
 	b.pool = b.group.pool
 	if err := b.dispatchAll(ctx); err != nil {
 		return nil, b.located(err)

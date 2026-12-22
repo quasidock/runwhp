@@ -18,6 +18,8 @@ type Group struct {
 
 	mu    sync.Mutex
 	steps map[string]*groupStep // by key: under way, or done
+	// atClose are run by Close once the workers have ended, under mu.
+	atClose []func()
 	// fetching holds a chan struct{} for each layer a build fetches, or
 	// has fetched, from a CacheSource, by diff ID.
 	fetching sync.Map
@@ -43,8 +45,18 @@ func NewGroup(w Worker, workers int, p *Progress) *Group {
 // callers' own.
 func (g *Group) Progress() *Progress { return g.progress }
 
-// Close ends the workers the group forked, once its builds have ended.
-func (g *Group) Close() error { return g.pool.close() }
+// Close ends the workers the group forked, once its builds have ended, and
+// then removes what their guests may have had open.
+func (g *Group) Close() error {
+	err := g.pool.close()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, f := range g.atClose {
+		f()
+	}
+	g.atClose = nil
+	return err
+}
 
 // join finds the step of key in the group. One done, or once done if it is
 // under way, gives its entry. Otherwise the step is the caller's to run,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -101,6 +102,40 @@ func TestGroupStepFails(t *testing.T) {
 		if !errors.As(err, &ee) || ee.Code != 3 {
 			t.Errorf("build %d: %v", i, err)
 		}
+	}
+}
+
+// TestSeededOutlastsWorkers removes the volumes caches from= seed once the
+// workers have ended, whose guests had them open.
+func TestSeededOutlastsWorkers(t *testing.T) {
+	st := &forkState{t: t, delay: 20 * time.Millisecond}
+	w := &forkingWorker{fakeWorker: newFakeWorker(), st: st}
+	root := func() string {
+		for _, s := range w.steps {
+			if s.Run != nil && len(s.Run.Mounts) > 0 {
+				return s.Run.Mounts[0].VolumeRoot
+			}
+		}
+		return ""
+	}
+	st.onClose = func() {
+		if _, err := os.Stat(root()); err != nil {
+			t.Errorf("a worker closed after its volumes went: %v", err)
+		}
+	}
+	w.source = newFakeRoot()
+	w.source.files["/f"] = &fakeFile{data: "x", mode: 0o644}
+	file := "FROM alpine:3.20 AS src\nRUN make src\n" +
+		"FROM alpine:3.20 AS a\nRUN --mount=type=cache,from=src,target=/c one\nFROM alpine:3.20 AS b\nRUN --mount=type=cache,from=src,target=/c two\n" +
+		"FROM alpine:3.20\nCOPY --from=a /f /a\nCOPY --from=b /f /b\n"
+	if _, err := Build(context.Background(), w, newMemCache(), Options{Dockerfile: []byte(file), Workers: 3, TempDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if st.closed == 0 || root() == "" {
+		t.Fatalf("%d workers closed, volumes in %q", st.closed, root())
+	}
+	if _, err := os.Stat(root()); !os.IsNotExist(err) {
+		t.Errorf("the seeded volumes are left: %v", err)
 	}
 }
 
