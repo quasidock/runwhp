@@ -334,12 +334,16 @@ func TestHold(t *testing.T) {
 // asked, and leaves the umask alone.
 func TestKeepUmask(t *testing.T) {
 	v, dir := volume(t)
+	old := unix.Umask(0o022)
+	defer unix.Umask(old)
 	if err := v.KeepUmask(2); err != nil {
 		t.Fatal(err)
 	}
-	old := unix.Umask(0o022)
-	defer unix.Umask(old)
 	s := session(t, v)
+	// Modes the umask takes nothing from are made without those threads.
+	if _, err := s.Mkdir(root, fuse.RootID, "d755", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	_, fh := create(t, s, root, fuse.RootID, "f", 0o666)
 	s.Release(0, fh)
 	if _, err := s.Mkdir(root, fuse.RootID, "d", 0o777); err != nil {
@@ -348,7 +352,7 @@ func TestKeepUmask(t *testing.T) {
 	if _, err := s.Mknod(root, fuse.RootID, "p", unix.S_IFIFO|0o666, 0); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]os.FileMode{"f": 0o666, "d": os.ModeDir | 0o777, "p": os.ModeNamedPipe | 0o666} {
+	for name, want := range map[string]os.FileMode{"d755": os.ModeDir | 0o755, "f": 0o666, "d": os.ModeDir | 0o777, "p": os.ModeNamedPipe | 0o666} {
 		fi, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)

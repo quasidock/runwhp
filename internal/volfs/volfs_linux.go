@@ -39,8 +39,10 @@ type Volume struct {
 	watchers watchers
 
 	imported imported
-	// creators make files, if KeepUmask was called.
+	// creators make files, if KeepUmask was called, whose modes umask, the
+	// process's, would change.
 	creators chan creation
+	umask    uint32
 
 	volumeLeases
 }
@@ -583,7 +585,7 @@ func (s *Session) Mknod(c fuse.Context, parent uint64, name string, mode, rdev u
 		return fuse.Entry{}, err
 	}
 	nc := s.beforeName(p, name, false)
-	if err := s.v.create(c, func() error { return unix.Mknodat(p.fd, name, mode, int(rdev)) }); err != nil {
+	if err := s.v.create(c, mode, func() error { return unix.Mknodat(p.fd, name, mode, int(rdev)) }); err != nil {
 		return fuse.Entry{}, errno(err)
 	}
 	return s.made(c, p, name, nc)
@@ -598,7 +600,7 @@ func (s *Session) Mkdir(c fuse.Context, parent uint64, name string, mode uint32)
 		return fuse.Entry{}, err
 	}
 	nc := s.beforeName(p, name, false)
-	if err := s.v.create(c, func() error { return unix.Mkdirat(p.fd, name, mode) }); err != nil {
+	if err := s.v.create(c, mode, func() error { return unix.Mkdirat(p.fd, name, mode) }); err != nil {
 		return fuse.Entry{}, errno(err)
 	}
 	return s.made(c, p, name, nc)
@@ -745,7 +747,7 @@ func (s *Session) Create(c fuse.Context, parent uint64, name string, flags, mode
 	nc := s.beforeName(p, name, false)
 	g := s.begin()
 	fd := -1
-	err = s.v.create(c, func() error {
+	err = s.v.create(c, mode, func() error {
 		var err error
 		fd, err = unix.Openat(p.fd, name, openFlags(flags)|unix.O_CREAT|int(flags)&unix.O_EXCL, mode)
 		return err

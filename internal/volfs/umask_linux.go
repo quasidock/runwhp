@@ -3,8 +3,12 @@
 package volfs
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
@@ -18,7 +22,9 @@ import (
 // has to itself cannot: the container's processes, which init starts,
 // would get it. KeepUmask has the volume make files on threads of its own
 // instead, each with a umask of 0 in a file system context of its own,
-// which nothing else shares.
+// which nothing else shares. A mode the process's umask takes nothing from,
+// as most are, the guest's process having had the same one, needs no such
+// thread, nor the hand-off to it.
 
 type creation struct {
 	c    fuse.Context
@@ -30,6 +36,10 @@ type creation struct {
 // the process's umask as it is. It must be called before any session
 // starts.
 func (v *Volume) KeepUmask(threads int) error {
+	umask, err := processUmask()
+	if err != nil {
+		return err
+	}
 	reqs := make(chan creation)
 	ready := make(chan error, threads)
 	for range threads {
@@ -41,8 +51,24 @@ func (v *Volume) KeepUmask(threads int) error {
 			return err
 		}
 	}
-	v.creators = reqs
+	v.creators, v.umask = reqs, umask
 	return nil
+}
+
+// processUmask is the process's umask, which umask(2) tells only by
+// changing it.
+func processUmask() (uint32, error) {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(b)) {
+		if v, ok := strings.CutPrefix(line, "Umask:"); ok {
+			n, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32)
+			return uint32(n), err
+		}
+	}
+	return 0, errors.New("/proc/self/status gives no umask")
 }
 
 // creator makes files for v on a thread of its own, which it never lets
@@ -63,10 +89,10 @@ func creator(reqs <-chan creation, ready chan<- error) {
 	}
 }
 
-// create makes a file, as c, with f: on a thread of KeepUmask's, if it was
-// called.
-func (v *Volume) create(c fuse.Context, f func() error) error {
-	if v.creators == nil {
+// create makes a file with mode, as c, with f: on a thread of KeepUmask's,
+// if it was called and the process's umask would change the mode.
+func (v *Volume) create(c fuse.Context, mode uint32, f func() error) error {
+	if v.creators == nil || mode&v.umask == 0 {
 		return as(c, f)
 	}
 	done := make(chan error, 1)
