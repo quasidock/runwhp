@@ -221,7 +221,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	// A container in the background that is slow to start logs where
 	// runwhp is.
 	var watch *bootWatch
-	if !cfg.Debug && !bio.Terminal && bio.Diag != nil {
+	if !cfg.Debug && !bio.Terminal && bio.Diag != nil && opts.serve == "" {
 		watch = newBootWatch(bio.Diag)
 		defer watch.end()
 	}
