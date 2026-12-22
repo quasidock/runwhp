@@ -12,6 +12,11 @@ import (
 	"github.com/quasidock/runwhp/internal/whp"
 )
 
+// sharedChunk is how much of the shared memory the guest's first touch of
+// it commits and maps: less than of other memory, as a container's stream
+// takes but a MiB of it.
+const sharedChunk = 256 << 10
+
 // sharedRegion is shared memory in the guest's physical memory, mapped a
 // chunk at a time as the guest first touches it, as a region is.
 type sharedRegion struct {
@@ -27,7 +32,7 @@ func (r *sharedRegion) contains(gpa uint64) bool {
 }
 
 func (r *sharedRegion) fault(gpa uint64) error {
-	i := (gpa - r.gpa) / regionChunk
+	i := (gpa - r.gpa) / sharedChunk
 	for {
 		switch r.chunks[i].Load() {
 		case chunkMapped:
@@ -36,14 +41,14 @@ func (r *sharedRegion) fault(gpa uint64) error {
 			if !r.chunks[i].CompareAndSwap(chunkUnmapped, chunkBusy) {
 				continue
 			}
-			host := r.mem.View() + uintptr(i*regionChunk)
-			err := whp.CommitMemory(host, regionChunk)
+			host := r.mem.View() + uintptr(i*sharedChunk)
+			err := whp.CommitMemory(host, sharedChunk)
 			if err == nil {
-				err = r.part.MapGpa(host, r.gpa+i*regionChunk, regionChunk, whp.MapRead|whp.MapWrite)
+				err = r.part.MapGpa(host, r.gpa+i*sharedChunk, sharedChunk, whp.MapRead|whp.MapWrite)
 			}
 			if err != nil {
 				r.chunks[i].Store(chunkUnmapped)
-				return fmt.Errorf("mapping shared memory at %#x: %w", r.gpa+i*regionChunk, err)
+				return fmt.Errorf("mapping shared memory at %#x: %w", r.gpa+i*sharedChunk, err)
 			}
 			r.chunks[i].Store(chunkMapped)
 			r.maps.Add(1)
@@ -60,7 +65,7 @@ func (m *machine) addShared(base uint64, mem *sharedmem.Memory) (uint64, error) 
 		gpa = max(gpa, r.gpa+r.size)
 	}
 	gpa = (gpa + RegionAlign - 1) &^ (RegionAlign - 1)
-	r := &sharedRegion{gpa: gpa, mem: mem, part: m.part, chunks: make([]atomic.Uint32, mem.Size()/regionChunk)}
+	r := &sharedRegion{gpa: gpa, mem: mem, part: m.part, chunks: make([]atomic.Uint32, mem.Size()/sharedChunk)}
 	if !m.shared.CompareAndSwap(nil, r) {
 		return 0, errors.New("the guest has shared memory already")
 	}

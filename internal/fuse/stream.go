@@ -407,7 +407,7 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 	var wg sync.WaitGroup
 	replies := sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}
 	small := sync.Pool{New: func() any { b := make([]byte, pageSize); return &b }}
-	large := sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}
+	large := sync.Pool{New: func() any { return new([]byte) }} // readFrame grows them
 	serve := func(msg []byte, replyMax uint32) {
 		bp := replies.Get().(*[]byte)
 		reply := (*bp)[:min(int(replyMax), MaxFrame)]
