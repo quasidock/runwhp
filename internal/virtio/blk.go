@@ -261,9 +261,17 @@ func (d *Blk) track() {
 	}
 }
 
+// dispatch hands r to a worker. A queue's lock is held, which the workers
+// need to return what they have served: should a driver that resets the
+// device over and over have filled the channel with requests from before,
+// r gets a goroutine of its own, rather than wait for room.
 func (d *Blk) dispatch(r blkReq) {
 	d.track()
-	d.work <- r
+	select {
+	case d.work <- r:
+	default:
+		go d.run(r)
+	}
 }
 
 // run serves a tracked request and returns it to the driver.

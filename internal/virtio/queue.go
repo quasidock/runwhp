@@ -43,6 +43,10 @@ type Queue struct {
 
 	lastAvail   uint16
 	unpublished uint16 // chains added but not yet published
+	// held counts the chains taken and not yet returned. A driver has at
+	// most Size descriptors to make chains of, so one that offers more is
+	// broken, or means harm: the queue takes no more from it.
+	held uint32
 
 	// With VIRTIO_RING_F_EVENT_IDX, the driver says through the rings when
 	// it wants interrupts, and the device when it wants notifications.
@@ -121,6 +125,9 @@ func (q *Queue) PopRanges(mem Memory) (head uint16, ranges []Range, ok bool, err
 // without an exit.
 func (q *Queue) next(mem Memory) (head uint16, ok bool) {
 	n := uint64(q.Size)
+	if q.held >= q.Size {
+		return 0, false
+	}
 	avail, okA := mem.Slice(q.Avail, 4+2*n)
 	if !okA {
 		return 0, false
@@ -130,6 +137,7 @@ func (q *Queue) next(mem Memory) (head uint16, ok bool) {
 	}
 	head = le.Uint16(avail[4+2*(uint64(q.lastAvail)%n):])
 	q.lastAvail++
+	q.held++
 	return head, true
 }
 
@@ -159,7 +167,10 @@ func (q *Queue) walk(mem Memory, head uint16, f func(addr uint64, n uint32, writ
 
 // Unpop puts back the last n chains taken with Pop, none of which may have
 // been pushed, so the next Pop returns them again.
-func (q *Queue) Unpop(n int) { q.lastAvail -= uint16(n) }
+func (q *Queue) Unpop(n int) {
+	q.lastAvail -= uint16(n)
+	q.held -= uint32(n)
+}
 
 // Push returns a chain to the driver, reporting how many bytes the device
 // wrote into its writable buffers.
@@ -174,6 +185,9 @@ func (q *Queue) Push(mem Memory, head uint16, written uint32) {
 // ring that finds the first chain, whose header counts them all, before the
 // rest, drops the frame.
 func (q *Queue) Add(mem Memory, head uint16, written uint32) {
+	if q.held > 0 {
+		q.held--
+	}
 	n := uint64(q.Size)
 	used, ok := mem.Slice(q.Used, 4+8*n)
 	if !ok {

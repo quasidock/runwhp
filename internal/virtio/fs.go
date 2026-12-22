@@ -108,6 +108,11 @@ var largeRequests = sync.Pool{New: func() any { return new([]byte) }}
 // largeRequest is the size past which a request's buffer is one of them.
 const largeRequest = 64 << 10
 
+// maxRequest is the longest request a driver sends, a WRITE's. A chain
+// that holds more is malformed: its buffers may name the guest's RAM many
+// times over, all of which the request would be copied from.
+const maxRequest = fuse.MaxFrame
+
 func (f *Fs) DeviceID() uint32 { return 26 }
 func (f *Fs) NumQueues() int   { return fsRequestQueue + max(f.RequestQueues, 1) }
 func (f *Fs) ParallelQueues()  {}
@@ -250,18 +255,13 @@ func (f *Fs) take(t *Transport, qi int) []fsChain {
 		if !ok {
 			break
 		}
-		if err != nil {
+		n := readable(c.Buffers)
+		if err != nil || n > maxRequest {
 			q.Push(t.Memory(), c.Head, 0)
 			bad = true
 			continue
 		}
 		ch := fsChain{t: t, gen: f.gen, q: qi, head: c.Head}
-		n := 0
-		for _, b := range c.Buffers {
-			if !b.Writable {
-				n += len(b.Data)
-			}
-		}
 		if async && n > largeRequest {
 			ch.pooled = largeRequests.Get().(*[]byte)
 			if cap(*ch.pooled) < n {
@@ -286,9 +286,15 @@ func (f *Fs) take(t *Transport, qi int) []fsChain {
 	return chains
 }
 
+// dispatch hands ch to a worker, or, as Blk's does, to a goroutine of its
+// own should there be no room.
 func (f *Fs) dispatch(ch fsChain) {
 	f.inflight.Add(1)
-	f.work <- ch
+	select {
+	case f.work <- ch:
+	default:
+		go f.serve(ch)
+	}
 }
 
 func (f *Fs) worker() {

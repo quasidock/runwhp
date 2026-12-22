@@ -53,6 +53,7 @@ type Console struct {
 	// Guarded by the transport's lock.
 	gen     int // bumped by Reset; completions of older chains are dropped
 	pending [][]byte
+	added   bool // the driver was told of the ports
 }
 
 type portState struct {
@@ -117,7 +118,7 @@ func (c *Console) init() {
 
 func (c *Console) Reset() {
 	c.init()
-	c.pending = nil
+	c.pending, c.added = nil, false
 	c.gen++
 	for i := range c.ports {
 		c.ports[i].ready = false
@@ -245,8 +246,14 @@ func (c *Console) transmit(t *Transport, qi, id int) {
 				go c.write(t, p, out)
 			}
 			c.inflight.Add(1)
-			p.tx <- txChain{c.gen, qi, ch.Head, ch.Buffers}
-			continue
+			select {
+			case p.tx <- txChain{c.gen, qi, ch.Head, ch.Buffers}:
+				continue
+			default:
+				// Full of chains from before resets, over and over: the
+				// writer needs the lock held here to return them.
+				c.inflight.Done()
+			}
 		}
 		if err == nil {
 			for _, b := range ch.Buffers {
@@ -430,6 +437,10 @@ func (c *Console) handle(t *Transport, id uint32, event, value uint16) {
 			c.logf("virtio-console: driver failed to initialise")
 			return
 		}
+		if c.added {
+			return // told already, since the last reset
+		}
+		c.added = true
 		for i := range c.Ports {
 			c.send(uint32(i+1), ctrlPortAdd, 1, "")
 		}

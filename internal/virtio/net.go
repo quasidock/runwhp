@@ -297,7 +297,7 @@ func (n *Net) transmit(t *Transport) {
 				n.RecvParts(parts, off)
 			}
 		} else if err == nil {
-			if frame, off, ok := txFrame(gather(ch.Buffers, 0)); !ok {
+			if frame, off, ok := txFrame(gather(ch.Buffers, 0, NetHeaderLen+maxPooledFrame)); !ok {
 				n.TxDropped.Add(1)
 			} else if frame != nil {
 				n.TxFrames.Add(1)
@@ -358,7 +358,7 @@ func txParts(bufs []Buffer) (parts [][]byte, size int, off Offload, ok bool) {
 	if size == 0 {
 		return nil, 0, Offload{}, true
 	}
-	if hdr[1] != 0 { // gso_type
+	if hdr[1] != 0 || size > maxPooledFrame { // gso_type
 		return nil, 0, Offload{}, false
 	}
 	if hdr[0]&netHdrNeedsCsum != 0 {
@@ -367,16 +367,25 @@ func txParts(bufs []Buffer) (parts [][]byte, size int, off Offload, ok bool) {
 	return parts, size, off, off.Fits(size)
 }
 
-// gather copies the device-readable buffers of a chain, less the first skip
-// bytes, into a new slice. It returns nil if nothing is left.
-func gather(bufs []Buffer, skip int) []byte {
-	size := 0
+// readable is how many bytes the driver gave the device to read in a chain.
+// They may be the same bytes many times over: up to MaxQueueSize buffers of
+// nearly all of the guest's RAM each.
+func readable(bufs []Buffer) int {
+	n := 0
 	for _, b := range bufs {
 		if !b.Writable {
-			size += len(b.Data)
+			n += len(b.Data)
 		}
 	}
-	if size <= skip {
+	return n
+}
+
+// gather copies the device-readable buffers of a chain, less the first skip
+// bytes, into a new slice. It returns nil if nothing is left, or if there
+// are more than limit bytes, which no driver sends.
+func gather(bufs []Buffer, skip, limit int) []byte {
+	size := readable(bufs)
+	if size <= skip || size > limit {
 		return nil
 	}
 	out := make([]byte, 0, size-skip)

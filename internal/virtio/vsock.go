@@ -45,6 +45,7 @@ type Vsock struct {
 	ctrl     []vsockCtrl  // control packets for the guest, sent before data
 	ready    []*VsockConn // connections with data for the guest, in turn
 	stopped  bool
+	heldBack bool // transmit left packets in the queue; see vsockMaxCtrl
 
 	lmu       sync.Mutex
 	listeners map[uint32]*VsockListener
@@ -88,6 +89,13 @@ const (
 	// socket, faster than a busy host takes them: 16 reset some of 100
 	// opened at once while other containers ran.
 	vsockBacklog = 256
+	// vsockMaxConns bounds the connections the guest may have open to the
+	// host, each of which may hold vsockBufAlloc.
+	vsockMaxConns = 1024
+	// vsockMaxCtrl is how many control packets may wait for the guest's
+	// receive buffers before the device takes no more of its packets, most
+	// of which are owed one: Linux's vhost holds back so too.
+	vsockMaxCtrl = 1024
 )
 
 // How long a Dial waits for the guest to answer, and how long a Close waits
@@ -195,7 +203,7 @@ func (v *Vsock) failAll(err error) {
 		c.fail(err)
 		delete(v.conns, k)
 	}
-	v.ctrl, v.ready = nil, nil
+	v.ctrl, v.ready, v.heldBack = nil, nil, false
 }
 
 func (v *Vsock) Notify(t *Transport, q int) {
@@ -204,6 +212,11 @@ func (v *Vsock) Notify(t *Transport, q int) {
 		v.transmit(t)
 		v.pump(t)
 	case vsockRxQueue:
+		v.pump(t)
+	}
+	// What transmit held back, now that the guest took some of what waits.
+	for v.heldBack && len(v.ctrl) < vsockMaxCtrl/2 {
+		v.transmit(t)
 		v.pump(t)
 	}
 }
@@ -216,13 +229,18 @@ func (v *Vsock) transmit(t *Transport) {
 	}
 	mem := t.Memory()
 	served := false
+	v.heldBack = false
 	for {
+		if len(v.ctrl) >= vsockMaxCtrl {
+			v.heldBack = true
+			break
+		}
 		ch, ok, err := q.Pop(mem)
 		if !ok {
 			break
 		}
 		if err == nil {
-			if pkt := gather(ch.Buffers, 0); len(pkt) >= vsockHeaderLen {
+			if pkt := gather(ch.Buffers, 0, vsockHeaderLen+vsockMaxPacket); len(pkt) >= vsockHeaderLen {
 				v.receive(pkt)
 			}
 		}
@@ -479,6 +497,10 @@ func (v *Vsock) initConns() {
 func (v *Vsock) accept(h vsockHeader) bool {
 	t := v.t.Load()
 	if t == nil || v.stopped {
+		return false
+	}
+	if len(v.conns) >= vsockMaxConns {
+		v.logf("vsock: %d connections are open; refusing another", len(v.conns))
 		return false
 	}
 	c := v.newConn(t, h.dstPort, h.srcPort)
