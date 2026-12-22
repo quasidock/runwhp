@@ -27,7 +27,7 @@ type GPT struct {
 }
 
 // GPTPart is a partition: Size bytes of File, rounded down to whole
-// sectors.
+// sectors. File may be nil for a disk that is only laid out, not read.
 type GPTPart struct {
 	Name string // at most 36 UTF-16 units
 	File io.ReaderAt
@@ -60,7 +60,16 @@ var ErrReadOnly = errors.New("the disk is read-only")
 func GPTEntries(n int) int { return max(128, (n+3)/4*4) }
 
 // NewGPT lays out a disk of parts, partition i+1 being parts[i].
-func NewGPT(parts []GPTPart) (*GPT, error) {
+func NewGPT(parts []GPTPart) (*GPT, error) { return NewGPTAligned(parts, sectorSize) }
+
+// NewGPTAligned lays out a disk of parts as NewGPT does, its size a
+// multiple of align, a multiple of a sector, with the backup table at its
+// end: one that is memory, which comes in pages, and whose last sector a
+// partitioning tool looks for the backup header on.
+func NewGPTAligned(parts []GPTPart, align int64) (*GPT, error) {
+	if align <= 0 || align%sectorSize != 0 {
+		return nil, fmt.Errorf("a disk cannot be aligned to %d bytes", align)
+	}
 	entries := GPTEntries(len(parts))
 	entryBytes := int64(entries * gptEntrySize)
 	entrySectors := entryBytes / sectorSize
@@ -91,9 +100,9 @@ func NewGPT(parts []GPTPart) (*GPT, error) {
 
 	// The end: the backup entries, then the backup header on the last
 	// sector.
-	backupEntries := off / sectorSize
-	last := backupEntries + entrySectors
-	g.size = (last + 1) * sectorSize
+	g.size = alignUp(off+entryBytes+sectorSize, align)
+	last := g.size/sectorSize - 1
+	backupEntries := last - entrySectors
 	firstUsable := 2 + entrySectors
 	lastUsable := backupEntries - 1
 	entriesCRC := crc32.ChecksumIEEE(table)
@@ -149,6 +158,28 @@ func alignUp(n, a int64) int64 { return (n + a - 1) / a * a }
 
 // Size is the disk's size in bytes, a whole number of sectors.
 func (g *GPT) Size() int64 { return g.size }
+
+// GPTSpan is where part of a GPT disk lies: N bytes at Off, of partition
+// Part+1's file from its start, or the table's bytes, Data, when Part is
+// -1.
+type GPTSpan struct {
+	Off, N int64
+	Part   int
+	Data   []byte
+}
+
+// Spans lists what the disk is made of, in order: what lies between reads
+// as zeros.
+func (g *GPT) Spans() []GPTSpan {
+	out := make([]GPTSpan, len(g.spans))
+	for i, s := range g.spans {
+		out[i] = GPTSpan{Off: s.off, N: s.n, Part: i - 1, Data: s.b}
+		if s.b != nil {
+			out[i].Part = -1
+		}
+	}
+	return out
+}
 
 // Partition returns where partition i+1 lies on the disk.
 func (g *GPT) Partition(i int) (off, n int64) {

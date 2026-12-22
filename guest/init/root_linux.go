@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -106,7 +108,7 @@ func mountRoot(spec *guestspec.Spec) error {
 	}
 	stamp("disks found")
 
-	lower, err := mountLayers(layers)
+	lower, err := mountLayers(layers, spec.LayerDisk && spec.LayerDAX)
 	if err != nil {
 		return err
 	}
@@ -208,12 +210,15 @@ func mountRoot(spec *guestspec.Spec) error {
 // waitLayers waits for the layers' devices, and the disks with the other
 // serials, and returns each layer's device, bottom first, and the disks
 // by serial. With spec.LayerDisk, layer i is partition i+1 of the disk
-// LayersSerial, which Linux lists once it has read the disk's table.
+// LayersSerial, which Linux lists once it has read the disk's table, or
+// with spec.LayerDAX of the layers' persistent memory, which the host maps
+// from their files.
 func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]string, error) {
 	n := spec.Layers + spec.ExtraLayers
 	serials := others
+	dax := spec.LayerDisk && spec.LayerDAX
 	if spec.LayerDisk {
-		if n > 0 {
+		if n > 0 && !dax {
 			serials = append(serials, serial(guestspec.LayersSerial))
 		}
 	} else {
@@ -235,12 +240,20 @@ func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]str
 	if n == 0 {
 		return layers, devices, nil
 	}
-	disk := filepath.Base(devices[serial(guestspec.LayersSerial)])
+	// The layers' persistent memory is the guest's only, pmem0, whose
+	// partitions, as its name ends in a digit, are pmem0p1 on.
+	var disk, part string
+	if dax {
+		disk, part = "pmem0", "pmem0p"
+	} else {
+		disk = filepath.Base(devices[serial(guestspec.LayersSerial)])
+		part = disk
+	}
 	for i := range layers {
-		layers[i] = fmt.Sprintf("/dev/%s%d", disk, i+1)
+		layers[i] = fmt.Sprintf("/dev/%s%d", part, i+1)
 	}
 	// Partitions come in order, so the last one there means all are.
-	last := fmt.Sprintf("/sys/block/%s/%s%d", disk, disk, n)
+	last := fmt.Sprintf("/sys/block/%s/%s%d", disk, part, n)
 	ready := func() bool {
 		if _, err := os.Stat(last); err != nil {
 			return false
@@ -248,10 +261,28 @@ func waitLayers(spec *guestspec.Spec, others []string) ([]string, map[string]str
 		return openable(layers[n-1])
 	}
 	if !poll(5*time.Second, ready) {
-		parts, _ := filepath.Glob(fmt.Sprintf("/sys/block/%s/%s*", disk, disk))
+		parts, _ := filepath.Glob(fmt.Sprintf("/sys/block/%s/%s*", disk, part))
 		return nil, nil, fmt.Errorf("the layers' disk %s has %d partitions, not %d", disk, len(parts), n)
 	}
+	if dax {
+		if err := setReadOnly("/dev/" + disk); err != nil {
+			logf("marking the layers' memory read-only: %v", err)
+		}
+	}
 	return layers, devices, nil
+}
+
+// setReadOnly marks the whole disk at path read-only, and with it its
+// partitions. The layers' memory is the host's read-only views of their
+// files, and a write to it stops the guest; marked, a write fails, as it
+// does to a read-only disk.
+func setReadOnly(path string) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	return unix.IoctlSetPointerInt(fd, unix.BLKROSET, 1)
 }
 
 // layerJobs is how many layers are mounted, or looked in, at once.
@@ -262,7 +293,7 @@ const layerJobs = 16
 // are mounted several at once, as each mount waits on reads of its disk,
 // and then each looks up the files bindEtc will, so that the overlay finds
 // them in the cache rather than reading each layer's disk in turn.
-func mountLayers(devs []string) ([]string, error) {
+func mountLayers(devs []string, dax bool) ([]string, error) {
 	// Mounting many layers leaves the kernel needing an RCU grace period,
 	// which whatever next waits for one, a lookup in /proc or the network's
 	// configuration, waited for: 8-16 ms with 50 layers, and more with
@@ -278,7 +309,7 @@ func mountLayers(devs []string) ([]string, error) {
 	dirs := make([]string, len(devs))
 	errs := make([]error, len(devs))
 	parallel(len(devs), func(i int) {
-		if dirs[i], errs[i] = mountLayer(i, devs[i]); errs[i] != nil {
+		if dirs[i], errs[i] = mountLayer(i, devs[i], dax); errs[i] != nil {
 			return
 		}
 		for _, name := range etcFiles {
@@ -319,11 +350,22 @@ func parallel(n int, f func(int)) {
 // layerDir is where layer i is mounted.
 func layerDir(i int) string { return fmt.Sprintf("/layers/%d", i) }
 
-// mountLayer mounts layer i's disk, dev, read-only at layerDir(i).
-func mountLayer(i int, dev string) (string, error) {
+// mountLayer mounts layer i's disk, dev, read-only at layerDir(i); with
+// dax, a partition of the layers' persistent memory, to be read in place
+// rather than through the page cache, or plainly if the kernel refuses,
+// as it does a file system whose blocks are not pages. noload, as a
+// journal's replay would write, and the host's memory is read-only.
+func mountLayer(i int, dev string, dax bool) (string, error) {
 	dir := layerDir(i)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
+	}
+	if dax {
+		err := syscall.Mount(dev, dir, "ext4", syscall.MS_RDONLY|syscall.MS_NODEV, "dax=always,noload")
+		if err == nil {
+			return dir, nil
+		}
+		logf("mounting layer %d (%s) to be read in place: %v; mounting it plainly", i, dev, err)
 	}
 	if err := syscall.Mount(dev, dir, "ext4", syscall.MS_RDONLY|syscall.MS_NODEV, ""); err != nil {
 		return "", fmt.Errorf("mounting layer %d (%s): %w", i, dev, err)

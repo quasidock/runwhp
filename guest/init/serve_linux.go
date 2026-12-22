@@ -25,7 +25,7 @@ func serveLayers(spec *guestspec.Spec, ctl *controller) error {
 	}
 	roots := make([]string, spec.Layers)
 	for i := range roots {
-		if roots[i], err = mountLayer(i, layers[i]); err != nil {
+		if roots[i], err = mountLayer(i, layers[i], spec.LayerDisk && spec.LayerDAX); err != nil {
 			return err
 		}
 	}

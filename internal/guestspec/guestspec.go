@@ -128,6 +128,10 @@ type Spec struct {
 	// LayerDisk says the layers are partitions of one disk, LayersSerial,
 	// rather than a disk each.
 	LayerDisk bool `json:"layerDisk,omitempty"`
+	// LayerDAX, with LayerDisk, says the layers' disk is the persistent
+	// memory disk pmem0, which the host maps from the layers' files, and
+	// that each layer is to be read in place (DAX).
+	LayerDAX bool `json:"layerDAX,omitempty"`
 	// Scratch says the writable layer goes on the scratch disk.
 	Scratch bool `json:"scratch,omitempty"`
 	// KeepLayer says the scratch disk outlives the run: what is written to

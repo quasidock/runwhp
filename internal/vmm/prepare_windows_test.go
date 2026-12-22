@@ -26,8 +26,7 @@ func TestBootProfileLearns(t *testing.T) {
 
 	// A first boot's chunks are candidates, to be mapped ahead of no boot.
 	p.learn([]uint64{3 << 21, 1 << 21}, nil, logf)
-	again := &bootProfile{path: path}
-	readProfile(t, again)
+	again := readProfile(path)
 	check(again, "read back", 3<<21|c, 1<<21|c)
 	if got := again.prefault(); len(got) != 0 {
 		t.Errorf("prefaults candidates %#x", got)
@@ -54,9 +53,14 @@ func TestBootProfileLearns(t *testing.T) {
 	// What the boot left unwritten goes, and the rest keeps its order.
 	again.learn([]uint64{7 << 21}, []uint64{1 << 21}, logf)
 	check(again, "after dropping the unwritten", 5<<21, 7<<21|c)
-	fresh := &bootProfile{path: path}
-	readProfile(t, fresh)
+	fresh := readProfile(path)
 	check(fresh, "read back after dropping the unwritten", 5<<21, 7<<21|c)
+	if sib := fresh.sibling("dax1"); sib.path != path+"-dax1" || len(sib.addrs) != 0 {
+		t.Errorf("sibling: %+v", sib)
+	}
+	if (*bootProfile)(nil).sibling("dax1") != nil {
+		t.Error("no profile has a sibling")
+	}
 
 	// A profile of before candidates is all chunks to map ahead.
 	old := &bootProfile{path: path, addrs: []uint64{9 << 21, 11 << 21}}
@@ -72,22 +76,6 @@ func TestBootProfileLearns(t *testing.T) {
 	again.learn(many, nil, logf)
 	if len(again.addrs) != maxProfile || again.addrs[0] != 16<<21|c {
 		t.Errorf("profile of %d chunks from %#x", len(again.addrs), again.addrs[0])
-	}
-}
-
-// readProfile reads p as openProfile does.
-func readProfile(t *testing.T, p *bootProfile) {
-	t.Helper()
-	data, err := os.ReadFile(p.path)
-	if err != nil || len(data)%8 != 0 {
-		t.Fatalf("profile: %d bytes, %v", len(data), err)
-	}
-	for i := 0; i < len(data); i += 8 {
-		var a uint64
-		for j := 7; j >= 0; j-- {
-			a = a<<8 | uint64(data[i+j])
-		}
-		p.addrs = append(p.addrs, a)
 	}
 }
 

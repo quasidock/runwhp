@@ -66,13 +66,19 @@ func bootLayerServer(ctx context.Context, root string, paths []string, debug boo
 		return nil, err
 	}
 	s := &layerServer{done: make(chan error, 1)}
-	layers, one, err := openLayers(paths, &s.closers)
+	layers, one, region, err := openLayers(paths, g.own, &s.closers)
+	if err == nil && region != nil {
+		var d virtio.Device
+		if d, err = region.mapInto(prep, nil); err == nil {
+			layers = []virtio.Device{d}
+		}
+	}
 	if err != nil {
 		prep.Close()
 		s.closeFiles()
 		return nil, err
 	}
-	spec := guestspec.Spec{Layers: len(paths), LayerDisk: one, Serve: guestspec.ServeLayers, Debug: debug}
+	spec := guestspec.Spec{Layers: len(paths), LayerDisk: one, LayerDAX: region != nil, Serve: guestspec.ServeLayers, Debug: debug}
 	initrd, err := g.initramfs(&spec)
 	if err != nil {
 		prep.Close()

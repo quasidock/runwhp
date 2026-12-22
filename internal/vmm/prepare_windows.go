@@ -200,13 +200,27 @@ func openProfile(root string, k *boot.Kernel, shape GuestShape) *bootProfile {
 		}
 	}
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%d\x00%d\x00%d", k.Version, k.Size(), initrd, shape.Memory, max(shape.CPUs, 1)))
-	p := &bootProfile{path: filepath.Join(root, "boot", "prefault-"+hex.EncodeToString(sum[:8]))}
-	if data, err := storefile.Read(p.path); err == nil && len(data)%8 == 0 {
+	return readProfile(filepath.Join(root, "boot", "prefault-"+hex.EncodeToString(sum[:8])))
+}
+
+// readProfile reads the profile at path, or starts an empty one.
+func readProfile(path string) *bootProfile {
+	p := &bootProfile{path: path}
+	if data, err := storefile.Read(path); err == nil && len(data)%8 == 0 {
 		for i := 0; i < len(data); i += 8 {
 			p.addrs = append(p.addrs, binary.LittleEndian.Uint64(data[i:]))
 		}
 	}
 	return p
+}
+
+// sibling reads the profile kept beside p for the boots of its guests that
+// differ from the rest in what name says, or starts an empty one.
+func (p *bootProfile) sibling(name string) *bootProfile {
+	if p == nil {
+		return nil
+	}
+	return readProfile(p.path + "-" + name)
 }
 
 // learn updates the profile from a boot: a candidate the boot faulted on

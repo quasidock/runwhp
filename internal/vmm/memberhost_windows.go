@@ -230,7 +230,9 @@ func (h *memberHost) join(ctx context.Context, root string, rec *container.Conta
 		h.unreserve(k)
 		return nil, err
 	}
-	storage, err := openStorage(ctx, root, cfg, false, vh.logf)
+	// A member's layers are disks, hot-added: the guest's region of
+	// persistent memory was laid out as it booted.
+	storage, err := openStorage(ctx, root, cfg, false, false, vh.logf)
 	if err != nil {
 		return failed(err)
 	}

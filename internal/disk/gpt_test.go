@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math/rand"
+	"reflect"
 	"testing"
 	"unicode/utf16"
 )
@@ -237,6 +238,60 @@ func TestGPTMany(t *testing.T) {
 	}
 	if got, _ := readGPT(t, g, g.Size()); len(got) != 200 {
 		t.Fatalf("%d partitions of 200", len(got))
+	}
+}
+
+// TestGPTAligned lays out a disk whose size is a whole number of 2 MiB,
+// with its backup table at the end, and lists what it is made of.
+func TestGPTAligned(t *testing.T) {
+	parts, data := gptFiles([]int64{4096*3 + 512, 3 << 20})
+	g, err := NewGPTAligned(parts, 2<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Size()%(2<<20) != 0 || g.Size() != 6<<20 {
+		t.Fatalf("size %#x", g.Size())
+	}
+	if got, _ := readGPT(t, g, g.Size()); len(got) != 2 {
+		t.Fatalf("%d partitions", len(got))
+	}
+	// The disk's bytes are its spans' and zeros.
+	whole := make([]byte, g.Size())
+	if _, err := g.ReadAt(whole, 0); err != nil {
+		t.Fatal(err)
+	}
+	built := make([]byte, g.Size())
+	spans := g.Spans()
+	for _, s := range spans {
+		if s.Part >= 0 {
+			copy(built[s.Off:s.Off+s.N], data[s.Part])
+		} else {
+			copy(built[s.Off:], s.Data)
+		}
+	}
+	if !bytes.Equal(whole, built) {
+		t.Error("the spans do not make up the disk")
+	}
+	if len(spans) != 4 || spans[0].Part != -1 || spans[1].Part != 0 || spans[2].Part != 1 || spans[3].Part != -1 ||
+		spans[3].Off+spans[3].N != g.Size() {
+		t.Errorf("spans %+v", spans)
+	}
+
+	// Aligned to a sector, it is NewGPT's disk; a disk only laid out
+	// needs no files.
+	plain, _ := NewGPT(parts)
+	sector, _ := NewGPTAligned(parts, sectorSize)
+	if plain.Size() != sector.Size() || !reflect.DeepEqual(plain.Spans(), sector.Spans()) {
+		t.Error("aligned to a sector, the disk differs from NewGPT's")
+	}
+	for i := range parts {
+		parts[i].File = nil
+	}
+	if laid, err := NewGPTAligned(parts, 2<<20); err != nil || !reflect.DeepEqual(laid.Spans(), spans) {
+		t.Errorf("laid out without files: %v", err)
+	}
+	if _, err := NewGPTAligned(parts, 100); err == nil {
+		t.Error("an alignment that is not sectors was taken")
 	}
 }
 

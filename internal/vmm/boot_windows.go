@@ -5,6 +5,8 @@ package vmm
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -229,7 +231,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	defer early.Close()
 
 	done := boottrace.Span("open storage")
-	storage, err := openStorage(ctx, root, cfg, hooks.creating && !hooks.reaching, logf)
+	storage, err := openStorage(ctx, root, cfg, hooks.creating && !hooks.reaching, shape.Kernel == "", logf)
 	done()
 	if err != nil {
 		return fail, err
@@ -275,6 +277,9 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		network.close(logf)
 	}()
 
+	if err := storage.mapLayers(root, prep, profile); err != nil {
+		return fail, err
+	}
 	var growTo uint64
 	if guestFiles.plug.size > 0 {
 		growTo = shape.Memory
@@ -499,6 +504,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 	status.mu.Unlock()
 	if learn {
 		profile.learn(res.BootFaults, res.BootUnwritten, logf)
+		storage.layerRegion.learn(res, logf)
 	}
 	for _, s := range res.Stats {
 		logf("%s", s)
@@ -535,7 +541,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 func containerSpec(cfg *container.Config, storage *containerStorage, scratch, keep bool, network *guestNetwork, hooks bootHooks, opts guestOpts, growTo uint64, logf func(string, ...any)) guestspec.Spec {
 	spec := guestspec.Spec{
 		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
-		Hostname: cfg.Hostname, Domainname: cfg.Domainname, Hosts: cfg.Hosts, Layers: storage.layerCount, ExtraLayers: storage.extraLayers, LayerDisk: storage.layerDisk, Scratch: scratch, KeepLayer: keep,
+		Hostname: cfg.Hostname, Domainname: cfg.Domainname, Hosts: cfg.Hosts, Layers: storage.layerCount, ExtraLayers: storage.extraLayers, LayerDisk: storage.layerDisk, LayerDAX: storage.layerRegion != nil, Scratch: scratch, KeepLayer: keep,
 		Volumes: len(storage.volumes) + len(storage.bound), SharedVolumes: storage.shared, BoundVolumes: storage.boundIndexes(), Debug: cfg.Debug, Trace: boottrace.On, Stdin: cfg.Stdin, TTY: cfg.TTY,
 		Mounts: storage.mounts(cfg.Mounts), BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
 		WaitStart: hooks.waitStart, StepEnd: hooks.stepEnded != nil && opts.serve == "", Serve: opts.serve, HideMountPoints: cfg.HideMountPoints,
@@ -741,14 +747,18 @@ type containerStorage struct {
 	// volume index, whose servers tell of the changes other containers make.
 	forwarders map[int]*fuse.Forwarder
 	closers    []func()
+	// layerRegion, if set, is the layers' disk laid out as read-only
+	// memory, which mapLayers maps into the guest as their device.
+	layerRegion *layerRegion
 }
 
 // openStorage opens a container's storage but its writable layer: its
 // layers, read-only, its volumes, and its shares' file systems. A volume
 // that is not shared has its disk opened exclusively, as one container
 // has it; a shared one is reached through its server, started if none
-// runs. creating is bootHooks's.
-func openStorage(ctx context.Context, root string, cfg *container.Config, creating bool, logf func(string, ...any)) (_ *containerStorage, err error) {
+// runs. creating is bootHooks's. daxKernel says the guest's kernel can
+// read layers in place, as runwhp's own can: see layerDAX.
+func openStorage(ctx context.Context, root string, cfg *container.Config, creating, daxKernel bool, logf func(string, ...any)) (_ *containerStorage, err error) {
 	s := &containerStorage{}
 	defer func() {
 		if err != nil {
@@ -900,11 +910,11 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		}
 		s.fs = append(s.fs, &virtio.Fs{Tag: tag, Handler: server})
 	}
-	layers, one, err := openLayers(append(slices.Clip(layerFiles), extraFiles...), &s.closers)
+	layers, one, region, err := openLayers(append(slices.Clip(layerFiles), extraFiles...), daxKernel, &s.closers)
 	if err != nil {
 		return nil, err
 	}
-	s.layers, s.layerCount, s.extraLayers, s.layerDisk = layers, len(layerFiles), len(extraFiles), one
+	s.layers, s.layerCount, s.extraLayers, s.layerDisk, s.layerRegion = layers, len(layerFiles), len(extraFiles), one, region
 	return s, nil
 }
 
@@ -916,26 +926,78 @@ func LayerDisk() bool { return os.Getenv("RUNWHP_LAYER_DISK") != "0" }
 // 255 partitions of a disk.
 const MaxLayers = 255
 
+// layerDAXMax is the most bytes of layers a guest reads in place: Linux
+// gives the memory they are read from page structures, which cost the
+// guest 1/64 of it, 32 MiB for 2 GiB, and its boot some 4 ms a GiB.
+const layerDAXMax = 2 << 30
+
+// layerDAX says whether a guest reads its layers, total bytes of them, in
+// place, from the host's cache of their files, rather than from a disk:
+// with a kernel that can, daxKernel, if they come to at most layerDAXMax.
+// RUNWHP_LAYER_DAX=0 says never, and 1 always, whatever the kernel.
+func layerDAX(total int64, daxKernel bool) bool {
+	switch os.Getenv("RUNWHP_LAYER_DAX") {
+	case "0":
+		return false
+	case "1":
+		return true
+	}
+	return daxKernel && total <= layerDAXMax
+}
+
+// layerRegion is the layers' disk laid out as read-only memory: its size,
+// and what makes it up, for vm.Prepared.MapRegion.
+type layerRegion struct {
+	size  uint64
+	spans []vm.RegionSpan
+	// profile is what boots read of the memory, which mapInto maps
+	// ahead; ram, if set, the profile of the guest RAM their boots fault
+	// on, as their page structures take more of it than other boots'.
+	profile, ram *bootProfile
+}
+
+// daxProfileStep is how much of the layers' memory takes one more 2 MiB
+// chunk of the guest's RAM for its page structures. Boots of guests whose
+// layers differ by a step fault on different chunks of RAM, and from one
+// step up keep a profile of their own beside their shape's.
+const daxProfileStep = 128 << 20
+
+// maxRegionProfiles bounds the profiles of the layers' memory the store
+// keeps, one for each image run: past it, the oldest go.
+const maxRegionProfiles = 256
+
+// layerRegionAlign is what the layers' memory's size is a multiple of:
+// Linux gives persistent memory page structures, which reading it in
+// place needs, only in whole 2 MiB sections.
+const layerRegionAlign = 2 << 20
+
 // openLayers opens the layers' files, bottom first, read-only, and returns
 // their devices: one disk, with one partition for each layer, or with
-// LayerDisk off, a disk each; and whether they are on one. What it opened
-// goes on closers.
-func openLayers(paths []string, closers *[]func()) ([]virtio.Device, bool, error) {
+// LayerDisk off, a disk each; and whether they are on one. If layerDAX
+// says the guest reads them in place, it returns no devices, but the disk
+// laid out as read-only memory, which mapLayers makes their device. What
+// it opened goes on closers.
+func openLayers(paths []string, daxKernel bool, closers *[]func()) ([]virtio.Device, bool, *layerRegion, error) {
 	if len(paths) == 0 {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	one := LayerDisk()
+	if one {
+		if r, err := layersInPlace(paths, daxKernel); r != nil || err != nil {
+			return nil, true, r, err
+		}
+	}
 	var devices []virtio.Device
 	var parts []disk.GPTPart
 	for i, path := range paths {
 		f, err := disk.Open(path, disk.ReadOnly)
 		if err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		*closers = append(*closers, func() { f.Close() })
 		size, err := f.Size()
 		if err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		if one {
 			parts = append(parts, disk.GPTPart{Name: guestspec.LayerSerial(i), File: f, Size: size})
@@ -945,14 +1007,136 @@ func openLayers(paths []string, closers *[]func()) ([]virtio.Device, bool, error
 			Serial: guestspec.LayerSerial(i)})
 	}
 	if !one {
-		return devices, false, nil
+		return devices, false, nil, nil
 	}
 	g, err := disk.NewGPT(parts)
 	if err != nil {
-		return nil, false, fmt.Errorf("the layers' disk: %w", err)
+		return nil, false, nil, fmt.Errorf("the layers' disk: %w", err)
 	}
 	return []virtio.Device{&virtio.Blk{File: g, Sectors: uint64(g.Size()) / 512, ReadOnly: true,
-		Serial: guestspec.LayersSerial}}, true, nil
+		Serial: guestspec.LayersSerial}}, true, nil, nil
+}
+
+// layersInPlace lays out the layers' disk, its table and a partition for
+// each layer's file, as read-only memory, if layerDAX says the guest reads
+// them in place; else it returns nil.
+func layersInPlace(paths []string, daxKernel bool) (*layerRegion, error) {
+	parts := make([]disk.GPTPart, len(paths))
+	var total int64
+	for i, path := range paths {
+		st, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		parts[i] = disk.GPTPart{Name: guestspec.LayerSerial(i), Size: st.Size()}
+		total += st.Size()
+	}
+	if !layerDAX(total, daxKernel) {
+		return nil, nil
+	}
+	g, err := disk.NewGPTAligned(parts, layerRegionAlign)
+	if err != nil {
+		return nil, fmt.Errorf("the layers' disk: %w", err)
+	}
+	r := &layerRegion{size: uint64(g.Size())}
+	for _, s := range g.Spans() {
+		span := vm.RegionSpan{Off: uint64(s.Off), N: uint64(s.N), Data: s.Data}
+		if s.Part >= 0 {
+			span.Path, span.Data = paths[s.Part], nil
+		}
+		r.spans = append(r.spans, span)
+	}
+	return r, nil
+}
+
+// mapLayers maps the layers' memory into the guest, if it reads them in
+// place, and makes it their device, with what earlier boots of a guest
+// with the same layers and of the same shape, ram, read of them and
+// faulted on of its RAM mapped ahead.
+func (s *containerStorage) mapLayers(root string, prep *vm.Prepared, ram *bootProfile) error {
+	r := s.layerRegion
+	if r == nil {
+		return nil
+	}
+	r.profile = openRegionProfile(root, r)
+	if step := r.size / daxProfileStep; step > 0 {
+		r.ram = ram.sibling(fmt.Sprintf("dax%d", step))
+		prep.Prefault(r.ram.prefault())
+	}
+	d, err := r.mapInto(prep, r.profile.prefault())
+	if err != nil {
+		return err
+	}
+	s.layers = []virtio.Device{d}
+	return nil
+}
+
+// mapInto maps the layers' memory into the guest, the chunks at the
+// offsets in ahead first, and returns its device: persistent memory, which
+// the guest's kernel reads as a disk, and maps into its file systems'
+// readers.
+func (r *layerRegion) mapInto(prep *vm.Prepared, ahead []uint64) (virtio.Device, error) {
+	gpa, err := prep.MapRegion(r.size, r.spans, ahead)
+	if err != nil {
+		return nil, fmt.Errorf("mapping the layers into the guest: %w", err)
+	}
+	return &virtio.Pmem{Start: gpa, Size: r.size}, nil
+}
+
+// openRegionProfile reads the profile of the boots that read the layers'
+// memory r: the chunks of it, by offset, they read before their process
+// started. It is keyed by r's layout: each span's place and file.
+func openRegionProfile(root string, r *layerRegion) *bootProfile {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d", r.size)
+	for _, s := range r.spans {
+		fmt.Fprintf(h, "\x00%d\x00%d\x00%s", s.Off, s.N, s.Path)
+	}
+	return readProfile(filepath.Join(root, "boot", regionProfilePrefix+hex.EncodeToString(h.Sum(nil)[:8])))
+}
+
+const regionProfilePrefix = "region-"
+
+// learn updates the layers' memory's profiles from a boot that read it.
+func (r *layerRegion) learn(res vm.Result, logf func(string, ...any)) {
+	if r == nil || r.profile == nil || len(res.RegionFaults) == 0 {
+		return
+	}
+	r.ram.learn(res.BootFaults, res.BootUnwritten, logf)
+	fresh := len(r.profile.addrs) == 0
+	r.profile.learn(res.RegionFaults[0], nil, logf)
+	if fresh && len(r.profile.addrs) > 0 {
+		pruneProfiles(filepath.Dir(r.profile.path), regionProfilePrefix, maxRegionProfiles)
+	}
+}
+
+// pruneProfiles removes the profiles in dir whose names start with prefix,
+// the least lately written first, until keep are left.
+func pruneProfiles(dir, prefix string, keep int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type profile struct {
+		name string
+		mod  time.Time
+	}
+	var all []profile
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if fi, err := e.Info(); err == nil {
+			all = append(all, profile{e.Name(), fi.ModTime()})
+		}
+	}
+	if len(all) <= keep {
+		return
+	}
+	slices.SortFunc(all, func(a, b profile) int { return a.mod.Compare(b.mod) })
+	for _, p := range all[:len(all)-keep] {
+		os.Remove(filepath.Join(dir, p.name))
+	}
 }
 
 // setScratch adds the writable layer, f, of size bytes; flush offers the
