@@ -33,6 +33,29 @@ func (s *Store) baseAt(name string, p ocispec.Platform) string {
 // does; otherwise it takes a base record of want's platform, pulled as
 // policy allows, leaving the tag as it is.
 func (s *Store) EnsureBase(ctx context.Context, ref string, policy Policy, want ocispec.Platform) (*Image, error) {
+	return s.ensureBase(ctx, ref, policy, want, s.pull)
+}
+
+// ResolveBase is EnsureBase, but an image it would pull it only resolves,
+// and returns as pending too: its layers may not be in the store, and it
+// has no record, until it is completed. ctx must last until then.
+func (s *Store) ResolveBase(ctx context.Context, ref string, policy Policy, want ocispec.Platform) (*Image, *Pending, error) {
+	var pending *Pending
+	img, err := s.ensureBase(ctx, ref, policy, want, func(ctx context.Context, ref string, want *ocispec.Platform, at string) (*Image, error) {
+		p, err := s.resolve(ctx, ref, want, at)
+		if err != nil {
+			return nil, err
+		}
+		pending = p
+		return p.Image, nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return img, pending, nil
+}
+
+func (s *Store) ensureBase(ctx context.Context, ref string, policy Policy, want ocispec.Platform, pull pullFunc) (*Image, error) {
 	strict := platform.Strict(want)
 	host := platform.Format(platform.Normalize(want)) == platform.Format(platform.Default)
 	tagged, err := s.EnsurePlatform(ctx, ref, PullNever, nil)
@@ -43,7 +66,7 @@ func (s *Store) EnsureBase(ctx context.Context, ref string, policy Policy, want 
 		return tagged, nil
 	case host && (err != nil || strict.Match(tagged.Platform())):
 		// The tag's, as a build of the host's platform has always pulled.
-		return s.EnsurePlatform(ctx, ref, policy, &want)
+		return s.ensurePlatform(ctx, ref, policy, &want, pull)
 	}
 	r, nerr := normalize(ref)
 	if nerr != nil {
@@ -63,7 +86,7 @@ func (s *Store) EnsureBase(ctx context.Context, ref string, policy Policy, want 
 		}
 		return nil, &notPresentError{ref}
 	}
-	img, err := s.pull(ctx, ref, &want, at)
+	img, err := pull(ctx, ref, &want, at)
 	if err != nil {
 		return nil, err
 	}

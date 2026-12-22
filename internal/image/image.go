@@ -262,6 +262,13 @@ func (s *Store) Ensure(ctx context.Context, ref string, policy Policy) (*Image, 
 // has been told the image it found is not of the platform asked for. want
 // nil takes a record of any platform, and pulls the host's.
 func (s *Store) EnsurePlatform(ctx context.Context, ref string, policy Policy, want *ocispec.Platform) (*Image, error) {
+	return s.ensurePlatform(ctx, ref, policy, want, s.pull)
+}
+
+// pullFunc is pull, or stands in for it.
+type pullFunc func(ctx context.Context, ref string, want *ocispec.Platform, at string) (*Image, error)
+
+func (s *Store) ensurePlatform(ctx context.Context, ref string, policy Policy, want *ocispec.Platform, pull pullFunc) (*Image, error) {
 	if policy != PullAlways {
 		img, err := s.Get(ref)
 		if err != nil && errors.Is(err, ErrNotPresent) {
@@ -284,7 +291,7 @@ func (s *Store) EnsurePlatform(ctx context.Context, ref string, policy Policy, w
 			return nil, &notPresentError{ref}
 		}
 	}
-	img, err := s.PullPlatform(ctx, ref, want)
+	img, err := pull(ctx, ref, want, "")
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +321,31 @@ func (s *Store) PullPlatform(ctx context.Context, ref string, want *ocispec.Plat
 // pull is PullPlatform, recording the image at the record file at, or
 // under ref if at is empty.
 func (s *Store) pull(ctx context.Context, ref string, want *ocispec.Platform, at string) (*Image, error) {
+	p, err := s.resolve(ctx, ref, want, at)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.Complete(ctx); err != nil {
+		return nil, err
+	}
+	return p.Image, nil
+}
+
+// Pending is an image whose manifest and configuration a registry gave,
+// with nothing in the store yet: Complete makes a pull of it. A tag that
+// moves meanwhile changes nothing.
+type Pending struct {
+	*Image
+	s      *Store
+	ref    name.Reference
+	cf     *v1.ConfigFile
+	layers []v1.Layer
+	at     string // the record file
+}
+
+// resolve is the first half of pull: ctx, which it asks the registry with,
+// must outlive the second.
+func (s *Store) resolve(ctx context.Context, ref string, want *ocispec.Platform, at string) (*Pending, error) {
 	r, err := normalize(ref)
 	if err != nil {
 		return nil, err
@@ -360,13 +392,22 @@ func (s *Store) pull(ctx context.Context, ref string, want *ocispec.Platform, at
 		return nil, fmt.Errorf("image %s lists %d layers but its configuration has %d diffIDs",
 			r.Name(), len(layers), len(cf.RootFS.DiffIDs))
 	}
+	if at == "" {
+		at = s.recordPath(r)
+	}
+	return &Pending{Image: img, s: s, ref: r, cf: cf, layers: layers, at: at}, nil
+}
+
+// Complete fetches the image's layers the store lacks, and records it.
+func (p *Pending) Complete(ctx context.Context) error {
+	s, img, r, cf := p.s, p.Image, p.ref, p.cf
 	var (
 		wg       sync.WaitGroup
 		mu       sync.Mutex
 		firstErr error
 		sem      = make(chan struct{}, 3)
 	)
-	for i := range layers {
+	for i := range p.layers {
 		diffID := cf.RootFS.DiffIDs[i].String()
 		if s.Layers.Has(diffID) {
 			s.event(PullEvent{Layer: diffID, Phase: PullExists})
@@ -375,7 +416,7 @@ func (s *Store) pull(ctx context.Context, ref string, want *ocispec.Platform, at
 		}
 	}
 	repo := r.Context()
-	for i, l := range layers {
+	for i, l := range p.layers {
 		diffID := cf.RootFS.DiffIDs[i].String()
 		if diffID == layer.EmptyDiffID {
 			continue
@@ -400,21 +441,18 @@ func (s *Store) pull(ctx context.Context, ref string, want *ocispec.Platform, at
 	}
 	wg.Wait()
 	if firstErr != nil {
-		return nil, firstErr
+		return firstErr
 	}
 
-	if err := s.PutBlob(img.ConfigDigest, raw); err != nil {
-		return nil, fmt.Errorf("pulling %s: configuration: %w", r.Name(), err)
+	if err := s.PutBlob(img.ConfigDigest, img.Config); err != nil {
+		return fmt.Errorf("pulling %s: configuration: %w", r.Name(), err)
 	}
-	if at == "" {
-		at = s.recordPath(r)
-	}
-	if err := s.writeRecordAt(at, img); err != nil {
-		return nil, err
+	if err := s.writeRecordAt(p.at, img); err != nil {
+		return err
 	}
 	s.event(PullEvent{Phase: PullDigest, Digest: img.Digest})
 	s.progressf("pulled %s (%s)", r.Name(), img.Digest)
-	return img, nil
+	return nil
 }
 
 // remoteImage is r's image: of an index, want's, or the host's if want is

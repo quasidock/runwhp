@@ -325,6 +325,50 @@ func TestEnsurePlatform(t *testing.T) {
 	}
 }
 
+// TestResolveBase resolves an image without its layers, and completes it
+// once its tag has moved: it is the image resolved. One in the store has
+// nothing to complete.
+func TestResolveBase(t *testing.T) {
+	host, _ := testRegistry(t)
+	ref := host + "/test/lazy:1"
+	pushed := push(t, ref, "amd64", tarLayer(t, entry{name: "a", body: "one"}))
+	want, _ := pushed.Digest()
+	raw, _ := pushed.RawConfigFile()
+	s := Open(t.TempDir())
+	ctx := context.Background()
+	img, p, err := s.ResolveBase(ctx, ref, PullMissing, platform.Default)
+	if err != nil || p == nil {
+		t.Fatalf("pending %v: %v", p, err)
+	}
+	if img.Digest != want.String() || !bytes.Equal(img.Config, raw) {
+		t.Errorf("resolved %s, want %s", img.Digest, want)
+	}
+	layers, _ := img.Layers()
+	if s.Layers.Has(layers[0]) {
+		t.Error("the layer is in the store before Complete")
+	}
+	if _, err := s.Get(ref); !errors.Is(err, ErrNotPresent) {
+		t.Errorf("recorded before Complete: %v", err)
+	}
+	push(t, ref, "amd64", tarLayer(t, entry{name: "a", body: "two"}))
+	if err := p.Complete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(ref)
+	if err != nil || got.Digest != want.String() || !s.Layers.Has(layers[0]) {
+		t.Errorf("completed: %+v, %v", got, err)
+	}
+	if blob, err := s.RawConfig(got); err != nil || !bytes.Equal(blob, raw) {
+		t.Errorf("the configuration's blob: %v", err)
+	}
+	if img, p, err := s.ResolveBase(ctx, ref, PullMissing, platform.Default); err != nil || p != nil || img.Digest != want.String() {
+		t.Errorf("one in the store: pending %v, %v", p, err)
+	}
+	if _, _, err := s.ResolveBase(ctx, host+"/test/none:1", PullNever, platform.Default); !errors.Is(err, ErrNotPresent) {
+		t.Errorf("--pull=never: %v", err)
+	}
+}
+
 // TestEnsureBase takes bases of another platform than the tag's into base
 // records, leaving the tag as it is.
 func TestEnsureBase(t *testing.T) {
