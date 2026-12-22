@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -132,8 +133,15 @@ func openView(path string, undo *[]func()) (uintptr, error) {
 	if err != nil {
 		return 0, err
 	}
-	f, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_EXECUTE,
-		windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	var f windows.Handle
+	for try := 0; ; try++ {
+		f, err = windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_EXECUTE,
+			windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || try == sharingRetries {
+			break
+		}
+		time.Sleep(sharingDelay)
+	}
 	if err != nil {
 		return 0, &os.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -150,6 +158,14 @@ func openView(path string, undo *[]func()) (uintptr, error) {
 	*undo = append(*undo, func() { windows.UnmapViewOfFile(view) })
 	return view, nil
 }
+
+// sharingRetries and sharingDelay give a file another process holds only
+// briefly, such as a scanner, a pull putting a layer in place or a prune
+// trying to remove one, time to be let go, as disk.Open does.
+const (
+	sharingRetries = 3
+	sharingDelay   = 100 * time.Millisecond
+)
 
 // regionAt returns the region gpa is in, or nil.
 func (m *machine) regionAt(gpa uint64) *region {
