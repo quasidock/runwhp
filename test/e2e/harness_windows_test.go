@@ -31,7 +31,9 @@ func TestMain(m *testing.M) {
 	}
 	start := time.Now()
 	enableCrashDumps()
+	keepStalls()
 	code := m.Run()
+	reportStalls(start)
 	if keepCrashDumps(start) > 0 && code == 0 {
 		code = 1
 	}

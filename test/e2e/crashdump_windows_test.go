@@ -71,6 +71,32 @@ func crashesSince(dir string, start time.Time, prefixes ...string) []crash {
 	return found
 }
 
+// keepStalls has the runwhps the tests start put what they record of
+// stalled guests in hangDir too, as most of their containers are gone, logs
+// and all, by the end of the run.
+func keepStalls() {
+	if dir, err := filepath.Abs(hangDir); err == nil && os.MkdirAll(dir, 0o755) == nil {
+		os.Setenv("RUNWHP_STALL_DIR", dir)
+	}
+}
+
+// reportStalls names the records made since start on standard error. A
+// stall fails no run by itself: under the matrix's load a guest may well
+// wait.
+func reportStalls(start time.Time) {
+	entries, _ := os.ReadDir(hangDir)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !strings.HasPrefix(e.Name(), "stall-") || info.ModTime().Before(start) {
+			continue
+		}
+		path, _ := filepath.Abs(filepath.Join(hangDir, e.Name()))
+		data, _ := os.ReadFile(path)
+		line, _, _ := strings.Cut(string(data), "\n")
+		fmt.Fprintf(os.Stderr, "e2e: a guest stalled: %s; its record is %s\n", strings.TrimPrefix(line, "[vmm] "), path)
+	}
+}
+
 // crashDumpDir is where Windows writes the dumps.
 func crashDumpDir() string { return filepath.Join(os.Getenv("LOCALAPPDATA"), "CrashDumps") }
 

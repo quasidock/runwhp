@@ -5,6 +5,8 @@ package vmm
 import (
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -133,18 +135,28 @@ func (s *stallWatch) look(now, passed time.Duration) []string {
 	return what
 }
 
+// log writes a record to the container's log, and to a file of its own in
+// RUNWHP_STALL_DIR, if that is set, which outlasts the container.
 func (s *stallWatch) log(what []string) {
-	fmt.Fprintf(s.w, "[vmm] %s stalled: %s\n", time.Now().Format(time.RFC3339), strings.Join(what, "; "))
+	w := s.w
+	if dir := os.Getenv("RUNWHP_STALL_DIR"); dir != "" {
+		name := fmt.Sprintf("stall-%d-%s.txt", os.Getpid(), time.Now().Format("20060102-150405.000"))
+		if f, err := os.Create(filepath.Join(dir, name)); err == nil {
+			defer f.Close()
+			w = io.MultiWriter(w, f)
+		}
+	}
+	fmt.Fprintf(w, "[vmm] %s stalled: %s\n", time.Now().Format(time.RFC3339), strings.Join(what, "; "))
 	times := readHostTimes()
-	fmt.Fprintf(s.w, "[vmm]   the host: %s, %s\n", times.since(s.host), hostMemory())
+	fmt.Fprintf(w, "[vmm]   the host: %s, %s\n", times.since(s.host), hostMemory())
 	s.host = times
 	for _, l := range s.probe.CPUs() {
-		fmt.Fprintf(s.w, "[vmm]   %s\n", l)
+		fmt.Fprintf(w, "[vmm]   %s\n", l)
 	}
 	for _, l := range s.probe.Loads() {
-		fmt.Fprintf(s.w, "[vmm]   %s: %d requests out, %d answered\n", l.Device, l.Waiting, l.Answered)
+		fmt.Fprintf(w, "[vmm]   %s: %d requests out, %d answered\n", l.Device, l.Waiting, l.Answered)
 	}
-	writeStacks(s.w)
+	writeStacks(w)
 }
 
 // writeStacks writes every goroutine's stack.

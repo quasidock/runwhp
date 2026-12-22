@@ -4,6 +4,7 @@ package vmm
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -65,6 +66,8 @@ func TestStallRecorded(t *testing.T) {
 		t.Errorf("an idle guest logged %q, a busy one %q", idle, busy)
 	}
 
+	dir := t.TempDir()
+	t.Setenv("RUNWHP_STALL_DIR", dir)
 	p := &stuckGuest{loads: []vm.Load{{Device: "disk", Waiting: 2, Answered: 5}, {Device: "share", Answered: 1}}}
 	out := run(p, func() { // it goes on, and stalls again
 		p.mu.Lock()
@@ -73,6 +76,9 @@ func TestStallRecorded(t *testing.T) {
 	})
 	if n := strings.Count(out, " stalled: "); n != 2 {
 		t.Errorf("%d records, want 2:\n%s", n, out)
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 2 {
+		t.Errorf("%d files of records, want 2", len(files))
 	}
 	for _, want := range []string{"disk has 2 requests out and has answered none", "% busy", "left to commit", "CPU 0: 7 exits", "share: 0 requests out, 1 answered", "TestStallRecorded"} {
 		if !strings.Contains(out, want) {
