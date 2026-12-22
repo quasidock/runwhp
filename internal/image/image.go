@@ -498,8 +498,28 @@ func (s *Store) remoteImage(r name.Reference, want *ocispec.Platform, opts []rem
 // stores it, and its blob as a source of it once both digests have been
 // checked.
 func (s *Store) fetchLayer(ctx context.Context, repo name.Repository, l v1.Layer, diffID string) error {
-	if err := ctx.Err(); err != nil {
+	checked, err := s.storeLayer(ctx, l, diffID)
+	if err != nil {
 		return err
+	}
+	if checked {
+		digest, _ := l.Digest()
+		mt, _ := l.MediaType()
+		n, _ := l.Size()
+		if err := s.Layers.AddSource(diffID, layer.Source{Digest: digest.String(), Size: n, MediaType: string(mt),
+			Registry: repo.RegistryStr(), Repository: repo.RepositoryStr()}); err != nil {
+			s.progressf("  %.19s  not recording its source: %v", diffID, err)
+		}
+	}
+	s.event(PullEvent{Layer: diffID, Phase: PullDone})
+	return nil
+}
+
+// storeLayer stores the layer l, whose diffID is diffID, and reports
+// whether its blob had the digest l names.
+func (s *Store) storeLayer(ctx context.Context, l v1.Layer, diffID string) (checked bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	size, _ := l.Size()
 	s.progressf("  %.19s  fetching %.1f MB and converting to ext4", diffID, float64(size)/1e6)
@@ -507,7 +527,7 @@ func (s *Store) fetchLayer(ctx context.Context, repo name.Repository, l v1.Layer
 	// client's progress, and decompressed here.
 	compressed, err := l.Compressed()
 	if err != nil {
-		return fmt.Errorf("layer %s: %w", diffID, err)
+		return false, fmt.Errorf("layer %s: %w", diffID, err)
 	}
 	defer compressed.Close()
 	h := sha256.New()
@@ -519,28 +539,19 @@ func (s *Store) fetchLayer(ctx context.Context, repo name.Repository, l v1.Layer
 	}
 	rc, err := Decompress(r)
 	if err != nil {
-		return fmt.Errorf("layer %s: %w", diffID, err)
+		return false, fmt.Errorf("layer %s: %w", diffID, err)
 	}
 	defer rc.Close()
 	if _, err := s.Layers.Put(diffID, rc); err != nil {
-		return err
+		return false, err
 	}
 	// What follows the compressed stream's end, if anything, is part of
 	// the blob, and of its digest.
 	if _, err := io.Copy(io.Discard, r); err != nil {
-		return fmt.Errorf("layer %s: %w", diffID, err)
+		return false, fmt.Errorf("layer %s: %w", diffID, err)
 	}
 	digest, _ := l.Digest()
-	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got == digest.String() {
-		mt, _ := l.MediaType()
-		n, _ := l.Size()
-		if err := s.Layers.AddSource(diffID, layer.Source{Digest: got, Size: n, MediaType: string(mt),
-			Registry: repo.RegistryStr(), Repository: repo.RepositoryStr()}); err != nil {
-			s.progressf("  %.19s  not recording its source: %v", diffID, err)
-		}
-	}
-	s.event(PullEvent{Layer: diffID, Phase: PullDone})
-	return nil
+	return "sha256:"+hex.EncodeToString(h.Sum(nil)) == digest.String(), nil
 }
 
 // knownSource records repo as a source of the layer l, which the store has

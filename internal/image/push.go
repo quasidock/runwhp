@@ -60,31 +60,69 @@ func (s *Store) Push(ctx context.Context, tag name.Tag, raw []byte, src FileSour
 	if err := json.Unmarshal(raw, &cf); err != nil {
 		return nil, fmt.Errorf("the image's configuration: %w", err)
 	}
+	diffIDs := make([]string, len(cf.RootFS.DiffIDs))
+	for i, d := range cf.RootFS.DiffIDs {
+		diffIDs[i] = d.String()
+	}
+	repo, opts := tag.Context(), s.options(ctx)
+	descs, err := s.pushLayers(ctx, repo, diffIDs, src, tmp, status)
+	if err != nil {
+		return nil, err
+	}
+
+	cfgDigest, _, err := v1.SHA256(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	cfgLayer := &memLayer{data: raw, digest: cfgDigest, mediaType: types.DockerConfigJSON}
+	if !exists(repo, cfgDigest, opts) {
+		if err := remote.WriteLayer(repo, cfgLayer, opts...); err != nil {
+			return nil, fmt.Errorf("pushing the configuration: %w", err)
+		}
+	}
+	m := struct {
+		SchemaVersion int              `json:"schemaVersion"`
+		MediaType     string           `json:"mediaType"`
+		Config        pushDescriptor   `json:"config"`
+		Layers        []pushDescriptor `json:"layers"`
+	}{2, string(types.DockerManifestSchema2), pushDescriptor{MediaType: string(types.DockerConfigJSON), Size: int64(len(raw)), Digest: cfgDigest.String()}, descs}
+	// As Docker's client writes a manifest: indented by three spaces.
+	manifest, err := json.MarshalIndent(m, "", "   ")
+	if err != nil {
+		return nil, err
+	}
+	if err := remote.Put(tag, rawManifest(manifest), opts...); err != nil {
+		return nil, fmt.Errorf("pushing the manifest: %w", err)
+	}
+	sum := sha256.Sum256(manifest)
+	return &Pushed{Digest: "sha256:" + hex.EncodeToString(sum[:]), Size: len(manifest)}, nil
+}
+
+// pushLayers is Push's for the layers alone, and returns their blobs.
+func (s *Store) pushLayers(ctx context.Context, repo name.Repository, diffIDs []string, src FileSource, tmp string, status PushStatus) ([]pushDescriptor, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	opts := append([]remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(Keychain)}, s.RemoteOptions...)
-	repo := tag.Context()
-
-	descs := make([]pushDescriptor, len(cf.RootFS.DiffIDs))
+	opts := s.options(ctx)
+	descs := make([]pushDescriptor, len(diffIDs))
 	// First the layers the registry has blobs of, at once.
 	var rest []int
 	{
 		known := make([]bool, len(descs))
 		sem := make(chan struct{}, pushJobs)
 		var wg sync.WaitGroup
-		for i, d := range cf.RootFS.DiffIDs {
+		for i, d := range diffIDs {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				desc, what, ok := s.reuse(repo, d.String(), opts)
+				desc, what, ok := s.reuse(repo, d, opts)
 				if !ok {
 					return
 				}
 				descs[i], known[i] = desc, true
 				if status != nil {
-					status(d.String(), what)
+					status(d, what)
 				}
 			}()
 		}
@@ -117,14 +155,14 @@ func (s *Store) Push(ctx context.Context, tag name.Tag, raw []byte, src FileSour
 	go func() {
 		defer close(ch)
 		for _, i := range rest {
-			d := cf.RootFS.DiffIDs[i]
-			l, err := s.spool(d.String(), src, tmp)
+			d := diffIDs[i]
+			l, err := s.spool(d, src, tmp)
 			if err != nil {
 				fail(err)
 				return
 			}
 			select {
-			case ch <- spooled{i, l, d.String()}:
+			case ch <- spooled{i, l, d}:
 			case <-ctx.Done():
 				l.remove()
 				return
@@ -167,36 +205,7 @@ func (s *Store) Push(ctx context.Context, tag name.Tag, raw []byte, src FileSour
 	if firstErr != nil {
 		return nil, firstErr
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	cfgDigest, _, err := v1.SHA256(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	cfgLayer := &memLayer{data: raw, digest: cfgDigest, mediaType: types.DockerConfigJSON}
-	if !exists(repo, cfgDigest, opts) {
-		if err := remote.WriteLayer(repo, cfgLayer, opts...); err != nil {
-			return nil, fmt.Errorf("pushing the configuration: %w", err)
-		}
-	}
-	m := struct {
-		SchemaVersion int              `json:"schemaVersion"`
-		MediaType     string           `json:"mediaType"`
-		Config        pushDescriptor   `json:"config"`
-		Layers        []pushDescriptor `json:"layers"`
-	}{2, string(types.DockerManifestSchema2), pushDescriptor{MediaType: string(types.DockerConfigJSON), Size: int64(len(raw)), Digest: cfgDigest.String()}, descs}
-	// As Docker's client writes a manifest: indented by three spaces.
-	manifest, err := json.MarshalIndent(m, "", "   ")
-	if err != nil {
-		return nil, err
-	}
-	if err := remote.Put(tag, rawManifest(manifest), opts...); err != nil {
-		return nil, fmt.Errorf("pushing the manifest: %w", err)
-	}
-	sum := sha256.Sum256(manifest)
-	return &Pushed{Digest: "sha256:" + hex.EncodeToString(sum[:]), Size: len(manifest)}, nil
+	return descs, ctx.Err()
 }
 
 // gzipLayers are the media types of the blobs a Docker v2 schema 2

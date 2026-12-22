@@ -115,6 +115,10 @@ type Options struct {
 	// CacheFrom are --cache-from's caches, read after the store's own, in
 	// order. NoCache leaves them unread.
 	CacheFrom []CacheSource
+	// InlineCache puts the steps' results in the image's configuration, as
+	// --cache-to type=inline, for a CacheSource read from the image. The
+	// build argument BUILDKIT_INLINE_CACHE=1 does too.
+	InlineCache bool
 	// IgnoreSyntax leaves a # syntax= line unread, as Docker's classic
 	// builder does, where one that names another frontend is refused.
 	IgnoreSyntax bool
@@ -143,6 +147,8 @@ type Result struct {
 	// built, each once. The layers of some may not be in the store, if the
 	// build read a CacheSource.
 	Steps []buildcache.Entry
+	// Layers are the image's, by diff ID, bottom first.
+	Layers []string
 }
 
 // Layer is what a step left: a layer by diff ID, or nothing.
@@ -439,7 +445,7 @@ func (b *builder) build(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	sum := sha256.Sum256(raw)
-	return &Result{Config: raw, ID: "sha256:" + hex.EncodeToString(sum[:]), Warnings: b.warnings, Steps: b.steps}, nil
+	return &Result{Config: raw, ID: "sha256:" + hex.EncodeToString(sum[:]), Warnings: b.warnings, Steps: b.steps, Layers: layersOf(target.img)}, nil
 }
 
 // ImageRefs lists the images, as the Dockerfile names them, that a build of
@@ -1380,7 +1386,16 @@ func (b *builder) finish(target *stage) ([]byte, error) {
 			b.warnings = append(b.warnings, fmt.Sprintf("UnusedBuildArg: build argument %q was not consumed", k))
 		}
 	}
-	return json.Marshal(img)
+	raw, err := json.Marshal(img)
+	if inline, _ := strconv.ParseBool(b.o.BuildArgs["BUILDKIT_INLINE_CACHE"]); err != nil || !inline && !b.o.InlineCache {
+		return raw, err
+	}
+	results, err := buildcache.Inline(b.steps)
+	if err != nil {
+		return nil, err
+	}
+	// The last of the configuration's fields.
+	return fmt.Appendf(raw[:len(raw)-1], ",%q:%s}", buildcache.InlineKey, results), nil
 }
 
 // isPredefinedArg reports whether a build argument needs no ARG to be used.

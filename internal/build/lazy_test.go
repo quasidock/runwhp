@@ -2,7 +2,9 @@ package build
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -206,6 +208,38 @@ func TestCacheFromBroken(t *testing.T) {
 		if w.count() != 5 || res.ID != first.ID || strings.Contains(out, "WARNING: ") != broken {
 			t.Errorf("broken %v: %d steps ran, image %s, want %s\n%s", broken, w.count(), res.ID, first.ID, out)
 		}
+	}
+}
+
+// TestInlineCache puts the steps' results in the image's configuration,
+// which is otherwise the same.
+func TestInlineCache(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC) }
+	configs := map[string]map[string]json.RawMessage{}
+	for _, how := range []string{"no", "option", "arg"} {
+		o := Options{Dockerfile: []byte(lazyFile), Now: now, InlineCache: how == "option"}
+		if how == "arg" {
+			o.BuildArgs = map[string]string{"BUILDKIT_INLINE_CACHE": "1"}
+		}
+		w := farWorker()
+		w.source = newFakeRoot()
+		w.source.files["/out"] = &fakeFile{data: "app", mode: 0o755}
+		res, err := Build(context.Background(), w, newMemCache(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c map[string]json.RawMessage
+		if err := json.Unmarshal(res.Config, &c); err != nil {
+			t.Fatalf("%s: %v\n%s", how, err, res.Config)
+		}
+		if n := strings.Count(string(c[buildcache.InlineKey]), `"key":`); (how == "no") != (n == 0) || how != "no" && n != 5 {
+			t.Errorf("%s: %d results", how, n)
+		}
+		delete(c, buildcache.InlineKey)
+		configs[how] = c
+	}
+	if !reflect.DeepEqual(configs["no"], configs["option"]) || !reflect.DeepEqual(configs["no"], configs["arg"]) {
+		t.Errorf("the configurations differ: %s", configs)
 	}
 }
 
