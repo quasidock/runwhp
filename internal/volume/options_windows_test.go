@@ -25,6 +25,8 @@ func TestCheckDriverOptions(t *testing.T) {
 		{map[string]string{"o": "bind", "device": `C:\x`}, `missing required option: "type"`},
 		{map[string]string{"foo": "1"}, `invalid option: "foo"`},
 		{map[string]string{"type": "none", "size": "1g"}, "quota size requested but no quota support"},
+		{map[string]string{"type": "ufs"}, ""},
+		{map[string]string{"type": "ufs", "device": `C:\x`}, `invalid option: "device": a volume of type ufs is a disk`},
 		{map[string]string{"type": "nfs", "o": "addr=1.2.3.4"}, "type=nfs is not supported"},
 	} {
 		err := CheckDriverOptions(c.opts)

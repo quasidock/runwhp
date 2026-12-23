@@ -123,8 +123,18 @@ type Options struct {
 // Kind says where the volume's files are: KindDisk, KindBind or KindTmpfs.
 func (v *Volume) Kind() string { return KindOf(v.Options) }
 
+// HasDisk reports whether the volume is a disk image in the store.
+func (v *Volume) HasDisk() bool { return hasDisk(v.Kind()) }
+
+func hasDisk(kind string) bool { return kind == KindDisk || kind == KindUFS }
+
 // Disk is the path of the volume's disk image.
-func (v *Volume) Disk() string { return filepath.Join(v.dir, "disk.ext4") }
+func (v *Volume) Disk() string {
+	if v.Kind() == KindUFS {
+		return filepath.Join(v.dir, "disk.ufs")
+	}
+	return filepath.Join(v.dir, "disk.ext4")
+}
 
 // Mountpoint is where the volume's files are on the host, as inspect
 // shows it: a disk volume's disk image, a bind-backed volume's folder, as
@@ -143,7 +153,7 @@ func (v *Volume) Mountpoint() string {
 // OnDisk returns how many bytes of the host's disk the volume takes: none
 // for a volume without a disk.
 func (v *Volume) OnDisk() (int64, error) {
-	if v.Kind() != KindDisk {
+	if !v.HasDisk() {
 		return 0, nil
 	}
 	return disk.Allocated(v.Disk())
@@ -296,7 +306,7 @@ func (s *Store) CreateOpts(name string, o Options) (*Volume, error) {
 		return nil, fmt.Errorf("create %s: %w", name, err)
 	}
 	kind := KindOf(o.Driver)
-	if kind != KindDisk {
+	if !hasDisk(kind) {
 		size = 0
 	}
 	if _, err := s.Get(name); err == nil {
@@ -318,7 +328,7 @@ func (s *Store) CreateOpts(name string, o Options) (*Volume, error) {
 	if len(o.Driver) > 0 {
 		v.Options = maps.Clone(o.Driver)
 	}
-	if kind == KindDisk {
+	if hasDisk(kind) {
 		if err := makeDisk(v); err != nil {
 			return nil, err
 		}
@@ -342,6 +352,10 @@ func makeDisk(v *Volume) error {
 	f, err := disk.Create(v.Disk(), v.Size, disk.Exclusive)
 	if err != nil {
 		return fmt.Errorf("creating volume %s: %w", v.Name, err)
+	}
+	if v.Kind() == KindUFS {
+		// A FreeBSD guest makes its file system.
+		return f.Close()
 	}
 	label := v.Name
 	if len(label) > 16 {

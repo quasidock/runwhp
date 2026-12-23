@@ -27,6 +27,8 @@ func KindOf(opts map[string]string) string {
 		return KindDisk
 	case "tmpfs":
 		return KindTmpfs
+	case "ufs":
+		return KindUFS
 	default:
 		return KindBind
 	}
@@ -35,7 +37,8 @@ func KindOf(opts map[string]string) string {
 // CheckDriverOptions checks the options of Docker's local driver a volume
 // is made with: type, o and device, as Docker checks them at create, with
 // its words. Docker checks the device only at mount: so does runwhp. Of
-// the types, runwhp takes none (with o=bind) and tmpfs.
+// the types, runwhp takes none (with o=bind) and tmpfs, and ufs, which is
+// its own.
 func CheckDriverOptions(opts map[string]string) error {
 	keys := make([]string, 0, len(opts))
 	for k := range opts {
@@ -60,12 +63,18 @@ func CheckDriverOptions(opts map[string]string) error {
 	}
 	switch t {
 	case "none":
+	case KindUFS:
+		for _, k := range keys {
+			if k != "type" {
+				return fmt.Errorf("invalid option: %q: a volume of type ufs is a disk in the store", k)
+			}
+		}
 	case "tmpfs":
 		if _, ok := opts["device"]; !ok {
 			return errors.New(`missing required option: "device"`)
 		}
 	default:
-		return fmt.Errorf("type=%s is not supported: runwhp's local volumes take type=none with o=bind and device=PATH, a host folder, and type=tmpfs", t)
+		return fmt.Errorf("type=%s is not supported: runwhp's local volumes take type=none with o=bind and device=PATH, a host folder, type=tmpfs, and type=ufs, a disk for FreeBSD containers", t)
 	}
 	return nil
 }

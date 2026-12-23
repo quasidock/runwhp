@@ -73,7 +73,8 @@ func parseShared(s string) (bool, error) {
 // volumeOptions reads the options a volume is made with: runwhp's size
 // and shared, and the type, o and device of Docker's local driver, checked
 // as Docker checks them, in its words. A volume with a type has no size,
-// and is never a server's: containers use it at once anyway.
+// and is never a server's: containers use it at once anyway. One of type=ufs
+// is a disk all the same, with a size, which one container uses at a time.
 func volumeOptions(opts map[string]string) (volume.Options, error) {
 	o := volume.Options{Size: defaultDiskSize}
 	for k, v := range opts {
@@ -96,16 +97,21 @@ func volumeOptions(opts map[string]string) (volume.Options, error) {
 	if o.Driver == nil {
 		return o, nil
 	}
-	if size, ok := opts["size"]; ok {
+	ufs := volume.KindOf(o.Driver) == volume.KindUFS
+	if size, ok := opts["size"]; ok && !ufs {
 		o.Driver["size"] = size // refused, as Docker refuses it
 	}
 	if err := volume.CheckDriverOptions(o.Driver); err != nil {
 		return o, err
 	}
-	if _, ok := opts["shared"]; ok {
+	if _, ok := opts["shared"]; ok && ufs {
+		return o, fmt.Errorf("invalid option: %q: a volume of type ufs is used by one FreeBSD container at a time", "shared")
+	} else if ok {
 		return o, fmt.Errorf("invalid option: %q: a volume of type %s is shared already", "shared", o.Driver["type"])
 	}
-	o.Size = 0
+	if !ufs {
+		o.Size = 0
+	}
 	return o, nil
 }
 
