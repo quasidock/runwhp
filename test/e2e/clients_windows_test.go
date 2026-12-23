@@ -620,7 +620,18 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 	// not serve: a token that took 60 s to come failed the build once. Left
 	// out, BuildKit's own frontend, which takes the named contexts too,
 	// builds it.
-	up := d.run(ws, temp, node, js, "up", "--workspace-folder", ws, "--docker-path", d.docker, "--log-format", "json", "--omit-syntax-directive")
+	bringUp := func() result {
+		return d.run(ws, temp, node, js, "up", "--workspace-folder", ws, "--docker-path", d.docker, "--log-format", "json", "--omit-syntax-directive")
+	}
+	up := bringUp()
+	// The Common Utilities feature installs 149 packages from Alpine's CDN,
+	// which now and then resets a connection halfway, the host's own curl's
+	// too: apk then says "vim-9.1.0707-r0: IO ERROR". A fault of the guest's
+	// disk would come again.
+	if up.code != 0 && regexp.MustCompile(`ERROR: [a-z0-9][^ ]*: IO ERROR`).MatchString(up.stdout+up.stderr) {
+		t.Log("apk could not download a package; trying once more")
+		up = bringUp()
+	}
 	outcome := lastJSONLine(up.stdout)
 	if up.code != 0 || outcome["outcome"] != "success" {
 		t.Fatalf("devcontainer up: exit %d, %v\n%s\n%s", up.code, outcome, lastLines(up.stdout, 30), up.stderr)
