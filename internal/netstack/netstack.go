@@ -10,6 +10,7 @@
 package netstack
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -657,6 +658,9 @@ func (s *Stack) InjectParts(parts [][]byte) {
 	for _, p := range parts {
 		n += copy(b[n:], p)
 	}
+	if announcesAddress(b) {
+		return
+	}
 	s.reuseTimeWait(b)
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithView(v)})
 	s.link.InjectInbound(0, pkt) // the Ethernet layer reads the type
@@ -665,6 +669,18 @@ func (s *Stack) InjectParts(parts [][]byte) {
 		s.inFrames.Add(1)
 		s.inNanos.Add(int64(time.Since(start)))
 	}
+}
+
+// announcesAddress reports whether an Ethernet frame is an ARP request for
+// the sender's own address, as FreeBSD sends one for each it takes: the
+// stack, which answers for every address, would say it has it.
+func announcesAddress(frame []byte) bool {
+	const eth, arpLen = header.EthernetMinimumSize, header.ARPSize
+	if len(frame) < eth+arpLen || frame[12] != 0x08 || frame[13] != 0x06 {
+		return false
+	}
+	a := header.ARP(frame[eth:])
+	return a.IsValid() && bytes.Equal(a.ProtocolAddressSender(), a.ProtocolAddressTarget())
 }
 
 // Close stops publishing, closes every connection, and stops the stack.
@@ -733,6 +749,9 @@ func (s *Stack) inbound() {
 			var start time.Time
 			if nettrace.On {
 				start = time.Now()
+			}
+			if announcesAddress(frame) {
+				continue
 			}
 			s.reuseTimeWait(frame)
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frame)})

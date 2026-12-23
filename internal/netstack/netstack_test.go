@@ -889,3 +889,22 @@ func (w *largestWrite) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func (w *largestWrite) Close() error { return nil }
+
+// TestAnnouncedAddress checks that the stack, which answers ARP for every
+// address, does not answer a guest that announces its own.
+func TestAnnouncedAddress(t *testing.T) {
+	arp := func(sender, target byte) []byte {
+		f := make([]byte, 42)
+		copy(f, "\xff\xff\xff\xff\xff\xff\x02\x00\x00\x00\x00\x0f\x08\x06\x00\x01\x08\x00\x06\x04\x00\x01\x02\x00\x00\x00\x00\x0f\x0a\x00\x02")
+		f[31], f[38], f[39], f[40], f[41] = sender, 10, 0, 2, target
+		return f
+	}
+	if !announcesAddress(arp(15, 15)) {
+		t.Error("an announcement was not taken for one")
+	}
+	for name, f := range map[string][]byte{"a question": arp(15, 2), "a short frame": arp(15, 15)[:41], "IPv4": append([]byte("\x02\x00\x00\x00\x00\x02\x02\x00\x00\x00\x00\x0f\x08\x00"), make([]byte, 40)...)} {
+		if announcesAddress(f) {
+			t.Errorf("%s was taken for an announcement", name)
+		}
+	}
+}
