@@ -314,6 +314,9 @@ const rootShutdownWait = 10 * time.Second
 // holds the container's lock throughout, so the container cannot start
 // meanwhile.
 func BootRootServer(ctx context.Context, root string, c *container.Container) (*Guest, error) {
+	if c.Config.FreeBSD() {
+		return nil, ErrFreeBSDFiles
+	}
 	// The writable layer, if the container has one: a container whose
 	// writable layer is in memory, or that never booted, has none, and
 	// init gives it an empty one.

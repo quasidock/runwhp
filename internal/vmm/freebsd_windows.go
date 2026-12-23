@@ -1,0 +1,695 @@
+//go:build windows
+
+package vmm
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/quasidock/runwhp/internal/boot"
+	"github.com/quasidock/runwhp/internal/boottrace"
+	"github.com/quasidock/runwhp/internal/bsdroot"
+	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/ctrllink"
+	"github.com/quasidock/runwhp/internal/disk"
+	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/iso9660"
+	"github.com/quasidock/runwhp/internal/kernel"
+	"github.com/quasidock/runwhp/internal/storefile"
+	"github.com/quasidock/runwhp/internal/ufs"
+	"github.com/quasidock/runwhp/internal/virtio"
+	"github.com/quasidock/runwhp/internal/vm"
+	"github.com/quasidock/runwhp/internal/volume"
+)
+
+// A FreeBSD container's guest boots FreeBSD's own kernel and an init of
+// runwhp's for it. What differs from a Linux guest's is in guestspec's
+// freebsd.go and link.go: here is the host's side of it.
+
+const (
+	// FreeBSDMemory is a FreeBSD container's memory without -m. The guest
+	// has it all from its boot, and what it once used it never gives back.
+	FreeBSDMemory        = 2 << 30
+	freebsdBuilderMemory = 1 << 30
+	freebsdBuilderCPUs   = 2
+	// freebsdFlush is how soon what a FreeBSD guest wrote reaches the
+	// host's disk: the guest has no way to ask for it.
+	freebsdFlush = time.Second
+)
+
+// freebsdCmdline is the environment FreeBSD's kernel is started with. It has
+// no loader to read it from files: the serial port is named here, and the
+// keyboard controller, which there is none of, is not looked for.
+func freebsdCmdline(debug bool) string {
+	line := "vfs.root.mountfrom=cd9660:/dev/vtbd0 init_path=/init" +
+		" hint.uart.0.at=isa hint.uart.0.port=0x3f8 hint.uart.0.flags=0x10 hint.uart.0.irq=4 console=comconsole boot_serial=1" +
+		" hint.atkbd.0.disabled=1 kern.panic_reboot_wait_time=0" +
+		// The clock is Hyper-V's. To know whether the TSC could be one too,
+		// the kernel would have all its processors meet 3,000 times,
+		// spinning: on a host with none to spare, that takes minutes.
+		" kern.timecounter.invariant_tsc=0"
+	if !debug {
+		// Each byte on the serial port costs an exit. A panic is written
+		// there all the same.
+		line += " boot_mute=YES"
+	}
+	if extra := os.Getenv("RUNWHP_KERNEL_ARGS"); extra != "" && debug {
+		line += " " + extra
+	}
+	return line
+}
+
+// ResolveFreeBSD returns FreeBSD's files, fetched first if they are missing
+// and the pull policy allows.
+func ResolveFreeBSD(ctx context.Context, root string, policy image.Policy) (*kernel.FreeBSD, error) {
+	store := kernel.Open(root)
+	store.Progress = os.Stderr
+	f, err := store.EnsureFreeBSD(ctx, kernel.FreeBSDDefault, policy != image.PullNever)
+	if errors.Is(err, kernel.ErrNotPresent) {
+		return nil, fmt.Errorf("%w, and --pull=never was given; run a FreeBSD image once without it to fetch it", err)
+	}
+	return f, err
+}
+
+// freebsdInit is the init of FreeBSD's guests: the one next to runwhp.exe.
+func freebsdInit() string {
+	exe, _ := os.Executable()
+	return filepath.Join(filepath.Dir(exe), "runwhp-init-freebsd")
+}
+
+// LayerFor starts opening the writable layer of rec's container. A FreeBSD
+// one's is made over its image's root as it boots.
+func LayerFor(rec *container.Container) *PendingLayer {
+	if rec.Config.FreeBSD() {
+		l := ReadyLayer(nil, rec.Config.AutoRemove)
+		l.path = rec.RW()
+		return l
+	}
+	return StartLayer(rec.RW(), rec.Config.StorageSize, rec.Config.AutoRemove)
+}
+
+// freebsdGuest is a guest to run: what bootFreeBSD and the making of a base
+// differ in.
+type freebsdGuest struct {
+	files       *kernel.FreeBSD
+	spec        *guestspec.Spec
+	memory      uint64
+	cpus        int
+	affinity    []int
+	disks, nics []virtio.Device
+	link        *ctrllink.Link
+	probe       *vm.Probe
+	status      *eventWriter
+	queue       *controlQueue
+	// opened is called as init opens its control stream.
+	opened         func()
+	stdin          io.Reader
+	stdout, stderr io.Writer
+	consoleLine    func(string)
+	stopped        func()
+	release        func(func())
+	logf           func(string, ...any)
+
+	mu sync.Mutex
+	// own are the connections that end with the guest, as init does not end
+	// them: its control stream, and the container's input.
+	own []ctrllink.Conn
+}
+
+// rescueDisk is the disk with FreeBSD's rescue program.
+func rescueDisk(path string) (virtio.Device, error) {
+	data, err := storefile.Read(path)
+	if err != nil {
+		return nil, err
+	}
+	img, err := iso9660.New("rescue", []iso9660.File{{Name: guestspec.RescueFile, Data: data}}, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return &virtio.Blk{File: img, Sectors: uint64(img.Size()) / 512, ReadOnly: true, Serial: guestspec.RescueSerial}, nil
+}
+
+// run boots the guest and runs it until init is done or it stops.
+func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) {
+	var none vm.Result
+	f, err := storefile.Open(g.files.Kernel)
+	if err != nil {
+		return none, fmt.Errorf("FreeBSD's kernel: %w", err)
+	}
+	defer f.Close()
+	k, err := boot.ParsePVH(f)
+	if err != nil {
+		return none, fmt.Errorf("%s: %w", g.files.Kernel, err)
+	}
+	initPath := freebsdInit()
+	init, err := os.ReadFile(initPath)
+	if err != nil {
+		return none, fmt.Errorf("reading FreeBSD's guest init program: %w", err)
+	}
+	if n := g.spec.FreeBSD; n != nil && len(n.Format)+len(n.Check) > 0 {
+		d, err := rescueDisk(g.files.Rescue)
+		if err != nil {
+			return none, fmt.Errorf("FreeBSD's rescue program: %w", err)
+		}
+		g.disks = append(g.disks, d)
+	}
+	if g.spec.FreeBSD != nil {
+		g.spec.FreeBSD.Now = time.Now().UnixNano()
+	}
+	specJSON, err := json.Marshal(g.spec)
+	if err != nil {
+		return none, err
+	}
+	// The root the kernel mounts: init, and where it mounts the rest.
+	img, err := iso9660.New("runwhp", []iso9660.File{{Name: "init", Data: init}, {Name: guestspec.SpecFile, Data: specJSON},
+		{Name: "dev", Dir: true}, {Name: "c", Dir: true}, {Name: "r", Dir: true}, {Name: "v", Dir: true}}, time.Now())
+	if err != nil {
+		return none, err
+	}
+	devices := []virtio.Device{&virtio.Blk{File: img, Sectors: uint64(img.Size()) / 512, ReadOnly: true, Serial: guestspec.BootSerial}}
+	devices = append(devices, g.disks...)
+	devices = append(devices, g.nics...)
+	devices = append(devices, g.link.Device())
+	for _, d := range devices {
+		if b, ok := d.(*virtio.Blk); ok && len(b.Serial) > 20 {
+			return none, fmt.Errorf("a disk's serial is %q", b.Serial)
+		}
+	}
+	if len(devices) > vm.MaxDevices(g.cpus) {
+		return none, fmt.Errorf("%d devices are more than a guest can take", len(devices))
+	}
+
+	shape := GuestShape{Kernel: g.files.Kernel, Init: initPath, Memory: g.memory, CPUs: g.cpus}
+	profile := openProfile(root, k, shape)
+	prep, err := vm.Prepare(vm.Plan{Memory: g.memory, CPUs: g.cpus, Prefault: profile.prefault(), Logf: g.logf})
+	if err != nil {
+		return none, err
+	}
+	defer prep.Close() // if it does not run
+	if err := prep.PlaceKernel(k); err != nil {
+		return none, err
+	}
+
+	ln, err := g.link.Listen(guestspec.StreamPort)
+	if err != nil {
+		return none, err
+	}
+	defer ln.Close()
+	var outputs sync.WaitGroup // stdout's and stderr's, while they are open
+	go func() {
+		seen := map[string]bool{}
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			g.stream(c, seen, &outputs)
+		}
+	}()
+
+	booted := false
+	var mu sync.Mutex
+	g.status.onBooted = func() {
+		g.probe.BootDone()
+		mu.Lock()
+		booted = true
+		mu.Unlock()
+	}
+	g.status.onFinal = func() { g.probe.Stop("init is done") }
+	res, err := prep.Run(ctx, vm.Config{
+		Kernel: k, Cmdline: freebsdCmdline(g.spec.Debug), Memory: g.memory, CPUs: g.cpus, Affinity: g.affinity,
+		Devices: devices, Probe: g.probe, ConsoleLine: g.consoleLine, Stopped: g.stopped, Release: g.release, Logf: g.logf,
+	})
+	mu.Lock()
+	if booted {
+		profile.learn(res.BootFaults, res.BootUnwritten, g.logf)
+	}
+	mu.Unlock()
+	for _, s := range res.Stats {
+		g.logf("%s", s)
+		boottrace.Note(s)
+	}
+	g.mu.Lock()
+	for _, c := range g.own {
+		c.Close()
+	}
+	g.mu.Unlock()
+	// What init said and wrote has reached the link's stack by the time it
+	// ends, and is read from there. A guest that ended by itself leaves its
+	// outputs open: they end with the link.
+	if _, ok := g.status.get(); ok {
+		done := make(chan struct{})
+		go func() { outputs.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			g.logf("the container's output is still open 2 s after its guest ended")
+		}
+	}
+	return res, err
+}
+
+// stream takes a connection init opened, for the stream it names.
+func (g *freebsdGuest) stream(c ctrllink.Conn, seen map[string]bool, outputs *sync.WaitGroup) {
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	r := bufio.NewReaderSize(c, 4096)
+	line, err := r.ReadSlice('\n')
+	c.SetReadDeadline(time.Time{})
+	var h guestspec.StreamHello
+	if err == nil {
+		err = json.Unmarshal(line, &h)
+	}
+	if err != nil || seen[h.Stream] {
+		g.logf("a stream that is not one wanted (%q): %v", line, err)
+		c.Close()
+		return
+	}
+	seen[h.Stream] = true
+	if h.Stream == guestspec.PortControl || h.Stream == guestspec.PortStdin {
+		g.mu.Lock()
+		g.own = append(g.own, c)
+		g.mu.Unlock()
+	}
+	out := func(w io.Writer) {
+		outputs.Add(1)
+		go func() {
+			defer outputs.Done()
+			defer c.Close() // which init waits for
+			copyOutput(w, r)
+		}()
+	}
+	switch h.Stream {
+	case guestspec.PortControl:
+		if g.opened != nil {
+			g.opened()
+		}
+		if g.queue != nil {
+			go io.Copy(c, g.queue)
+		}
+		go io.Copy(g.status, r)
+	case guestspec.PortStdout:
+		out(cmp.Or(g.stdout, io.Discard))
+	case guestspec.PortStderr:
+		out(cmp.Or(g.stderr, io.Discard))
+	case guestspec.PortStdin:
+		go func() {
+			io.Copy(c, g.stdin)
+			c.CloseWrite()
+		}()
+	default:
+		c.Close()
+	}
+}
+
+// EnsureFreeBSDBase makes the root file system of the image with layers
+// diffIDs, bottom first, unless the store has it: a guest unpacks them, one
+// over the other. It takes this process's machine meanwhile. progress takes
+// a line about it.
+func EnsureFreeBSDBase(ctx context.Context, root string, diffIDs []string, policy image.Policy, debug bool, progress io.Writer) (string, error) {
+	path, _ := bsdroot.Path(root, diffIDs)
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	defer boottrace.Span("make FreeBSD root")()
+	files, err := ResolveFreeBSD(ctx, root, policy)
+	if err != nil {
+		return "", err
+	}
+	if progress != nil {
+		fmt.Fprintf(progress, "preparing the image's FreeBSD root, once\n")
+	}
+	fail := func(err error) (string, error) { return "", fmt.Errorf("preparing the image's FreeBSD root: %w", err) }
+	tmp := filepath.Join(root, "tmp")
+	for _, dir := range []string{tmp, filepath.Dir(path)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fail(err)
+		}
+	}
+	// The layers' tars, rebuilt from the store by a Linux guest, which ends
+	// before FreeBSD's boots: a process has one at a time.
+	store := image.Open(root)
+	servers := NewLayerServers(ctx, root, store.Layers, diffIDs, debug)
+	defer servers.Close()
+	spec := &guestspec.Spec{Serve: guestspec.ServeBase, Layers: len(diffIDs), Debug: debug, FreeBSD: &guestspec.FreeBSD{Format: []string{guestspec.RootSerial}}}
+	g := &freebsdGuest{files: files, spec: spec, memory: freebsdBuilderMemory, cpus: freebsdBuilderCPUs, probe: &vm.Probe{}, status: &eventWriter{}}
+	for i, d := range diffIDs {
+		f, err := os.CreateTemp(tmp, "freebsd-layer-*.tar")
+		if err != nil {
+			return fail(err)
+		}
+		defer os.Remove(f.Name())
+		n, err := image.RebuildLayer(f, store.Layers, d, servers)
+		if err == nil && n%512 != 0 {
+			_, err = f.Write(make([]byte, 512-n%512)) // a disk is of sectors
+			n = (n + 511) &^ 511
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fail(err)
+		}
+		df, err := disk.Open(f.Name(), disk.ReadOnly)
+		if err != nil {
+			return fail(err)
+		}
+		defer df.Close()
+		g.disks = append(g.disks, &virtio.Blk{File: df, Sectors: uint64(n) / 512, ReadOnly: true, Serial: guestspec.LayerSerial(i)})
+	}
+	servers.Close()
+
+	aside, err := os.CreateTemp(tmp, "freebsd-*.ufs")
+	if err != nil {
+		return fail(err)
+	}
+	aside.Close()
+	os.Remove(aside.Name())
+	base, err := disk.Create(aside.Name(), bsdroot.Size, disk.Exclusive)
+	if err != nil {
+		return fail(err)
+	}
+	defer os.Remove(aside.Name())
+	defer base.Close()
+	g.disks = append(g.disks, &virtio.Blk{File: base, Sectors: bsdroot.Size / 512, Serial: guestspec.RootSerial})
+	if g.link, err = ctrllink.New(); err != nil {
+		return fail(err)
+	}
+	defer g.link.Close()
+	tail := &ring{max: consoleTail}
+	g.consoleLine, g.logf = tail.add, func(string, ...any) {}
+	if debug {
+		g.consoleLine = func(line string) { fmt.Fprintln(os.Stderr, line) }
+		g.logf = func(format string, a ...any) { fmt.Fprintf(os.Stderr, "[vmm] "+format+"\n", a...) }
+	}
+	res, err := g.run(ctx, root)
+	if err == nil {
+		err = ctx.Err()
+	}
+	st, ok := g.status.get()
+	switch {
+	case err != nil:
+	case !ok:
+		tail.print(os.Stderr)
+		err = fmt.Errorf("the guest stopped without having made it (%s)", res.Reason)
+	case st.Error != "":
+		err = errors.New(st.Error)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if err := base.Sync(); err != nil {
+		return fail(err)
+	}
+	base.Close()
+	if err := storefile.RenameNew(aside.Name(), path); err != nil {
+		// Another runwhp may have made the same meanwhile.
+		if _, serr := os.Stat(path); serr != nil {
+			return fail(err)
+		}
+	}
+	return path, nil
+}
+
+// openFreeBSDLayer opens a container's writable layer over its image's
+// root, made the first time, or for a scratch one at each boot, and reports
+// whether its file system has to be checked before it is mounted.
+func openFreeBSDLayer(root string, diffIDs []string, layer *PendingLayer, closers *[]func()) (o *disk.Overlay, keep, unclean bool, err error) {
+	path, id := bsdroot.Path(root, diffIDs)
+	base, err := disk.Open(path, disk.ReadOnly)
+	if err != nil {
+		return nil, false, false, err
+	}
+	*closers = append(*closers, func() { base.Close() })
+	size, err := base.Size()
+	if err != nil {
+		return nil, false, false, err
+	}
+	boot := disk.BootTime()
+	if layer == nil || layer.path == "" || layer.scratch {
+		p := ScratchPath(root)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return nil, false, false, err
+		}
+		f, err := disk.Create(p, disk.OverlaySize(size), disk.Scratch)
+		if err != nil {
+			return nil, false, false, err
+		}
+		*closers = append(*closers, func() { f.Close() })
+		o, err = disk.NewOverlay(base, size, f, id, boot, false)
+		return o, false, false, err
+	}
+	f, err := disk.Open(layer.path, disk.Exclusive)
+	for deadline := time.Now().Add(layerHeldWait); errors.Is(err, disk.ErrInUse) && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond) // a runwhp that died, still closing it
+		f, err = disk.Open(layer.path, disk.Exclusive)
+	}
+	switch {
+	case err == nil:
+		*closers = append(*closers, func() { f.Close() })
+		if o, err = disk.OpenOverlay(base, size, f, id, boot); err != nil {
+			return nil, true, false, err
+		}
+		clean, err := ufs.Clean(o)
+		return o, true, !clean, err
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, true, false, err
+	}
+	// Made aside, so that a layer is never left half made.
+	aside := layer.path + ".new"
+	os.Remove(aside)
+	if f, err = disk.Create(aside, disk.OverlaySize(size), disk.Exclusive); err != nil {
+		return nil, true, false, err
+	}
+	_, err = disk.NewOverlay(base, size, f, id, boot, true)
+	f.Close()
+	if err == nil {
+		err = os.Rename(aside, layer.path)
+	}
+	if err != nil {
+		os.Remove(aside)
+		return nil, true, false, fmt.Errorf("making the writable layer: %w", err)
+	}
+	if f, err = disk.Open(layer.path, disk.Exclusive); err != nil {
+		return nil, true, false, err
+	}
+	*closers = append(*closers, func() { f.Close() })
+	o, err = disk.OpenOverlay(base, size, f, id, boot)
+	return o, true, false, err
+}
+
+// bootFreeBSD is bootContainer for a FreeBSD container.
+func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer *PendingLayer, opts guestOpts, policy image.Policy, proxy *SignalProxy, bio BootIO, hooks bootHooks, logf func(string, ...any), start time.Time) (int, error) {
+	const fail = guestspec.ExitRuntime
+	if opts.serve != "" || hooks.stepEnded != nil {
+		return fail, ErrFreeBSDFiles
+	}
+	opts.early.Close() // a Linux guest
+	if layer.path == "" {
+		layer.Close() // a Linux container's, made before the image was known
+	}
+	var closers []func()
+	defer func() {
+		for i := len(closers) - 1; i >= 0; i-- {
+			closers[i]()
+		}
+	}()
+	files, err := ResolveFreeBSD(ctx, root, policy)
+	if err != nil {
+		return fail, err
+	}
+	if _, err := EnsureFreeBSDBase(ctx, root, cfg.Layers, policy, cfg.Debug, bio.Diag); err != nil {
+		return fail, err
+	}
+	overlay, keep, unclean, err := openFreeBSDLayer(root, cfg.Layers, layer, &closers)
+	if err != nil {
+		return fail, fmt.Errorf("the container's writable layer: %w", err)
+	}
+	network, err := openNetwork(root, cfg, true, hooks.creating, logf)
+	if err != nil {
+		return fail, err
+	}
+	defer network.close(logf)
+
+	spec := &guestspec.Spec{
+		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
+		Hostname: cfg.Hostname, Domainname: cfg.Domainname, Hosts: cfg.Hosts, KeepLayer: keep,
+		Volumes: len(cfg.Volumes), Mounts: cfg.Mounts, Debug: cfg.Debug, Stdin: cfg.Stdin, TTY: cfg.TTY, WaitStart: hooks.waitStart,
+		ClockSync: clockPeriod(logf) > 0, Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs, FreeBSD: &guestspec.FreeBSD{},
+	}
+	if cfg.TTY {
+		if bio.Terminal {
+			spec.Rows, spec.Cols, _ = TerminalSize(os.Stdout)
+		} else {
+			spec.Rows, spec.Cols = DetachedRows, DetachedCols
+		}
+	}
+	g := &freebsdGuest{files: files, spec: spec, memory: cfg.Memory, cpus: max(cfg.VCPUs(), 1), affinity: cfg.CPUSet(),
+		nics: network.devices(), probe: &vm.Probe{}, queue: proxy.queue, stdout: bio.Stdout, stderr: bio.Stderr, stopped: hooks.stopped, logf: logf}
+	// As for a Linux guest, only a kept layer is flushed to the host's disk.
+	rootDisk := &virtio.Blk{File: overlay, Sectors: uint64(overlay.Size()) / 512, Serial: guestspec.RootSerial}
+	if keep {
+		rootDisk.File = flushed(overlay, "the container's writable layer", &closers, logf)
+	}
+	blks := []*virtio.Blk{rootDisk}
+	g.disks = append(g.disks, rootDisk)
+	if unclean {
+		spec.FreeBSD.Check = append(spec.FreeBSD.Check, guestspec.RootSerial)
+	}
+	var direct []string
+	for i, u := range cfg.Volumes {
+		b, name, err := openFreeBSDVolume(root, u, i, spec.FreeBSD, &closers, logf)
+		if err != nil {
+			return fail, err
+		}
+		blks, g.disks, direct = append(blks, b), append(g.disks, b), append(direct, name)
+	}
+	if cfg.Stdin {
+		if g.stdin = bio.Stdin; g.stdin == nil {
+			g.stdin = strings.NewReader("")
+		}
+	}
+	if g.link, err = ctrllink.New(); err != nil {
+		return fail, err
+	}
+	defer func() {
+		// Clients of exec may still be reading what came last.
+		if !g.link.Wait(2 * time.Second) {
+			logf("connections to init are still open 2 s after the guest ended")
+		}
+		logf("%s", g.link.Stats())
+		g.link.Close()
+	}()
+
+	guest := newGuestStats(proxy)
+	g.status = &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStats: guest.deliver}
+	g.opened = func() { proxy.remote.Store(true) }
+	defer proxy.remote.Store(false)
+	handles := &vmHandles{link: g.link, network: network, blks: blks, probe: g.probe, guest: guest, logf: logf, cpus: g.cpus, directVolumes: direct}
+	if hooks.attached != nil {
+		hooks.attached(handles)
+	}
+
+	tail := &ring{max: consoleTail}
+	g.consoleLine = tail.add
+	if cfg.Debug {
+		g.consoleLine = func(line string) { fmt.Fprintln(bio.Diag, line) }
+	}
+	if opts.overlapRelease {
+		g.release = func(free func()) { go free() }
+	}
+	var term *ConsoleState
+	if cfg.TTY && bio.Terminal {
+		if term, err = SetupConsole(cfg.Stdin, IsTerminal(os.Stdout)); err != nil {
+			return fail, fmt.Errorf("setting up the console: %w", err)
+		}
+		defer term.Restore()
+		done := make(chan struct{})
+		defer close(done)
+		go watchSize(done, spec.Rows, spec.Cols, proxy.queue)
+	}
+	if !bio.Terminal && bio.Diag != nil {
+		if !cfg.Debug {
+			watch := newBootWatch(bio.Diag)
+			defer watch.end()
+			watch.probe.Store(g.probe)
+			watch.tail.Store(tail)
+			next := g.status.onStarted
+			g.status.onStarted = func(pid int) {
+				watch.markStarted()
+				if next != nil {
+					next(pid)
+				}
+			}
+		}
+		defer newStallWatch(bio.Diag, g.probe).stop()
+	}
+	logf("%4d ms  storage and network are ready", time.Since(start).Milliseconds())
+	res, err := g.run(ctx, root)
+	term.Restore() // before anything else is printed
+	failed := func() {
+		tail.print(bio.Diag)
+		if hooks.failed != nil {
+			hooks.failed(tail.lines)
+		}
+	}
+	if err != nil {
+		failed()
+		return fail, err
+	}
+	if ctx.Err() != nil {
+		return 130, ctx.Err()
+	}
+	st, ok := g.status.get()
+	if !ok {
+		failed()
+		return fail, fmt.Errorf("the guest stopped without reporting how the container ended (%s)", res.Reason)
+	}
+	if st.Error != "" {
+		return st.Exit, errors.New(st.Error)
+	}
+	return st.Exit, nil
+}
+
+// ErrFreeBSDFiles is what reaching into a FreeBSD container's files, as cp,
+// diff, commit and export do, gives.
+var ErrFreeBSDFiles = errors.New("runwhp does not reach the files of FreeBSD containers yet: cp, diff, commit and export work on Linux containers alone")
+
+// flushed is d, called name, flushing itself, for the last time as the guest
+// has ended.
+func flushed(d disk.Backing, name string, closers *[]func(), logf func(string, ...any)) *disk.Behind {
+	failed := func(err error) { logf("flushing %s: %v", name, err) }
+	b := disk.NewBehind(d, freebsdFlush, failed)
+	*closers = append(*closers, func() {
+		if err := b.Close(); err != nil {
+			failed(err)
+		}
+	})
+	return b
+}
+
+// openFreeBSDVolume opens volume u, the container's i-th, as a disk, and
+// has init make or check its file system if need be.
+func openFreeBSDVolume(root string, u container.Volume, i int, todo *guestspec.FreeBSD, closers *[]func(), logf func(string, ...any)) (*virtio.Blk, string, error) {
+	store := volume.Open(cmp.Or(u.Root, root))
+	v, _, err := store.EnsureOpts(u.Name, volume.Options{Size: u.Size, Driver: map[string]string{"type": volume.KindUFS}})
+	if err != nil {
+		return nil, "", err
+	}
+	if v.Kind() != volume.KindUFS {
+		return nil, "", volume.WrongSystem(v, true)
+	}
+	f, err := disk.Open(v.Disk(), disk.Exclusive)
+	if errors.Is(err, disk.ErrInUse) {
+		return nil, "", &volume.InUseError{Name: v.Name}
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("volume %s: %w", v.Name, err)
+	}
+	*closers = append(*closers, func() { f.Close() })
+	size, err := f.Size()
+	if err != nil {
+		return nil, "", err
+	}
+	serial := guestspec.VolumeSerial(i)
+	switch clean, err := ufs.Clean(f); {
+	case errors.Is(err, ufs.ErrNotUFS):
+		todo.Format = append(todo.Format, serial)
+	case err != nil:
+		return nil, "", fmt.Errorf("volume %s: %w", v.Name, err)
+	case !clean:
+		todo.Check = append(todo.Check, serial)
+	}
+	return &virtio.Blk{File: flushed(f, "volume "+v.Name, closers, logf), Sectors: uint64(size) / 512, Serial: serial}, v.Name, nil
+}

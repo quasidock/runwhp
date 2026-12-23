@@ -45,6 +45,7 @@ func specFromCreate(req dcontainer.CreateRequest) (runSpec, []string, error) {
 	}
 
 	s = runSpec{
+		via:   "the Engine API",
 		image: cfg.Image, command: cfg.Cmd,
 		env: cfg.Env, workdir: cfg.WorkingDir, user: cfg.User, hostname: cfg.Hostname, domainname: cfg.Domainname,
 		interactive: cfg.OpenStdin, tty: cfg.Tty, rm: hc.AutoRemove,

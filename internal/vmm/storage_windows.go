@@ -94,7 +94,10 @@ type PendingLayer struct {
 	ch <-chan layerResult
 	// scratch says the layer is thrown away after this boot: the guest
 	// mounts it volatile, and is offered no FLUSH.
-	scratch   bool
+	scratch bool
+	// path is where a FreeBSD container's layer is, which bootFreeBSD
+	// opens itself; see LayerFor.
+	path      string
 	once      sync.Once
 	res       layerResult
 	closeOnce sync.Once

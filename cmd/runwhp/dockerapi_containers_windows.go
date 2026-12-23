@@ -555,7 +555,7 @@ func containerInspect(root string, c *container.Container, size bool, execIDs []
 	resp := dcontainer.InspectResponse{
 		ID: c.ID, Created: dockerTime(cfg.Created), State: dockerState(c), Image: cfg.ImageID,
 		LogPath: c.LogPath(), Name: containerName(c), RestartCount: c.State.RestartCount,
-		Driver: "runwhp", Platform: "linux", ExecIDs: execIDs,
+		Driver: "runwhp", Platform: cfg.OS(), ExecIDs: execIDs,
 		Mounts: mountPointsOf(root, c),
 	}
 	if len(cfg.Args) > 0 {

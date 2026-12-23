@@ -384,8 +384,9 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	// another's network runs in that one's guest, on a writable layer the
 	// other's runwhp opens.
 	member := spec.network.sharesNetwork()
+	spec.foreground = true
 	var early *vmm.EarlyGuest
-	if !member {
+	if !member && !spec.wantsFreeBSD() {
 		early = vmm.PrepareGuest(root, guestShape(spec))
 	}
 	defer early.Close()
@@ -396,7 +397,7 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 	// image is resolved; a kept one is made in the container's directory
 	// once there is one.
 	var layer *vmm.PendingLayer
-	if spec.rm && !member {
+	if spec.rm && !member && !spec.wantsFreeBSD() {
 		layer = vmm.StartLayer(vmm.ScratchPath(root), spec.storageSize, true)
 		defer layer.Close()
 	}
@@ -424,7 +425,7 @@ func run(ctx context.Context, spec *runSpec, name string, policy image.Policy, p
 		return fail, err
 	}
 	if layer == nil && !member {
-		layer = vmm.StartLayer(rec.RW(), cfg.StorageSize, false)
+		layer = vmm.LayerFor(rec)
 		defer layer.Close()
 	}
 	done = boottrace.Span("supervise")
@@ -563,6 +564,13 @@ type runSpec struct {
 
 	// init is --init.
 	init bool
+
+	// via names what the container is made through, if not run or create:
+	// the Engine API, or compose.
+	via string
+	// foreground is set for a container this process boots: what else needs
+	// a guest waits until its boot.
+	foreground bool
 
 	// Development flags: the kernel, init and kernel modules to use, and
 	// ext4 layers instead of an image.
@@ -769,6 +777,12 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		if err := resolvePlatform(ctx, root, cfg, img, s.platform, cmp.Or(s.artifactPolicy, policy), out); err != nil {
 			return nil, err
 		}
+		if cfg.FreeBSD() {
+			if err := freebsdRefusal(s, network); err != nil {
+				return nil, err
+			}
+			setFreeBSD(cfg, s)
+		}
 		cf, err := img.ConfigFile()
 		if err != nil {
 			return nil, err
@@ -845,9 +859,15 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 				return nil, err
 			}
 		}
+		if cfg.FreeBSD() && len(u.driver) == 0 {
+			u.driver = map[string]string{"type": volume.KindUFS}
+		}
 		v, created, err := volumes.EnsureOpts(u.name, volume.Options{Size: size, Labels: u.labels, Shared: u.shared, Driver: u.driver})
 		if err != nil {
 			return nil, err
+		}
+		if (v.Kind() == volume.KindUFS) != cfg.FreeBSD() {
+			return nil, volume.WrongSystem(v, cfg.FreeBSD())
 		}
 		if created {
 			logf("created volume %s", v.Name)
@@ -857,7 +877,16 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 
 	// The kernel is fetched now, if it has to be, so that booting later
 	// needs no network. Only a kernel named explicitly is recorded.
-	if cfg.Kernel = vmm.ExplicitKernel(s.kernel); cfg.Kernel != "" {
+	if cfg.FreeBSD() {
+		if _, err := vmm.ResolveFreeBSD(ctx, root, policy); err != nil {
+			return nil, err
+		}
+		if !s.foreground {
+			if _, err := vmm.EnsureFreeBSDBase(ctx, root, cfg.Layers, policy, s.debug, out); err != nil {
+				return nil, err
+			}
+		}
+	} else if cfg.Kernel = vmm.ExplicitKernel(s.kernel); cfg.Kernel != "" {
 		if cfg.Kernel, err = filepath.Abs(cfg.Kernel); err != nil {
 			return nil, err
 		}

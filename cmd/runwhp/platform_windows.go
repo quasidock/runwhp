@@ -102,7 +102,7 @@ func resolvePlatform(ctx context.Context, root string, cfg *container.Config, im
 // platform, asked for none: that the host does not run it; empty if it
 // does, or if a platform was asked for.
 func platformWarning(p ocispec.Platform, asked *ocispec.Platform) string {
-	if asked != nil || platform.Only(platform.Host()).Match(p) {
+	if asked != nil || platform.Only(platform.Host()).Match(p) || p.OS == "freebsd" && platform.Native(p) {
 		return ""
 	}
 	return fmt.Sprintf("The requested image's platform (%s) does not match the detected host platform (%s) and no specific platform was requested",

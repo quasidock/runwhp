@@ -21,6 +21,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/boottrace"
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/ctrllink"
 	"github.com/quasidock/runwhp/internal/disk"
 	"github.com/quasidock/runwhp/internal/emulator"
 	"github.com/quasidock/runwhp/internal/fstrace"
@@ -97,7 +98,9 @@ type bootHooks struct {
 // vmHandles are what the runwhp running a container reaches its VM
 // through while it runs.
 type vmHandles struct {
-	vsock   *virtio.Vsock
+	vsock *virtio.Vsock
+	// link is the control link, of a guest without vsock: FreeBSD's.
+	link    *ctrllink.Link
 	network *guestNetwork
 	blks    []*virtio.Blk
 	probe   *vm.Probe
@@ -129,6 +132,9 @@ type vmHandles struct {
 func (h *vmHandles) dial(ctx context.Context, p uint32) (GuestConn, error) {
 	if h.joined != nil {
 		return h.joined.dial(ctx, p)
+	}
+	if h.link != nil {
+		return h.link.Dial(ctx, p)
 	}
 	return h.vsock.Dial(ctx, p)
 }
@@ -217,6 +223,9 @@ type guestOpts struct {
 // container's storage needs.
 func bootContainer(ctx context.Context, root string, cfg *container.Config, layer *PendingLayer, opts guestOpts, policy image.Policy, proxy *SignalProxy, bio BootIO, hooks bootHooks, logf func(string, ...any), start time.Time) (int, error) {
 	const fail = guestspec.ExitRuntime
+	if cfg.FreeBSD() {
+		return bootFreeBSD(ctx, root, cfg, layer, opts, policy, proxy, bio, hooks, logf, start)
+	}
 
 	// A container in the background that is slow to start logs where
 	// runwhp is.
@@ -800,6 +809,9 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 		v, _, err := store.Ensure(u.Name, u.Size)
 		if err != nil {
 			return nil, err
+		}
+		if v.Kind() == volume.KindUFS {
+			return nil, volume.WrongSystem(v, false)
 		}
 		if v.Kind() == volume.KindBind {
 			path, ro, err := volume.BindSource(v.Name, v.Options)

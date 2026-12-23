@@ -158,7 +158,7 @@ func (s *Supervisor) RunBackground(o Background) {
 				s.mu.Unlock()
 			}
 		} else {
-			layer := StartLayer(s.rec.RW(), bootCfg.StorageSize, bootCfg.AutoRemove)
+			layer := LayerFor(s.rec)
 			code, err = bootContainer(ctx, s.root, bootCfg, layer, guestOpts{overlapRelease: true}, image.PullNever, proxy, bb, hooks, o.Logf, time.Now())
 			layer.Close()
 		}

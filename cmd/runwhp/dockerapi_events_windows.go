@@ -298,7 +298,7 @@ func (s *apiServer) getContainerStats(w http.ResponseWriter, r *http.Request) er
 
 func dockerapiZeroStats(c *container.Container) map[string]any {
 	return map[string]any{
-		"id": c.ID, "name": containerName(c), "os_type": "linux",
+		"id": c.ID, "name": containerName(c), "os_type": c.Config.OS(),
 		"read": "0001-01-01T00:00:00Z", "preread": "0001-01-01T00:00:00Z",
 		"pids_stats": map[string]any{}, "blkio_stats": map[string]any{
 			"io_service_bytes_recursive": nil, "io_serviced_recursive": nil, "io_queue_recursive": nil,

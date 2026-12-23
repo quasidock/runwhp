@@ -49,6 +49,9 @@ func openRoot(ctx context.Context, store *container.Store, root, ref string) (*r
 	if err != nil {
 		return nil, err
 	}
+	if c.Config.FreeBSD() {
+		return nil, vmm.ErrFreeBSDFiles
+	}
 	for {
 		switch c.State.Status {
 		case container.Created, container.Running:

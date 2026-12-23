@@ -1037,6 +1037,8 @@ func (s *Supervisor) handle(c net.Conn, answered func()) {
 	rep := container.Reply{OK: true}
 	if err := json.Unmarshal(line, &req); err != nil {
 		rep = container.Reply{Error: "bad request: " + err.Error()}
+	} else if err := s.freebsdRefuses(&req); err != nil {
+		rep = container.Reply{Error: err.Error()}
 	} else {
 		switch req.Op {
 		case container.OpStart:
@@ -1103,6 +1105,33 @@ func (s *Supervisor) handle(c net.Conn, answered func()) {
 	}
 	data, _ := json.Marshal(rep)
 	c.Write(append(data, '\n'))
+}
+
+// freebsdRefuses is why a FreeBSD container does not do what req asks, or
+// nil.
+func (s *Supervisor) freebsdRefuses(req *container.Request) error {
+	if !s.rec.Config.FreeBSD() {
+		return nil
+	}
+	what := ""
+	switch {
+	case req.Op == container.OpConnect && req.Port == guestspec.RootPort:
+		return ErrFreeBSDFiles
+	case req.Op == container.OpTop:
+		what = "top"
+	case req.Op == container.OpPause, req.Op == container.OpUnpause:
+		what = "pause"
+	case req.Op == container.OpNetworks:
+		what = "changing networks"
+	case req.Op == container.OpJoin, req.Op == container.OpMember:
+		what = "sharing its network"
+	case req.Op == container.OpUpdate && req.Resources != nil:
+		what = "changing its resources"
+	}
+	if what == "" {
+		return nil
+	}
+	return fmt.Errorf("%s is not supported for FreeBSD containers yet", what)
 }
 
 // running returns the VM of the boot under way, if the container's process
