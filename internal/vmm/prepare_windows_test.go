@@ -136,4 +136,12 @@ func TestGuestCmdlineAsyncProbe(t *testing.T) {
 	if !strings.HasSuffix(guestCmdline(true, true), " loglevel=7") || !strings.HasSuffix(own, " quiet loglevel=3") {
 		t.Errorf("log levels: %q, %q", guestCmdline(true, true), own)
 	}
+	// Processors started together spin until the first has seen to each,
+	// and so held up every other guest starting then, for a minute at
+	// worst.
+	for _, line := range []string{own, other} {
+		if !strings.Contains(line, " cpuhp.parallel=0 ") {
+			t.Errorf("the guest starts its processors at once: %q", line)
+		}
+	}
 }

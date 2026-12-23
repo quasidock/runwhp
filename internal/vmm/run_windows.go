@@ -38,7 +38,13 @@ const (
 	// the vCPUs at once, not one after another on the boot's; each takes
 	// a millisecond or two of its device's register accesses, and init
 	// waits for those it needs.
-	baseCmdline = "console=ttyS0 nokaslr no5lvl swiotlb=noforce page_reporting.page_reporting_order=9 panic=-1 reboot=acpi"
+	// cpuhp.parallel=0: start the vCPUs one after another. Started all at
+	// once, each spins from the moment it runs until the boot's vCPU has
+	// seen to it, in its turn. Several guests booting then have more vCPUs
+	// spinning than the host has processors, and Windows gets to starting
+	// the ones they wait for so late that all of them took a minute. On an
+	// idle host it costs a guest of 16 some 3 ms, and one of 4 nothing.
+	baseCmdline = "console=ttyS0 nokaslr no5lvl swiotlb=noforce page_reporting.page_reporting_order=9 cpuhp.parallel=0 panic=-1 reboot=acpi"
 	// virtioDrivers are the drivers of runwhp's devices, by the names
 	// driver_async_probe takes.
 	virtioDrivers = "virtio-pci,virtio-mmio,virtio_blk,virtio_net,virtiofs,virtio_balloon,virtio_console,vmw_vsock_virtio_transport,9pnet_virtio"
