@@ -38,8 +38,8 @@ func (s *Store) Load(a *Archive) ([]Loaded, error) {
 		if a.Platform != nil && !platform.Strict(*a.Platform).Match(ConfigPlatform(cf)) {
 			continue
 		}
-		if cf.OS != "" && cf.OS != "linux" {
-			return out, fmt.Errorf("image %s: image operating system %q cannot be used on this platform", ai.ConfigDigest, cf.OS)
+		if err := checkSystem(ConfigPlatform(cf)); err != nil {
+			return out, fmt.Errorf("image %s: %w", ai.ConfigDigest, err)
 		}
 		var refs []string
 		for _, t := range ai.RepoTags {
@@ -111,8 +111,8 @@ func (s *Store) Import(tarStream io.Reader, ref string, changes []string, messag
 	if plat != nil {
 		p = *plat
 	}
-	if p.OS != "linux" {
-		return nil, fmt.Errorf("image operating system %q cannot be used on this platform", p.OS)
+	if err := checkSystem(p); err != nil {
+		return nil, err
 	}
 	cf := &v1.ConfigFile{
 		Architecture: p.Architecture,

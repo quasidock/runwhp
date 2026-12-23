@@ -648,3 +648,20 @@ func writeDockerConfig(t *testing.T, dir, body string) {
 		t.Fatal(err)
 	}
 }
+
+func TestCheckSystem(t *testing.T) {
+	for _, c := range []struct{ os, arch, want string }{
+		{"linux", "amd64", ""},
+		{"linux", "riscv64", ""}, // an emulator's
+		{"", "", ""},             // an old image that does not say
+		{"freebsd", "amd64", ""},
+		{"FreeBSD", "x86_64", ""},
+		{"freebsd", "arm64", "runwhp runs freebsd/amd64"},
+		{"windows", "amd64", `operating system "windows" cannot be used`},
+	} {
+		err := checkSystem(ConfigPlatform(&v1.ConfigFile{OS: c.os, Architecture: c.arch}))
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s/%s: %v, want %q", c.os, c.arch, err, c.want)
+		}
+	}
+}

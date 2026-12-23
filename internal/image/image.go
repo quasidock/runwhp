@@ -129,6 +129,18 @@ func ConfigPlatform(cf *v1.ConfigFile) ocispec.Platform {
 	return ocispec.Platform{OS: cmpOr(cf.OS, "linux"), Architecture: cf.Architecture, Variant: cf.Variant, OSVersion: cf.OSVersion}
 }
 
+// checkSystem refuses an image of a system no guest of runwhp's runs: all
+// but Linux, of any architecture, and FreeBSD of amd64.
+func checkSystem(p ocispec.Platform) error {
+	switch p = platform.Normalize(p); {
+	case p.OS == "linux" || p.OS == "freebsd" && p.Architecture == "amd64":
+		return nil
+	case p.OS == "freebsd":
+		return fmt.Errorf("a FreeBSD image of architecture %q cannot be used on this platform: runwhp runs freebsd/amd64", p.Architecture)
+	}
+	return fmt.Errorf("image operating system %q cannot be used on this platform", p.OS)
+}
+
 func cmpOr(a, b string) string {
 	if a != "" {
 		return a
@@ -380,8 +392,8 @@ func (s *Store) resolve(ctx context.Context, ref string, want *ocispec.Platform,
 	if err != nil {
 		return nil, err
 	}
-	if cf.OS != "" && cf.OS != "linux" {
-		return nil, fmt.Errorf("pulling %s: image operating system %q cannot be used on this platform", r.Name(), cf.OS)
+	if err := checkSystem(ConfigPlatform(cf)); err != nil {
+		return nil, fmt.Errorf("pulling %s: %w", r.Name(), err)
 	}
 
 	layers, err := remoteImg.Layers()

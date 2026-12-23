@@ -124,8 +124,8 @@ func TestStrict(t *testing.T) {
 
 func TestNative(t *testing.T) {
 	for s, want := range map[string]bool{
-		"linux/amd64": true, "linux/amd64/v3": true, "linux/386": true, "linux/x86_64": true,
-		"linux/arm64": false, "linux/arm/v7": false, "linux/riscv64": false, "windows/amd64": false,
+		"linux/amd64": true, "linux/amd64/v3": true, "linux/386": true, "linux/x86_64": true, "freebsd/amd64": true,
+		"linux/arm64": false, "linux/arm/v7": false, "linux/riscv64": false, "windows/amd64": false, "freebsd/arm64": false, "openbsd/amd64": false,
 	} {
 		if got := Native(p(s)); got != want {
 			t.Errorf("Native(%s) = %v", s, got)

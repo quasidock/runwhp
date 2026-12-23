@@ -261,8 +261,9 @@ func vector(p ocispec.Platform) []ocispec.Platform {
 }
 
 // Native reports whether runwhp's guests run p's programs themselves,
-// without an emulator: Linux's amd64 and 386.
+// without an emulator: Linux's amd64 and 386, and FreeBSD's amd64, each in a
+// guest of that system.
 func Native(p ocispec.Platform) bool {
 	n := Normalize(p)
-	return n.OS == "linux" && (n.Architecture == "amd64" || n.Architecture == "386")
+	return n.OS == "linux" && (n.Architecture == "amd64" || n.Architecture == "386") || n.OS == "freebsd" && n.Architecture == "amd64"
 }
