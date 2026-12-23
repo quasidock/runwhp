@@ -3,11 +3,13 @@ package gc
 import (
 	"cmp"
 	"errors"
+	"os"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/bsdroot"
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/image"
@@ -385,6 +387,7 @@ func (u *Usage) Apply(p *Plan) *Report {
 		}
 	}
 	r.Freed += u.sweepBlobs(append(slices.Clip(p.Records), p.Bases...), r)
+	r.Freed += u.sweepRoots(p.Records)
 	for _, k := range p.Kernels {
 		remove := u.kernels.Remove
 		if k.Emulator {
@@ -423,6 +426,41 @@ func (u *Usage) Apply(p *Plan) *Report {
 		}
 	}
 	return r
+}
+
+// LooseRoots are the roots of FreeBSD images that no image has once the
+// removed records are gone, nor any container.
+func (u *Usage) LooseRoots(removed []*image.Record) []*Root {
+	if len(u.Roots) == 0 {
+		return nil
+	}
+	kept := map[string]bool{}
+	keep := func(layers []string) {
+		p, _ := bsdroot.Path(u.Root, layers)
+		kept[strings.ToLower(p)] = true
+	}
+	for _, img := range u.Images {
+		if !slices.ContainsFunc(removed, func(r *image.Record) bool { return strings.EqualFold(r.Path, img.Path) }) {
+			layers, _ := img.Layers()
+			keep(layers)
+		}
+	}
+	for _, c := range u.Containers {
+		keep(c.Config.Layers)
+	}
+	return slices.DeleteFunc(slices.Clone(u.Roots), func(r *Root) bool { return kept[strings.ToLower(r.Path)] })
+}
+
+// sweepRoots removes the loose roots, and returns what that freed. One in
+// use, by a container just being made, is left.
+func (u *Usage) sweepRoots(removed []*image.Record) int64 {
+	var freed int64
+	for _, r := range u.LooseRoots(removed) {
+		if os.Remove(r.Path) == nil {
+			freed += r.Size
+		}
+	}
+	return freed
 }
 
 // sweepBlobs removes the configuration blobs no record keeps once the

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/quasidock/runwhp/internal/bsdroot"
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/disk"
@@ -40,6 +41,7 @@ type Usage struct {
 	Containers []*Container      // newest first
 	Volumes    []*Volume
 	Kernels    []*Kernel
+	Roots      []*Root // FreeBSD images'
 	// Cache is the build cache's entries, and CacheVolumes its RUN
 	// --mount=type=cache volumes.
 	Cache        []*CacheEntry
@@ -100,6 +102,12 @@ type Volume struct {
 	*volume.Volume
 	Size  int64
 	Users []*container.Container
+}
+
+// Root is a FreeBSD image's root: see package bsdroot.
+type Root struct {
+	Path string
+	Size int64
 }
 
 // Kernel is a kernel in the store, or the QEMU emulators, which are kept
@@ -271,7 +279,7 @@ func Load(root string) (*Usage, error) {
 	}
 	for _, d := range digests {
 		dir, _ := u.kernels.Dir(d)
-		k := &Kernel{Digest: d, Dir: dir, Kept: d == kernel.Default.Digest}
+		k := &Kernel{Digest: d, Dir: dir, Kept: d == kernel.Default.Digest || d == kernel.FreeBSDDefault.Digest}
 		filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
 			if err == nil && !e.IsDir() {
 				k.Size += allocated(p)
@@ -284,6 +292,14 @@ func Load(root string) (*Usage, error) {
 			}
 		}
 		u.Kernels = append(u.Kernels, k)
+	}
+
+	roots, err := bsdroot.List(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range roots {
+		u.Roots = append(u.Roots, &Root{Path: p, Size: allocated(p)})
 	}
 
 	pin, err := emulator.FromEnv()

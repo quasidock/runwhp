@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/bsdroot"
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/disk"
@@ -742,5 +743,56 @@ func TestBases(t *testing.T) {
 	u = load(t, f.root)
 	if len(u.Bases) != 0 || u.Layers[arm] != nil || u.Layers[shared] == nil {
 		t.Errorf("after builder prune -a: bases %v, layers %v", u.Bases, u.Layers)
+	}
+}
+
+// TestRoots: the root of a FreeBSD image goes once neither an image nor a
+// container has its layers.
+func TestRoots(t *testing.T) {
+	f := &fixture{t, testRoot(t)}
+	a, b := f.layer("A", 64<<10), f.layer("B", 64<<10)
+	root := func(layers ...string) string {
+		p, _ := bsdroot.Path(f.root, layers)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, make([]byte, 128<<10), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	loose := func(u *Usage, removed []*image.Record) []string {
+		var out []string
+		for _, r := range u.LooseRoots(removed) {
+			if r.Size < 128<<10 {
+				t.Errorf("%s takes %d bytes", r.Path, r.Size)
+			}
+			out = append(out, r.Path)
+		}
+		return out
+	}
+	img := f.image("bsd:1", "one", a)
+	f.image("bsd:same", "one more", a)
+	other := f.image("bsd:2", "two", a, b)
+	f.container("c1", container.Stopped, from(other))
+	one, two, gone := root(a), root(a, b), root(b)
+
+	u := load(t, f.root)
+	if len(u.Roots) != 3 || !slices.Equal(loose(u, nil), []string{gone}) {
+		t.Fatalf("%d roots, loose: %v", len(u.Roots), loose(u, nil))
+	}
+	// Another image of the same layers keeps the root, and so does a
+	// container whose image goes.
+	p, _ := u.RemoveImages([]string{"bsd:1"}, false)
+	if got := loose(u, p.Records); !slices.Equal(got, []string{gone}) {
+		t.Errorf("without %s: %v", img.Ref, got)
+	}
+	p, errs := u.RemoveImages([]string{"bsd:1", "bsd:same", "bsd:2"}, true)
+	if got := loose(u, p.Records); len(errs) > 0 || !slices.Contains(got, one) || !slices.Contains(got, gone) || len(got) != 2 {
+		t.Errorf("without images: %v, %v", got, errs)
+	}
+	if r := u.Apply(p); len(r.Errors) > 0 || r.Freed < 2*128<<10 {
+		t.Errorf("report %+v", r)
+	}
+	if left, err := bsdroot.List(f.root); err != nil || !slices.Equal(left, []string{two}) {
+		t.Errorf("left: %v, %v", left, err)
 	}
 }

@@ -87,8 +87,15 @@ func summarize(u *gc.Usage) []dfRow {
 			images.Size += l.Size
 		}
 	}
-	for _, l := range u.Unused().Layers {
+	unused := u.Unused()
+	for _, l := range unused.Layers {
 		images.Reclaimable += l.Size
+	}
+	for _, r := range u.Roots {
+		images.Size += r.Size
+	}
+	for _, r := range u.LooseRoots(unused.Records) {
+		images.Reclaimable += r.Size
 	}
 	containers := dfRow{Type: "Containers", Total: len(u.Containers)}
 	for _, c := range u.Containers {
