@@ -23,7 +23,7 @@ func containerSys() *syscall.SysProcAttr {
 // container without CAP_SYS_ADMIN.
 func needNamespaces(t *testing.T) {
 	t.Helper()
-	if _, done, err := children.start(func() (int, error) {
+	if _, done, err := children.Start(func() (int, error) {
 		return confinement{mounts: procMounts()}.forkExec("/bin/true", []string{"true"}, &syscall.ProcAttr{Sys: containerSys()})
 	}); err != nil {
 		t.Skipf("no namespaces here: %v", err)
@@ -95,7 +95,7 @@ func TestExecJoinsContainer(t *testing.T) {
 	ops := append(procMounts(), mountOp{source: "tmpfs", target: "/mnt", fstype: "tmpfs"})
 	sys := containerSys()
 	sys.Setsid = true
-	pid, done, err := children.start(func() (int, error) {
+	pid, done, err := children.Start(func() (int, error) {
 		return confinement{mounts: ops}.forkExec("/bin/sh", []string{"sh", "-c", "touch /mnt/main-only; exec sleep 600"},
 			&syscall.ProcAttr{Sys: sys})
 	})
@@ -118,7 +118,7 @@ func TestExecJoinsContainer(t *testing.T) {
 	}
 	defer r.Close()
 	attr := &syscall.ProcAttr{Files: []uintptr{^uintptr(0), w.Fd(), w.Fd()}, Sys: &syscall.SysProcAttr{Setsid: true}}
-	_, edone, err := children.start(func() (int, error) {
+	_, edone, err := children.Start(func() (int, error) {
 		return cgroup.forkExec(confinement{}, "/bin/sh",
 			[]string{"sh", "-c", `echo "pid $$"; cat /proc/1/comm; ls /mnt; kill -9 1; sleep 0.1; cat /proc/1/comm`}, attr)
 	})

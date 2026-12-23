@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/passwd"
 )
@@ -189,7 +190,7 @@ func bindOwner(spec *guestspec.Spec, user passwd.User) (passwd.User, error) {
 	if spec.BindOwner == "" {
 		return user, nil
 	}
-	owner, err := lookupUser(spec.BindOwner)
+	owner, err := guestproc.LookupUser(root, spec.BindOwner)
 	if err != nil && spec.BindOwnerOptional {
 		logf("the host's files belong to the container's user: %v", err)
 		return user, nil

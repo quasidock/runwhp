@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -142,7 +143,7 @@ func serveRoot(spec *guestspec.Spec, ctl *controller) error {
 	if err := prepareRoot(spec); err != nil {
 		return err
 	}
-	user, err := resolveUser(spec)
+	user, err := guestproc.ResolveUser(root, spec)
 	if err != nil {
 		return err
 	}

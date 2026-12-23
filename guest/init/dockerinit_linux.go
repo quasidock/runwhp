@@ -13,6 +13,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/quasidock/runwhp/internal/guestproc"
 )
 
 // dockerInitName is the name runwhp-init answers to as --init's PID 1, and
@@ -73,7 +75,7 @@ func dockerInit(args []string) int {
 		// The reaper reaps what is left to PID 1, as it does for init.
 		var pid int
 		var done <-chan syscall.WaitStatus
-		pid, done, err = children.start(func() (int, error) { return syscall.ForkExec(exe, args, attr) })
+		pid, done, err = children.Start(func() (int, error) { return syscall.ForkExec(exe, args, attr) })
 		if err == nil {
 			return forward(pid, done, sigs)
 		}
@@ -133,7 +135,7 @@ func forward(pid int, done <-chan syscall.WaitStatus, sigs <-chan os.Signal) int
 	for {
 		select {
 		case ws := <-done:
-			return exitCode(ws)
+			return guestproc.ExitCode(ws)
 		case sig := <-sigs:
 			if s, _ := sig.(syscall.Signal); s != syscall.SIGCHLD && !unforwarded[s] {
 				syscall.Kill(pid, s)

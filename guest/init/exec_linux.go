@@ -8,37 +8,13 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/passwd"
 )
-
-const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-
-// lookupUser resolves a user, as Spec.User names one, against the image's
-// /etc/passwd and /etc/group.
-func lookupUser(who string) (passwd.User, error) {
-	pw, _ := os.ReadFile(filepath.Join(root, "etc/passwd"))
-	gr, _ := os.ReadFile(filepath.Join(root, "etc/group"))
-	return passwd.Resolve(who, pw, gr)
-}
-
-// resolveUser resolves the container's user, with the groups --group-add
-// gives it.
-func resolveUser(spec *guestspec.Spec) (passwd.User, error) {
-	user, err := lookupUser(spec.User)
-	if err == nil && len(spec.GroupAdd) > 0 {
-		gr, _ := os.ReadFile(filepath.Join(root, "etc/group"))
-		err = user.AddGroups(spec.GroupAdd, gr)
-	}
-	if err != nil {
-		return user, fail(guestspec.ExitRuntime, "%v", err)
-	}
-	return user, nil
-}
 
 // runProcess starts the container process, once enterRoot has made the
 // overlay the root, waits for it, kills whatever it left behind, and waits
@@ -66,7 +42,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	}
 
 	stamp("clock set")
-	env := processEnv(spec.Env, spec.Hostname, user, spec.TTY)
+	env := guestproc.Env(spec.Env, spec.Hostname, user, spec.TTY)
 
 	cwd := spec.Cwd
 	if cwd == "" {
@@ -79,7 +55,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		return guestspec.Status{}, fail(guestspec.ExitRuntime, "creating working directory %s: %v", cwd, err)
 	}
 
-	exe, err := lookPath(spec.Args[0], cwd, lookupEnv(env, "PATH"))
+	exe, err := guestproc.LookPath(root, spec.Args[0], cwd, guestproc.LookupEnv(env, "PATH"))
 	if err != nil {
 		return guestspec.Status{}, err
 	}
@@ -111,16 +87,16 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		}
 	}
 
-	streams, err := newStdio(spec, ports, user.UID)
+	streams, err := guestproc.NewStdio(spec, ports, user.UID, terminals())
 	if err != nil {
 		return guestspec.Status{}, err
 	}
 	stamp("stdio made")
-	ctl.setTerminal(streams.master)
+	ctl.setTerminal(streams.Master)
 	attr := &syscall.ProcAttr{
 		Dir:   cwd,
 		Env:   env,
-		Files: streams.fds(),
+		Files: streams.FDs(),
 		Sys: &syscall.SysProcAttr{
 			Credential: &syscall.Credential{Uid: user.UID, Gid: user.GID, Groups: user.Groups},
 			Setsid:     true,
@@ -136,7 +112,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	held := confinementOf(spec)
 	held.mounts = containerMounts
 	if spec.TTY {
-		console, err := consoleMount(streams.child[0].Name())
+		console, err := consoleMount(streams.Slave())
 		if err != nil {
 			return guestspec.Status{}, fail(guestspec.ExitRuntime, "making /dev/console: %v", err)
 		}
@@ -147,15 +123,15 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		held.mounts, viewFD = append(slices.Clip(held.mounts), op), fd
 	}
 	debugf("exec %q as %d:%d in %s (stdin %v, tty %v)", args, user.UID, user.GID, cwd, spec.Stdin, spec.TTY)
-	pid, done, err := children.start(func() (int, error) {
+	pid, done, err := children.Start(func() (int, error) {
 		return held.forkExec(exe, args, attr)
 	})
 	if viewFD >= 0 {
 		syscall.Close(viewFD) // moved, or not to be
 	}
-	streams.started(err)
+	streams.Started(err)
 	if err != nil {
-		return guestspec.Status{}, execFailure(spec.Args[0], err)
+		return guestspec.Status{}, guestproc.ExecFailure(spec.Args[0], err)
 	}
 	mainPid.Store(int32(pid))
 	ctl.start(pid)
@@ -171,7 +147,7 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 		}
 	}()
 
-	status := guestspec.Status{Exit: exitCode(<-done)}
+	status := guestspec.Status{Exit: guestproc.ExitCode(<-done)}
 	stamp("process ended")
 	close(stopReclaim)
 	<-reclaimed
@@ -182,8 +158,8 @@ func runProcess(spec *guestspec.Spec, user passwd.User, ports map[string]*os.Fil
 	// From here on the output waits for no attached runwhp, only for the
 	// log, or for the file, pipe or console of a run in the foreground.
 	ctl.send(guestspec.Event{Ended: true})
-	execs.wait(2 * time.Second)
-	if !streams.wait(2 * time.Second) {
+	execs.Wait(2 * time.Second)
+	if !streams.Wait(2 * time.Second) {
 		logf("some process still has the container's output open; reporting without it")
 	}
 	stamp("output flushed")
@@ -203,131 +179,13 @@ func consoleMount(pts string) (mountOp, error) {
 	return mountOp{source: pts, target: "/dev/console", flags: syscall.MS_BIND}, nil
 }
 
-// processEnv is a process's environment: env, with PATH, HOSTNAME, HOME
-// and, with a terminal, TERM set where env does not set them.
-func processEnv(env []string, hostname string, user passwd.User, tty bool) []string {
-	env = append([]string(nil), env...)
-	if lookupEnv(env, "PATH") == "" {
-		env = append(env, "PATH="+defaultPath)
-	}
-	if lookupEnv(env, "HOSTNAME") == "" && hostname != "" {
-		env = append(env, "HOSTNAME="+hostname)
-	}
-	if lookupEnv(env, "HOME") == "" {
-		env = append(env, "HOME="+user.Home)
-	}
-	if tty && lookupEnv(env, "TERM") == "" {
-		env = append(env, "TERM=xterm")
-	}
-	return env
-}
-
-func lookupEnv(env []string, key string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if k, v, ok := strings.Cut(env[i], "="); ok && k == key {
-			return v
-		}
-	}
-	return ""
-}
-
-// lookPath finds the command the way a shell inside the container would,
-// returning its path inside the container. exec.LookPath cannot be used: it
-// would search init's PATH from init's working directory, not the
-// container's.
-func lookPath(name, cwd, pathEnv string) (string, error) {
-	check := func(p string) error {
-		host := filepath.Join(root, p)
-		// Resolve symlinks within the container: an absolute link target
-		// is relative to the container root, not ours.
-		fi, err := statIn(host)
-		if err != nil {
-			return err
-		}
-		if fi.IsDir() {
-			return syscall.EACCES
-		}
-		if fi.Mode()&0o111 == 0 {
-			return syscall.EACCES
-		}
-		return nil
-	}
-	if strings.Contains(name, "/") {
-		p := name
-		if !path.IsAbs(p) {
-			p = path.Join(cwd, p)
-		}
-		if err := check(p); err != nil {
-			return "", execFailure(name, err)
-		}
-		return p, nil
-	}
-	var denied error
-	for _, dir := range filepath.SplitList(pathEnv) {
-		if dir == "" {
-			dir = "."
-		}
-		if !path.IsAbs(dir) {
-			dir = path.Join(cwd, dir)
-		}
-		p := path.Join(dir, name)
-		err := check(p)
-		if err == nil {
-			return p, nil
-		}
-		if errors.Is(err, syscall.EACCES) && denied == nil {
-			denied = err
-		}
-	}
-	if denied != nil {
-		return "", execFailure(name, denied)
-	}
-	return "", fail(guestspec.ExitNotFound, "exec: %q: executable file not found in $PATH", name)
-}
-
-// statIn stats a path below root, following symlinks as the container would
-// see them.
-func statIn(p string) (os.FileInfo, error) {
-	for hops := 0; hops < 40; hops++ {
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return nil, err
-		}
-		if fi.Mode()&os.ModeSymlink == 0 {
-			return os.Stat(p)
-		}
-		target, err := os.Readlink(p)
-		if err != nil {
-			return nil, err
-		}
-		if path.IsAbs(target) {
-			p = filepath.Join(root, target)
-		} else {
-			p = filepath.Join(filepath.Dir(p), target)
-		}
-		if !within(p) {
-			p = root // a link climbing out of the root stays at the root, as chroot would
-		}
-	}
-	return nil, syscall.ELOOP
-}
-
-func execFailure(name string, err error) error {
-	switch {
-	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ENOTDIR):
-		return fail(guestspec.ExitNotFound, "exec: %q: no such file or directory", name)
-	default:
-		return fail(guestspec.ExitCannotInvoke, "exec: %q: %v", name, err)
-	}
-}
-
 // cleanUp kills every remaining process and reaps them, so nothing is still
 // writing to the console ports when the status goes out. The members end
 // first, as their own inits end them, so that their storage is synced.
 func cleanUp() {
 	endMembers()
 	syscall.Kill(-1, syscall.SIGKILL)
-	if !children.waitIdle(time.Now().Add(time.Second)) {
+	if !children.WaitIdle(time.Now().Add(time.Second)) {
 		logf("some processes did not exit after SIGKILL")
 	}
 }

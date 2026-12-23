@@ -22,6 +22,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -47,17 +48,15 @@ func debugf(format string, a ...any) {
 	}
 }
 
-// failure is an error with the exit code the host should report.
-type failure struct {
-	code int
-	err  error
+// children are init's.
+var children = guestproc.NewReaper()
+
+// fail is an error with the exit code the host should report.
+func fail(code int, format string, a ...any) *guestproc.Failure {
+	return guestproc.Fail(code, format, a...)
 }
 
-func (f *failure) Error() string { return f.err.Error() }
-
-func fail(code int, format string, a ...any) *failure {
-	return &failure{code, fmt.Errorf(format, a...)}
-}
+func init() { guestproc.Logf, guestproc.Debugf = logf, debugf }
 
 func main() {
 	// --init's PID 1 is this binary too, bound in the container.
@@ -82,14 +81,9 @@ func main() {
 	ctl := newController(false)
 	status, err := start(begin, beginNS, ctl)
 	if err != nil {
-		var f *failure
-		if e, ok := err.(*failure); ok {
-			f = e
-		} else {
-			f = &failure{guestspec.ExitRuntime, err}
-		}
-		logf("%v", f.err)
-		status = guestspec.Status{Exit: f.code, Error: f.err.Error()}
+		f := guestproc.AsFailure(err)
+		logf("%v", f)
+		status = guestspec.Status{Exit: f.Code, Error: f.Error()}
 	}
 	stamp("exiting")
 	// The sessions of the volumes this guest serves to other containers go
@@ -183,7 +177,7 @@ func runContainer(spec *guestspec.Spec, ports map[string]*os.File, ctl *controll
 		return none, err
 	}
 	stamp("root prepared")
-	user, err := resolveUser(spec)
+	user, err := guestproc.ResolveUser(root, spec)
 	if err != nil {
 		return none, err
 	}

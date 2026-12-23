@@ -31,7 +31,7 @@ func forkSh(t *testing.T, c confinement, attr *syscall.ProcAttr, script string) 
 	if attr.Files == nil {
 		attr.Files = []uintptr{^uintptr(0), w.Fd(), w.Fd()}
 	}
-	pid, done, err := children.start(func() (int, error) {
+	pid, done, err := children.Start(func() (int, error) {
 		return c.forkExec("/bin/sh", []string{"sh", "-c", script}, attr)
 	})
 	w.Close()

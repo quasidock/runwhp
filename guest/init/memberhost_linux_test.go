@@ -34,7 +34,7 @@ func TestForkExecRoot(t *testing.T) {
 	// In a PID namespace of its own, below this root, it is pid 1; not in
 	// a container without the capability.
 	sys := &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID, Unshareflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWUTS}
-	if _, done, err := children.start(func() (int, error) {
+	if _, done, err := children.Start(func() (int, error) {
 		return confinement{}.forkExec("/bin/true", []string{"true"}, &syscall.ProcAttr{Sys: sys})
 	}); err != nil {
 		t.Skipf("no namespaces here: %v", err)

@@ -5,42 +5,19 @@ package main
 import (
 	"syscall"
 	"time"
+
+	"github.com/quasidock/runwhp/internal/guestproc"
 )
 
 // The guest's wall clock follows the host's: the host sends its time in
 // Control.Time as init starts listening, every minute or so, and when the
 // host wakes from sleep.
 const (
-	// clockIgnore is an offset too small to act on, about what the message
-	// takes to arrive.
-	clockIgnore = time.Millisecond
-	// clockSlew is the largest offset slewed rather than stepped. The
-	// kernel slews at 500 µs a second, so this much is made up in 40 s,
-	// within the host's period.
-	clockSlew = 20 * time.Millisecond
 	// clockWait bounds how long the process waits for the host's first
 	// time, which comes as soon as init opens the control port: under
 	// 1 ms, measured.
 	clockWait = 500 * time.Millisecond
 )
-
-// clockAction decides what to do about the guest's clock being offset
-// behind the host's (negative when it is ahead): nothing, slew it by
-// offset, or step it by offset.
-func clockAction(offset time.Duration) (step bool, ok bool) {
-	abs := offset
-	if abs < 0 {
-		abs = -abs
-	}
-	switch {
-	case abs < clockIgnore:
-		return false, false
-	case abs <= clockSlew:
-		return false, true
-	default:
-		return true, true
-	}
-}
 
 // adjtimex modes, from linux/timex.h.
 const (
@@ -52,7 +29,7 @@ const (
 // since the epoch.
 func setClock(host int64) {
 	offset := time.Duration(host - time.Now().UnixNano())
-	step, ok := clockAction(offset)
+	step, ok := guestproc.ClockAction(offset)
 	if !ok {
 		debugf("clock within %v of the host's", offset)
 		return

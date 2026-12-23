@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -161,7 +162,7 @@ func forkMember(root int) (int, *os.File, <-chan syscall.WaitStatus, error) {
 			Unshareflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWUTS | syscall.CLONE_NEWIPC,
 		},
 	}
-	pid, done, err := children.start(func() (int, error) {
+	pid, done, err := children.Start(func() (int, error) {
 		return confinement{root: root}.forkExec("/init", []string{"/init", memberArg}, attr)
 	})
 	if err != nil {
@@ -188,7 +189,7 @@ func waitListening(link *os.File, spec []byte) error {
 	if _, err := link.Write(spec); err != nil {
 		return fmt.Errorf("handing the member init its spec: %w", err)
 	}
-	line, err := readLine(link)
+	line, err := guestproc.ReadLine(link)
 	if err != nil {
 		return fmt.Errorf("the member init did not start: %w", err)
 	}

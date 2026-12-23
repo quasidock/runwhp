@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -452,7 +453,7 @@ func prepareRoot(spec *guestspec.Spec) error {
 		return err
 	}
 	if spec.Hostname != "" || len(spec.Hosts) > 0 {
-		writeEtc("hosts", hostsFile(spec))
+		writeEtc("hosts", guestproc.HostsFile(spec))
 	}
 	stamp("kernel file systems mounted")
 	if err := loopbackUp(); err != nil {
@@ -484,7 +485,7 @@ func prepareRoot(spec *guestspec.Spec) error {
 	}
 	stamp("sysctls set")
 	if r := spec.Resolv; r != nil {
-		writeEtc("resolv.conf", resolvFile(r, <-embedded))
+		writeEtc("resolv.conf", guestproc.ResolvFile(r, <-embedded))
 	}
 	return nil
 }
@@ -509,39 +510,6 @@ func embeddedDNSUp(r *guestspec.Resolv) bool {
 	return true
 }
 
-// hostsFile is the container's /etc/hosts: on a user-defined network,
-// Docker's, which names the container at its addresses; otherwise runwhp's
-// own, which names it at 127.0.0.1.
-func hostsFile(spec *guestspec.Spec) string {
-	var b strings.Builder
-	names := spec.Hostname
-	if spec.Domainname != "" && spec.Hostname != "" {
-		names = spec.Hostname + "." + spec.Domainname + " " + spec.Hostname
-	}
-	addrs := spec.HostnameAddrs
-	switch {
-	case len(addrs) == 0 && spec.Domainname != "":
-		// The FQDN first on a line of its own, for the resolver to take
-		// it as the hostname's canonical name, as on Docker's.
-		b.WriteString("127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n")
-		addrs = []string{"127.0.0.1"}
-	case len(addrs) == 0:
-		b.WriteString("127.0.0.1\tlocalhost " + names + "\n::1\tlocalhost ip6-localhost ip6-loopback\n")
-	default:
-		b.WriteString("127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" +
-			"fe00::\tip6-localnet\nff00::\tip6-mcastprefix\nff02::1\tip6-allnodes\nff02::2\tip6-allrouters\n")
-	}
-	for _, h := range spec.Hosts {
-		b.WriteString(h + "\n")
-	}
-	if spec.Hostname != "" {
-		for _, a := range addrs {
-			b.WriteString(a + "\t" + names + "\n")
-		}
-	}
-	return b.String()
-}
-
 // setDomainname sets the UTS domain name the spec gives, if it gives one.
 func setDomainname(spec *guestspec.Spec) error {
 	if spec.Domainname == "" {
@@ -551,26 +519,6 @@ func setDomainname(spec *guestspec.Spec) error {
 		return fmt.Errorf("setting domain name: %w", err)
 	}
 	return nil
-}
-
-// resolvFile is the container's /etc/resolv.conf, naming the embedded DNS
-// server rather than r's if embedded.
-func resolvFile(r *guestspec.Resolv, embedded bool) string {
-	var b strings.Builder
-	servers := r.Nameservers
-	if embedded {
-		servers = []string{guestspec.EmbeddedDNS}
-	}
-	for _, server := range servers {
-		fmt.Fprintf(&b, "nameserver %s\n", server)
-	}
-	if len(r.Search) > 0 {
-		fmt.Fprintf(&b, "search %s\n", strings.Join(r.Search, " "))
-	}
-	if len(r.Options) > 0 {
-		fmt.Fprintf(&b, "options %s\n", strings.Join(r.Options, " "))
-	}
-	return b.String()
 }
 
 // etcDir holds, in the initramfs, the files bindEtc binds over the

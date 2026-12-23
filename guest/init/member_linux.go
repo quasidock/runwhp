@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -64,14 +65,9 @@ func memberMain() {
 	ctl := newController(false)
 	status, err := startMember(begin, beginNS, ctl)
 	if err != nil {
-		var f *failure
-		if e, ok := err.(*failure); ok {
-			f = e
-		} else {
-			f = &failure{guestspec.ExitRuntime, err}
-		}
-		logf("%v", f.err)
-		status = guestspec.Status{Exit: f.code, Error: f.err.Error()}
+		f := guestproc.AsFailure(err)
+		logf("%v", f)
+		status = guestspec.Status{Exit: f.Code, Error: f.Error()}
 	}
 	stamp("exiting")
 	stopStorage()
@@ -228,7 +224,7 @@ func acceptStreams(ln int, want []string, limit time.Duration, ended <-chan stru
 			return ports, err
 		}
 		f := os.NewFile(uintptr(nfd), "stream")
-		hello, err := readLine(f)
+		hello, err := guestproc.ReadLine(f)
 		var h guestspec.StreamHello
 		if err == nil {
 			err = json.Unmarshal(hello, &h)
