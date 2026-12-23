@@ -206,11 +206,25 @@
   creation, and a rename over a file the file's removal and a write; a
   change to a file's attributes alone is a write; extended attributes
   raise nothing; and changes Windows loses, having too many to keep at
-  once, are lost. A host change to a name within 2 s of the container's
+  once, are lost. ReFS, a Dev Drive's file system, never reports that a
+  file was deleted if another program had it open just then, as a virus
+  scanner may for a moment after it is written: it lost all of 45 such
+  deletions, and about 5 in 1,000 of files just written, beside a build.
+  Neither inotify nor `compose watch` learns of those; NTFS reports them
+  all. A host change to a name within 2 s of the container's
   own, or to a file while the container writes to it, is taken as the
   container's and raises nothing.
 - While a container runs, each directory it binds is held open by its
   watcher, so Windows refuses to rename the directory above it.
+- A bind mount that is not on a drive letter, but on a network path or a
+  volume mounted in a folder, holds its folder open while the container
+  runs: if the host removes that folder and makes it again, the container
+  does not find the new one. Volumes mounted in folders are tried only
+  through their `\\?\Volume{GUID}` names.
+- A container can use more of the host's memory than its `-m`, up to what
+  its guest may grow to, if it takes over its guest's kernel: that kernel
+  is asked to leave alone the memory it has given back or not yet been
+  given, and Windows is not asked to hold it to that.
 - Extended attributes cannot be set in bind mounts, and file locks are not
   shared with host programs.
 - The kernel's first fetch needs ghcr.io, unless `--kernel` names one. A new
@@ -285,7 +299,8 @@
   MSI-X nor an older bug is ruled out. In iteration 36, none of 2,000 more,
   one at a time, took over 1 s, and none of 1,000 beside other loaded
   guests over 8 s; the stall it found and fixed was in the stack, which
-  transfers between containers do not pass.
+  transfers between containers do not pass. In iteration 59, none of 4,622
+  in an hour, with three pairs of guests and two busy ones, took over 7.1 s.
 - Now and then, about 3 times in 100, a transfer of 200 MB between two
   containers takes 0.6-0.9 s rather than 0.15: the receiving guest keeps
   its window at 84 KiB, under two segments, for the whole transfer, with no
@@ -313,46 +328,43 @@
   start, until the test gave up on it. The first time, with `--debug`,
   one vCPU waited for the others to answer an IPI, and fast MMIO exits
   took 316 ms on average, as if one took minutes; the second time, without
-  it, the container's runwhp had not got as far as the guest. It was not
-  seen again in 60 starts so loaded. A container in the background that
-  has not started 30 s after its boot began now logs every goroutine's
-  stack, what each vCPU is doing, and the console's last lines.
+  it, the container's runwhp had not got as far as the guest. Iteration 59
+  found why guests of 16 vCPUs that boot at once stood still for a minute
+  and more, and fixed it; whether these were the same is not known. None of
+  4,593 starts beside two busy guests took over 10 s.
+- A container of many vCPUs starts slowly while others, or any programs,
+  keep every processor of the host busy: one of 16 takes about 11 s beside
+  20 busy vCPUs, and one of one vCPU 2, where they take 0.3 and 0.2 on an
+  idle host. With the busy vCPUs' threads one step below normal priority, it
+  takes 0.3 s there too, so Windows seems to start a vCPU from threads of a
+  lower priority than theirs. runwhp leaves the priorities alone: lowered,
+  containers would wait whenever the user's own programs keep the host busy.
+- The runwhp of a container in the background watches its guest for as long
+  as it runs, and writes down where everything stood when a vCPU, a disk or
+  a bind mount is stuck, or the host gives it no processor; see
+  [How a run works](../README.md#how-a-run-works). It does not watch the
+  console's or the network's queues, nor containers in the foreground, and
+  does not tell a guest whose kernel waits for its own vCPUs, as in the
+  stall above, from a busy one.
 - A `--rm` container whose runwhp died is removed, with its anonymous
   volumes, only when something lists the containers.
-- A runwhp did not end once, in iteration 36's e2e matrix: `run --rm
-  --cpus=16 alpine:3.20 /etc/passwd`, which fails with 126, had removed its
-  container, joined its vCPUs and deleted its partition, and called
-  `ExitProcess`, which waited in Windows, its other threads ended, and
-  never returned. Neither `taskkill /F` nor ending its parent ended it;
-  it kept one thread and its 260 handles, its output's pipe among them,
-  so the test waiting to read it waited too. Without a kernel debugger,
-  what it waits on is not known; the matrix had not shown it before, nor
-  since, and 1,160 runs of the same command in an hour at 16 vCPUs, beside
-  two busy guests, ended each time. The e2e tests now give up on a runwhp
-  after 10 minutes and leave a minidump of it in `out/e2e-hangs`, and
-  runwhp logs what Windows answers as it deletes the partition and frees
-  the guest's memory. It came again in iteration 44's matrix, at 16
-  vCPUs: `run --rm --cpus=16` writing 1,000 files to a bind mount had
-  printed all its output and called `ExitProcess` from `os.Exit(0)`,
-  where an access violation came in `ntdll.dll`, at offset `0x53f1b`.
-  Go's exception handler, on the one thread left, then waited for a lock
-  of Go's runtime, which a thread `ExitProcess` had already ended
-  presumably held; this time the test's kill ended it. It came a third
-  time in iteration 49's, at 16 vCPUs, in a `run --rm` its test had
-  interrupted: one thread left, spinning a core for 2.5 hours, which no
-  kill ended until Windows restarted, while the test waited on it outside
-  the 10 minutes' guard, which it now keeps. runwhp and the containerd
-  shim now end with `TerminateProcess`, which tells no DLL, so that path
-  is not taken; that it does not come back is known only from the
-  matrix runs since. The access violation of iteration 44's is in
-  `RtlFreeHeap`'s free, so the process's heap was most likely corrupt by
-  then; in iteration 51's matrix a `build` ended in a step with
-  `STATUS_HEAP_CORRUPTION`, `0xC0000374`, which Windows raises as it finds
-  its heap damaged. The two may be one cause, which is not known: 1,539
-  builds of 20 steps, three at once, did not show it again, and Go turns
-  off Windows Error Reporting in its programs, so neither left a dump.
-  The e2e tests now set `GOTRACEBACK=wer`, so that Windows writes one,
-  and copy it to `out/e2e-hangs`.
+- A runwhp at 16 vCPUs broke, or never ended, a few times in the e2e
+  matrices of iterations 36 to 57, each time once its guest had stopped or
+  as it did. One cause is known, and fixed in iteration 59: runwhp could
+  still be cancelling its vCPUs as it deleted their partition, which damages
+  the process's heap. Provoked, that ended every process with
+  `STATUS_HEAP_CORRUPTION`, `0xC0000374`, as a `build` had ended in
+  iteration 51; the dump of a background container's runwhp in iteration
+  57's matrix shows an access violation as `closesocket` frees memory, with
+  the partition being deleted on another thread, which fits it; and 2,000
+  teardowns at 16 vCPUs are clean since. The others left too little to say
+  that they were the same: an access violation in `RtlFreeHeap` within
+  `ExitProcess` in iteration 44, and two runwhps that never came back from
+  `ExitProcess`, in iterations 36 and 49, one of which spun a core until
+  Windows restarted. runwhp and the containerd shim have ended with
+  `TerminateProcess` since iteration 49, which takes no such path. The e2e
+  tests keep a dump of a runwhp that crashes or does not end, in
+  `out/e2e-hangs`, and since iteration 59 a crash fails the run.
 - A running container joins and leaves networks only if it started on a
   user-defined network: one that started off every network, after a
   `network disconnect` while it was stopped, is refused until it is

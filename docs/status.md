@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 59** (2026-12-24): Reliability and security. A heap
+  corruption that could end a runwhp at 16 vCPUs is found, proven and
+  fixed: vCPUs were still being cancelled as their partition was
+  deleted. So is the minute for which containers stood still: guests that
+  start their processors at once spin on all of the host's, so guests now
+  start them one by one, and seven of 16 vCPUs started together take 1.3 s
+  rather than 3.4. A junction in a bind mount can no longer lead a
+  container out of it, what a guest can make runwhp allocate is bounded,
+  and 13 fuzz targets, to run each night on GitHub, read what it sends.
+  A guest that stalls leaves a record, and a crash fails the e2e run.
+  See [Iteration 59 results](#iteration-59-results).
 - **Iteration 58** (2026-12-23): Shared-volume speed. The requests of
   containers that share a volume go to the guest that serves it, the
   volume's own or a running container's, through memory they share, rather
@@ -5810,6 +5821,103 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 59 results
+
+Iteration 59 took on reliability and security, as the user chose, over
+release and install, images and registries, and daemon loose ends. The user
+chose, beside the heap corruption, an audit of what a guest sends the host,
+with fuzzing, nightly on GitHub Actions too, and the stalls and slow
+starts. Hostile images and archives, and hardening runwhp's own process,
+were left out.
+
+- **The heap.** The goroutine that cancels a stopping guest's vCPUs was not
+  waited for, and could go round once more as `WHvDeletePartition` ran. A
+  cancel then writes to memory Windows has freed. Provoked, it ended the
+  process with `STATUS_HEAP_CORRUPTION` 8 times in 8; the dump of iteration
+  57's matrix fits it. Run waits for it now, and a closed partition refuses
+  every call other threads make. Not all earlier sightings left enough to
+  say that they were this.
+- **A minute's standstill.** Linux starts its processors together, and each
+  spins until the first has seen to it. Two or three guests of 16 vCPUs
+  booting at once so kept all 16 of the host's processors busy waiting for
+  vCPUs that Windows, short of a processor, had yet to start: every
+  container stood still for 35 to 85 s, as in iteration 48's matrix. The
+  soak caught it. Guests now start their processors one by one
+  (`cpuhp.parallel=0`).
+- **Bind mounts.** Every open, stat, rename and link by name has Windows
+  refuse a path with a link on the way, and the guest looks the name up
+  again. Before, a junction moved into the place of a directory led 17
+  kinds of operation out of the share. Shares on network paths and on
+  volumes named by GUID hold their root open instead.
+- **What a guest sends.** A chain of buffers, a queue's requests, vsock's
+  resets and connections, the console's announcements and init's messages
+  are each bounded, and no device waits with a lock held.
+- **Fuzzing.** 13 targets, with their seeds as unit tests: the devices and
+  their rings, MMIO instructions, PCI and the IOAPIC, FUSE and its stream,
+  shared memory, frames, links, messages, and operations in a share beside
+  junctions. `test/fuzz.sh` runs them, and so does the new `test` workflow
+  each night, which vets and tests what builds on Linux on each push. The
+  workflow's commands were tried in WSL; it has not run on GitHub yet.
+- **A record of a stall.** The runwhp of a container in the background, and
+  a volume's server, log what each vCPU, device and goroutine is doing when
+  a vCPU, a disk or a share is stuck, or the host gives it no processor.
+  Of the standstill above it wrote one record in twelve slow rounds, of a
+  vCPU held 14 s in one exit on a host 100 % busy; that the guests' kernels
+  waited for their own vCPUs took samplers from outside to see.
+- **The e2e suite** fails when a runwhp crashed, whatever the tests say, and
+  keeps the host's load and the stalls' records beside its results.
+- **Found, and fixed:**
+  - `compose watch`'s and bind mounts' directory watches had Windows write
+    to memory that could move, and could wait for good as they ended.
+  - Two FUSE requests of one unique had the container's stop wait for good.
+  - The bound on a queue's requests stopped a port for good once its reader
+    fell a ring behind. The matrix found it; it was never released.
+  - Now and then Go's runtime wrote to a containerd shim's stderr as the
+    process ended, and `nerdctl run` failed: 9 of 2,000 before, none now.
+- **Found, and left:** ReFS never reports a file's removal if a program had
+  it open just then, so inotify in a bind mount and `compose watch` miss
+  it; and a start beside vCPUs or programs that fill every processor is
+  slow, 11 s at 16 vCPUs. Both are in [gaps](gaps.md).
+- **Tests.** TestTeardownHeap, TestClosedPartition, TestJunctionSwapped,
+  TestCloudFolder, TestHeldRoots, the devices' limits, TestStallRecorded
+  and the fuzz targets' seeds in unit tests; TestBindJunctionEscape and
+  TestCrashDumpFound in the e2e suite.
+
+Checks, against iteration 58's build; the numbers are in
+`out/bench/i59/results.txt`:
+- 2,000 teardowns at 16 vCPUs, each heap checked, are clean: met.
+- Each fuzz target ran 10 minutes with nothing found: met. FuzzOps is slow,
+  at some 15 inputs a second, as each makes a share on disk.
+- `run --rm` takes 154.4 ms against 154.5 (medians of 60), and `exec` 69.6
+  against 69.6 (of 100), both within 1: met. Starting the processors one by
+  one, which came after, changed the first by 0.3 ms, 158.2 against 157.9
+  (of 40), and costs a guest of 16 about 3 ms.
+- `tar -x` of 2,000 files into a bind mount 4.79 s against 4.84 on NTFS and
+  3.76 against 3.76 on ReFS, and 200 MB between containers 400 ms against
+  410, all within 3 %: met.
+- An idle container's CPU: eight of each build used 638 ms against 742 in 80
+  s, in bursts both builds have: met.
+- Soaks of an hour each: 4,593 starts of 16 vCPUs beside two busy guests,
+  none failed, the slowest 9.1 s; 4,622 transfers of 200 MB between
+  containers beside them, none failed, the slowest 7.0 s, where iteration
+  32 saw 59.7 once; and 92 rounds of the platform tests at 16 vCPUs, of
+  which four stalled. With the runs
+  that looked for the cause, 12 rounds of 142 stalled; of 74 after the fix
+  none did, each taking 35 to 38 s, where 41 to 47 had been usual.
+
+The matrix ran clean three times in a row on the final code (m59-6 to
+m59-8), each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel,
+and nerdctl in each, and now with no crash allowed: 405 tests passed and 2
+skipped with runwhp's kernel, 393 and 14 with WSL's, and nerdctl's 7 every
+time. Runs took 390 to 411 s by default, 413 to 426 s with one vCPU, 485 to
+503 s with 16 and 451 to 470 s with WSL's kernel, against iteration 58's
+413 to 418, 421 to 426, 511 to 528 and 433 to 440 s. m59-1 to m59-3 had
+been clean too, before the processors were started one by one. After it,
+one test failed in each of two runs, between them a clean one, as Alpine's
+CDN broke off a download or let it wait; the host's own `curl` had one of
+360 broken off too, and guests beside it none of 360. The suite now serves
+those packages from a mirror of its own, as it does Docker Hub's images.
 
 ## Iteration 58 results
 

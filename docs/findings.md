@@ -2416,3 +2416,88 @@
   attempt was made to access a socket in a way forbidden by its access
   permissions". `netsh interface ipv4 show excludedportrange protocol=udp`
   lists them.
+- **`WHvCancelRunVirtualProcessor` on a deleted partition damages the
+  process's heap.** The handle is a pointer Windows does not check. A
+  cancel while `WHvDeletePartition` runs, or after it, ended a test process
+  with `STATUS_HEAP_CORRUPTION`, `0xC0000374`, 8 times in 8; cancels of
+  deleted vCPUs, while the partition is there, do no harm. Where the heap
+  is next used decides what is seen: that status, or an access violation in
+  `RtlFreeHeap`, in `closesocket` once. `HeapValidate` on each heap
+  `GetProcessHeaps` lists finds the damage at once, with no debugger.
+- **Go's `select` takes any of the cases that are ready.** The loop that
+  cancels the vCPUs waited on "all have stopped" and on a 10 ms tick: when
+  one round of cancels had taken longer than the tick, both were ready, and
+  half the time it went round again, as the partition was deleted.
+- **A pointer given to `syscall.SyscallN` stays where it is only until the
+  call returns.** x/sys/windows's wrappers, `ReadDirectoryChanges` among
+  them, call it so, and the compiler leaves an `OVERLAPPED` made for them on
+  the goroutine's stack, which moves as it grows. Windows writes there when
+  the I/O ends, later. `LazyProc.Call` moves its arguments to the heap.
+  `runtime.Pinner` does too, and says why. `go build -gcflags=-m` tells: a
+  variable that is safe is "moved to heap".
+- **`CancelIoEx` cancels what is pending as it is called.** A read issued
+  just after waits for good: whoever issues one has to look again
+  afterwards whether it is still wanted.
+- **`FILE_OPEN_REPARSE_POINT` is about a path's last name alone.** Links
+  before it are followed. `OBJ_DONT_REPARSE` refuses them, with
+  `STATUS_REPARSE_POINT_ENCOUNTERED`, on NTFS and ReFS, and costs nothing
+  measurable: 24.0 against 24.5 us an open on NTFS, 8.6 on ReFS either way.
+  With both, a link at the end is opened itself. The object manager's own
+  links count: `\??\UNC\...` and `\??\Volume{GUID}\...` are refused, and
+  drive letters are not, so elsewhere files are opened relative to a
+  directory's handle. A rename's or hard link's target given by its whole
+  path follows links too, and has no such flag: it is named relative to a
+  handle of its directory. `FILE_RENAME_INFORMATION` must be 24 bytes at
+  least, though a name of one character ends at 22.
+- **A cloud folder's directories pass `OBJ_DONT_REPARSE`,** though they are
+  reparse points: the filter that serves them resolves them first, and
+  Windows hides the tags from programs that do not ask for them. cldapi
+  makes a folder a sync root, and files placeholders, unelevated, which is
+  enough to test with; not on ReFS (`0x800701DE`).
+- **A crash's minidump tells the command line.** A thread's TEB, the PEB at
+  0x60 in it, the process's parameters at 0x20 there and the command line at
+  0x70 of those are all in the dumps Windows Error Reporting writes.
+- **Virtio's rings bound a driver, not a device.** A split ring's available
+  index may move by up to 65,535 at once, whatever the ring's size, and
+  descriptors may overlap: 256 of them can name 256 times the guest's RAM.
+  A device that takes "at most a queue's worth" for granted has to count.
+- **ReFS never reports a removal made while another handle to the file is
+  open.** `ReadDirectoryChangesW` gives no record of it, neither then nor as
+  that handle closes, whatever access the handle has: 45 of 45, and 0 of 45
+  on NTFS. The file is gone from the directory at once either way. Opened
+  with `FILE_FLAG_DELETE_ON_CLOSE` and shared with nobody, a file is removed
+  with no other handle to it, and that is always reported.
+- **A device that waits for "the ring is empty" must see a full one as
+  empty too.** With every chain out and none returned, the device has run
+  out just the same, and with `EVENT_IDX` it is the look at the empty ring
+  that asks the driver for its next notification. A check that returned
+  before it, for a driver that offers more than the ring holds, stopped a
+  port for good once its reader fell a whole ring behind.
+- **Go's runtime writes to stderr if it cannot start a thread,** which it
+  cannot in a process that `TerminateProcess` is ending: "failed to create
+  new OS thread", `errno=5`, with the exit code still the one given. It
+  knows to keep quiet only after its own `ExitProcess`. It asks
+  `GetStdHandle` anew for each write, so clearing `STD_ERROR_HANDLE` first
+  silences it, and `os.Stderr` keeps its own.
+- **Linux starts its processors at once, and those that wait spin.** Since
+  6.5, x86 sends each its start-up interrupt together, and each then spins,
+  interrupts off, in `cpuhp_ap_sync_alive` until the first has seen to it,
+  in their order. The first gives each up to 10 s, asleep between looks.
+  Two or three guests of 16 booting at once so had 16 and more vCPUs
+  spinning on 16 processors, while those they waited for had yet to be
+  started: all of them, and every other container, stood still for 35 to
+  85 s, in about one round in twelve of the platform tests at 16 vCPUs.
+  `cpuhp.parallel=0` starts them one by one, so none waits: seven guests
+  of 16 started at once take 1.3 s rather than 3.4, and one alone 3 ms more.
+- **WHP starts a vCPU late on a busy host, because of priorities.** Beside
+  20 vCPUs spinning at normal priority a guest of 16 takes 10.8 s to boot,
+  one of one vCPU 2.0, and beside 20 busy threads of a program 6.6 and 1.4;
+  with the spinning threads one step lower, 0.31 and 0.2, as on an idle
+  host. The thread of a vCPU being started is blocked in
+  `WHvRunVirtualProcessor` meanwhile, not once switched to, and system
+  threads of priority 7 wait to run.
+- **To see where a guest's kernel stands,** cancel its vCPUs, read RIP and
+  walk the stack through the page tables from CR3: with `nokaslr` and
+  `/proc/kallsyms` the words on it that lie in the kernel's text name the
+  calls. A thread's switches and processor time, from
+  `NtQuerySystemInformation`, tell one kept waiting from one that sleeps.

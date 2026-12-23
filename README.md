@@ -1360,7 +1360,8 @@ the guest's unlink, rmdir and rename. Nothing on the host changes.
   as on Linux. ReFS gives less: a move there is a removal and a creation, a
   rename over another file the other's removal and a write, and a removal
   of a directory a program had open as it went is never reported, which
-  runwhp makes up for when it sees the directory gone. A change Windows
+  runwhp makes up for when it sees the directory gone, but not for a file
+  removed so. A change Windows
   loses for having too many to keep at once is lost to the container too.
 - `RUNWHP_WATCH=0`, in the environment of the runwhp that runs the
   container, turns it off. A directory bound in is held open by the
@@ -3082,6 +3083,60 @@ fill, process and close, and the import of its layer took, and the
 totals; the boot trace of each step guest follows with `boot`.
 `RUNWHP_TRACE` takes a comma-separated list, such as `boot,net`.
 
+The runwhp of a container in the background looks at its guest every 5 s,
+and writes a record to the container's `runwhp.log`, at most three times,
+when something stalls: a vCPU in one exit for 5 s, a disk or a bind mount
+that has requests out and has answered none for 10 s, or a look that comes
+2 s late as the host gave runwhp no processor. The record says which it
+was, what each vCPU and device is doing, how busy the host is and how much
+memory it has left, and where every goroutine stands. With
+`RUNWHP_STALL_DIR`, each record goes to a file of its own in that folder
+too, which stays when the container is removed. A lock some process waits
+for, and time the computer sleeps, do not count; a cloud file Windows takes
+long to fetch does.
+
+### The boundary
+
+A container's guest is not trusted: its kernel is taken to be the
+container's to do with as it likes, though it takes a hole in Linux, or
+`--privileged`, to get there. What the guest sends is all the host acts on,
+and each part of it is checked as it is taken in:
+
+- **Devices.** A ring, a descriptor or a request in the guest's memory is
+  read once and then checked, addresses against the guest's RAM and lengths
+  against the longest a driver sends. A queue takes no more requests than it
+  has descriptors for, and what waits for a guest that takes nothing is
+  bounded, so a guest can neither have runwhp hold memory without end nor
+  keep its container from being stopped.
+- **Bind mounts.** The guest names a file by its directory and one name,
+  never by a path, and Windows refuses any path with a link on the way. So
+  a junction that leads out of the folder, even one moved into the place of
+  a directory as it is being used, leads the container nowhere.
+- **Networks.** Frames are read by the host's own stack, gVisor's, or by the
+  router of a user-defined network, and reach only what those let through.
+- **Messages.** What init and the host tell each other are lines of JSON, of
+  at most 128 MiB, and frames of at most half a MiB. A port the guest asks
+  to publish is published only on the host network, and a host pipe is
+  reached only through a mount that names it.
+
+A guest that breaks these rules loses the request, the connection, or at
+worst its own container. What it can reach by design is in
+[gaps](docs/gaps.md): the CPU time and memory the container is given, the
+files of its bind mounts, the memory it shares with a volume's clients, and
+the timing of layers that containers of one image share. A runwhp has all
+of its user's rights, so one that a guest did take over would have them too.
+
+`test/fuzz.sh` fuzzes all of this, for as long as it is told to:
+
+```sh
+test/fuzz.sh 10m            # each target, four at a time
+test/fuzz.sh 1h FuzzDevice  # one
+```
+
+An input that fails is kept in the package's `testdata/fuzz`, where `go
+test` runs it from then on. The `test` workflow runs the script each
+night.
+
 ### Code layout
 
 | Path | Contents |
@@ -3114,14 +3169,17 @@ totals; the boot trace of each step guest follows with `boot`.
 | [`internal/storefile`](internal/storefile) | Reading and replacing records while other runwhps read them |
 | [`internal/kernel`](internal/kernel) | The kernel artifact's format, the pinned build, and fetching it into the store |
 | [`kernel`](kernel) | The kernel's configuration and build; [`kernel/push`](kernel/push) publishes it |
+| [`internal/hosttest`](internal/hosttest) | What tests of the host share: a removal of a file that ReFS reports for certain |
 | [`internal/guestspec`](internal/guestspec) | The contract between host and guest: the spec, control messages and events, exec's and the file servers' protocols |
 | [`internal/passwd`](internal/passwd) | User and group resolution |
 | [`guest/buildkitd`](guest/buildkitd) | `runwhp-buildkitd`, BuildKit's daemon as the Engine API's builder runs it, a module of its own: the OCI worker, its gRPC and sessions over vsock, the moby exporter that loads images into runwhp's store, and runwhp's store as BuildKit's image store, through the API |
 | [`guest/init`](guest/init) | `runwhp-init`, PID 1 in the guest: the container's root, its init layer, mounts and cgroup, its process and exec's, the sockets that reach the host's pipes, the server of its files, written and read as go-archive does, and of image layers' files a guest booted for save runs, the replayer of changes made elsewhere, the breakers that recall what the container caches of its shared volumes, a shared volume's server, and the member init of a container that shares another's network, which that one's init starts |
-| [`test/e2e`](test/e2e) | End-to-end tests against WHP, sockcat, locker, watcher and coherence, a Unix socket client, a lock tool, an inotify watcher and a checker of what one container sees of another's changes, which they build for the guest, `matrix.sh`, which runs them in each configuration, and `internal/e2etime`, which summarises their times |
+| [`test/e2e`](test/e2e) | End-to-end tests against WHP, sockcat, locker, watcher and coherence, a Unix socket client, a lock tool, an inotify watcher and a checker of what one container sees of another's changes, which they build for the guest, `matrix.sh`, which runs them in each configuration, `internal/e2etime`, which summarises their times, and `internal/hostperf`, which samples the host meanwhile |
+| [`test/fuzz.sh`](test/fuzz.sh) | Fuzzes what a guest can send the host; see [The boundary](#the-boundary) |
 
-`go test ./...` runs the unit tests anywhere. The end-to-end tests need a
-build, WHP and network access, and run with `RUNWHP_E2E=1`:
+`go test ./...` runs the unit tests, on Windows; the `test` workflow runs
+those that need no Windows on Linux, on each push. The end-to-end tests
+need a build, WHP and network access, and run with `RUNWHP_E2E=1`:
 
 ```powershell
 $env:RUNWHP_E2E = '1'; go test -count=1 -parallel 8 ./test/e2e
@@ -3142,12 +3200,16 @@ global to the user's store or the machine, run first, one at a time.
 A runwhp the tests wait on that has not ended in 10 minutes, or
 `RUNWHP_E2E_CMD_TIMEOUT`, fails its test with what it wrote so far, and
 leaves a minidump of its threads and handles in `out\e2e-hangs`, rather
-than holding the run up for the binary's timeout.
+than holding the run up for the binary's timeout. A run in which a runwhp
+or the shim crashed fails, whatever its tests say, and names each crash's
+time, exception and command line; Windows's dump of it, and the records of
+guests that stalled, are in `out\e2e-hangs` too.
 
 `test/e2e/matrix.sh`, from Git Bash, builds the tests once and runs them
 in each configuration, the default, `--cpus=1`, `--cpus=16` and WSL's
-kernel, keeping go test's JSON for each in `out\e2e`, and prints each
-run's time, its serial and parallel phases and its slowest tests:
+kernel, keeping go test's JSON for each in `out\e2e`, with how busy the
+host was all along in `host.csv`, and prints each run's time, its serial
+and parallel phases and its slowest tests:
 
 ```sh
 RUNWHP_E2E_WSL_FLAGS='--kernel=...;--module=...' test/e2e/matrix.sh
