@@ -404,3 +404,7 @@ func InUse(path string) (bool, error) {
 	windows.CloseHandle(h)
 	return false, nil
 }
+
+// BootTime is when Windows started, in seconds since the epoch, within a
+// few seconds, as an Overlay asks.
+func BootTime() int64 { return time.Now().Add(-windows.DurationSinceBoot()).Unix() }
