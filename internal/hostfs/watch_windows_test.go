@@ -15,6 +15,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/hosttest"
 )
 
 // watching starts fs's watcher and returns its changes as they come.
@@ -111,7 +112,7 @@ func TestWatchHostChanges(t *testing.T) {
 	if ch := expect(t, c, guestspec.WatchRename, "sub/new"); ch.Old != "sub/old" {
 		t.Errorf("rename from %q", ch.Old)
 	}
-	hostDoes(t, func() error { return os.Remove(filepath.Join(dir, "a.txt")) })
+	hosttest.Remove(t, filepath.Join(dir, "a.txt"))
 	expect(t, c, guestspec.WatchRemove, "a.txt")
 	// A name Windows forbids shows as the guest names it.
 	write(t, filepath.Join(dir, "q"+string(rune(0xf000+'?'))), "")

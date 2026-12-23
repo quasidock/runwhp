@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
+
+	"github.com/quasidock/runwhp/internal/hosttest"
 )
 
 // testDir is a new empty directory, under RUNWHP_TEST_DIR when it is set, so
@@ -118,9 +120,7 @@ func TestWatchDirectory(t *testing.T) {
 	}
 	eq(t, next(t, ch, dir), "changed src/a.txt", "removed src/a.txt.tmp")
 
-	if err := os.Remove(filepath.Join(src, "a.txt")); err != nil {
-		t.Fatal(err)
-	}
+	hosttest.Remove(t, filepath.Join(src, "a.txt"))
 	eq(t, next(t, ch, dir), "removed src/a.txt")
 
 	write(t, filepath.Join(src, "new", "d", "f1.txt"), "f1")
@@ -298,4 +298,21 @@ func TestDecode(t *testing.T) {
 	if _, err := decode(b[:10]); err == nil {
 		t.Error("decode of a short buffer: no error")
 	}
+}
+
+// TestWatchRemovedAfterHeld removes a file that something else has open
+// for a moment. On ReFS, a removal made meanwhile is never told of, so
+// tests that wait for one remove files with hosttest.Remove.
+func TestWatchRemovedAfterHeld(t *testing.T) {
+	dir := testDir(t)
+	p := filepath.Join(dir, "a.txt")
+	write(t, p, "one")
+	ch := watching(t, dir)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { f.Close() })
+	hosttest.Remove(t, p)
+	eq(t, next(t, ch, dir), "removed a.txt")
 }

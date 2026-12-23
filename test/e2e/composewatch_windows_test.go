@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/quasidock/runwhp/internal/hosttest"
 )
 
 // bgCommand is a command run in a process group of its own, so that it
@@ -203,7 +205,7 @@ func TestComposeWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	has("app", "/app/src/a.txt", "three", 1)
-	os.Remove(filepath.Join(p.dir, "src", "b.txt"))
+	hosttest.Remove(t, filepath.Join(p.dir, "src", "b.txt"))
 	gone("app", "/app/src/b.txt")
 	projectFile(t, p.dir, "src/d/e/f.txt", "deep\n")
 	has("app", "/app/src/d/e/f.txt", "deep", 1)
@@ -571,7 +573,7 @@ func TestDockerComposeWatch(t *testing.T) {
 	}
 	projectFile(t, dir, "src/a.txt", "two\n")
 	waitUntil(t, 20*time.Second, "a.txt synced", func() (bool, string) { ok, got := cat("/app/src/a.txt"); return ok && got == "two", got })
-	os.Remove(filepath.Join(dir, "src", "b.txt"))
+	hosttest.Remove(t, filepath.Join(dir, "src", "b.txt"))
 	waitUntil(t, 20*time.Second, "b.txt removed", func() (bool, string) { ok, got := cat("/app/src/b.txt"); return !ok, got })
 	projectFile(t, dir, "v", "2\n")
 	waitUntil(t, 120*time.Second, "the rebuilt container", func() (bool, string) {
