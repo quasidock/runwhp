@@ -43,6 +43,8 @@ jobs:
         run: |
           GOOS=windows go vet ./...
           GOOS=windows go vet -tags compose ./cmd/runwhp
+      - name: Vet FreeBSD's init
+        run: GOOS=freebsd go vet ./guest/init-freebsd ./internal/guestproc
       # What needs Windows's own packages is left out.
       - name: Vet and test on Linux
         run: |

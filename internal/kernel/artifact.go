@@ -114,7 +114,9 @@ func (a *Artifact) Digest() (v1.Hash, error) {
 }
 
 // Push uploads the artifact's blobs and then its manifest under tag.
-func Push(tag name.Tag, a *Artifact, options ...remote.Option) (v1.Hash, error) {
+func Push(tag name.Tag, a interface {
+	Manifest() ([]byte, []v1.Layer, error)
+}, options ...remote.Option) (v1.Hash, error) {
 	raw, blobs, err := a.Manifest()
 	if err != nil {
 		return v1.Hash{}, err

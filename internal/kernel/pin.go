@@ -24,6 +24,15 @@ var Default = Pin{
 	Digest:     "sha256:be0507945364e443b0a577f51f848694025b7eccbc9af3ee3f90102f6482a833",
 }
 
+// FreeBSDDefault is the FreeBSD kernel and rescue program FreeBSD containers'
+// guests boot, unless FreeBSDEnv names others. "FreeBSD's kernel" in
+// README.md describes how to publish a new release and move this to it.
+var FreeBSDDefault = Pin{
+	Repository: "ghcr.io/quasidock/runwhp-freebsd",
+	Tag:        "15.2-1",
+	Digest:     "sha256:649122d66efe80cd375dd841f3eacb38ba62a940eba43a576b7fc66d95ff1be7",
+}
+
 func (p Pin) String() string { return p.Tag }
 
 // Reference is where the pinned build is fetched from.

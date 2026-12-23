@@ -22,6 +22,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/quasidock/runwhp/internal/boot"
 )
@@ -105,22 +106,26 @@ func (s *Store) Ensure(ctx context.Context, p Pin, allowFetch bool) (string, err
 	if err != nil {
 		return "", fmt.Errorf("pulling kernel %s: %w", p, err)
 	}
-	// A download cut short, as a CDN resetting the connection cuts one, is
-	// tried again, as Docker's daemon tries a layer's again.
-	for try := 1; ; try++ {
-		err = s.store(blob, layer, dst)
-		var cut errDownload
-		if err == nil || !errors.As(err, &cut) || try == fetchTries || ctx.Err() != nil {
-			break
-		}
-		s.progressf("  %.19s  %v; trying again", layer.Digest, cut.error)
-		time.Sleep(time.Duration(try) * time.Second)
-	}
-	if err != nil {
+	if err := s.retry(ctx, layer, func() error { return s.store(blob, layer, dst) }); err != nil {
 		return "", fmt.Errorf("pulling kernel %s: %w", p, err)
 	}
 	s.progressf("pulled kernel %s (%s)", p, p.Digest)
 	return dst, nil
+}
+
+// retry calls store, which downloads layer, and again for a download cut
+// short, as a CDN resetting the connection cuts one, as Docker's daemon
+// tries a layer's again.
+func (s *Store) retry(ctx context.Context, layer v1.Descriptor, store func() error) error {
+	for try := 1; ; try++ {
+		err := store()
+		var cut errDownload
+		if err == nil || !errors.As(err, &cut) || try == fetchTries || ctx.Err() != nil {
+			return err
+		}
+		s.progressf("  %.19s  %v; trying again", layer.Digest, cut.error)
+		time.Sleep(time.Duration(try) * time.Second)
+	}
 }
 
 // fetchTries is how many times a kernel's download is tried.
@@ -142,24 +147,41 @@ func bzImageLayer(manifest []byte) (v1.Descriptor, error) {
 	if m.ArtifactType != ArtifactType {
 		return v1.Descriptor{}, fmt.Errorf("not a runwhp kernel (artifact type %q)", m.ArtifactType)
 	}
+	return onlyLayer(&m, MediaBzImage, "bzImage", maxBzImage)
+}
+
+// onlyLayer is a manifest's one layer of a media type, which holds what,
+// of at most most bytes.
+func onlyLayer(m *v1.Manifest, media types.MediaType, what string, most int64) (v1.Descriptor, error) {
 	var found []v1.Descriptor
 	for _, l := range m.Layers {
-		if l.MediaType == MediaBzImage {
+		if l.MediaType == media {
 			found = append(found, l)
 		}
 	}
 	if len(found) != 1 {
-		return v1.Descriptor{}, fmt.Errorf("artifact has %d bzImage layers, not one", len(found))
+		return v1.Descriptor{}, fmt.Errorf("artifact has %d %s layers, not one", len(found), what)
 	}
 	l := found[0]
-	if l.Size <= 0 || l.Size > maxBzImage || l.Digest.Algorithm != "sha256" {
-		return v1.Descriptor{}, fmt.Errorf("unacceptable bzImage layer (%d bytes, %s)", l.Size, l.Digest)
+	if l.Size <= 0 || l.Size > most || l.Digest.Algorithm != "sha256" {
+		return v1.Descriptor{}, fmt.Errorf("unacceptable %s layer (%d bytes, %s)", what, l.Size, l.Digest)
 	}
 	return l, nil
 }
 
 // store downloads a bzImage, checks it, and moves it into place.
 func (s *Store) store(blob v1.Layer, want v1.Descriptor, dst string) error {
+	return s.save(blob, want, dst, func(data []byte) ([]byte, error) {
+		if _, err := boot.ParseKernel(data); err != nil {
+			return nil, fmt.Errorf("bzImage: %w", err)
+		}
+		return data, nil
+	})
+}
+
+// save downloads a layer, checks it, and moves what unpack makes of it into
+// place.
+func (s *Store) save(blob v1.Layer, want v1.Descriptor, dst string, unpack func([]byte) ([]byte, error)) error {
 	rc, err := blob.Compressed()
 	if err != nil {
 		return errDownload{err}
@@ -171,10 +193,10 @@ func (s *Store) store(blob v1.Layer, want v1.Descriptor, dst string) error {
 	}
 	sum := sha256.Sum256(data)
 	if int64(len(data)) != want.Size || hex.EncodeToString(sum[:]) != want.Digest.Hex {
-		return fmt.Errorf("bzImage does not match its digest %s", want.Digest)
+		return fmt.Errorf("%s does not match its digest %s", filepath.Base(dst), want.Digest)
 	}
-	if _, err := boot.ParseKernel(data); err != nil {
-		return fmt.Errorf("bzImage: %w", err)
+	if data, err = unpack(data); err != nil {
+		return err
 	}
 
 	tmpDir := filepath.Join(s.Root, "tmp")
