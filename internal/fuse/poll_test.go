@@ -2,6 +2,7 @@ package fuse
 
 import (
 	"io"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -58,7 +59,8 @@ func memoryPipes(t *testing.T) (client, server *shmstream.Stream) {
 }
 
 // TestPoll has several vCPUs send requests at once and look for the
-// replies: each gets its own, and most find it by looking.
+// replies: each gets its own, and most find it by looking, if the server
+// has a processor while they all look.
 func TestPoll(t *testing.T) {
 	fs := &movingFS{lockFS: newLockFS(), writes: map[int64]int{}}
 	client, server := memoryPipes(t)
@@ -96,8 +98,16 @@ func TestPoll(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if n := found.Load(); n < vcpus*each/2 {
-		t.Errorf("%d of %d replies were found by looking", n, vcpus*each)
+	// With as few processors as a CI runner's two, those that look keep the
+	// server from its work, and give up.
+	least := int32(0)
+	if runtime.GOMAXPROCS(0) >= 2*vcpus {
+		least = vcpus * each / 2
+	}
+	n := found.Load()
+	t.Logf("%d of %d replies were found by looking", n, vcpus*each)
+	if n < least {
+		t.Errorf("fewer than %d", least)
 	}
 	f.Close()
 	select {

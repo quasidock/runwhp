@@ -5857,8 +5857,9 @@ were left out.
   their rings, MMIO instructions, PCI and the IOAPIC, FUSE and its stream,
   shared memory, frames, links, messages, and operations in a share beside
   junctions. `test/fuzz.sh` runs them, and so does the new `test` workflow
-  each night, which vets and tests what builds on Linux on each push. The
-  workflow's commands were tried in WSL; it has not run on GitHub yet.
+  each night, which vets and tests what builds on Linux on each push. Its
+  first run failed in TestPoll, which counted on more processors than a
+  runner has.
 - **A record of a stall.** The runwhp of a container in the background, and
   a volume's server, log what each vCPU, device and goroutine is doing when
   a vCPU, a disk or a share is stuck, or the host gives it no processor.
