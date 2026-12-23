@@ -440,6 +440,9 @@ func setUpNetwork(arg string) (int, error) {
 	if err := configure("lo0", netip.MustParsePrefix("127.0.0.1/8"), 0); err != nil {
 		return 0, err
 	}
+	if err := widenTCP(); err != nil {
+		return 0, err
+	}
 	if h.Interface != "" {
 		a, err := netip.ParsePrefix(h.Address)
 		if err != nil {

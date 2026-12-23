@@ -199,6 +199,21 @@ func mask(bits int) netip.Addr {
 	return netip.AddrFrom4([4]byte(net.CIDRMask(bits, 32)))
 }
 
+// tcpBuffer is what a TCP connection's buffers start at. FreeBSD's 64 KiB
+// are one frame of an interface with runwhp's MTU: the sender then waits for
+// an acknowledgment after each, which may come 40 ms later.
+const tcpBuffer = 256 << 10
+
+// widenTCP sets that for the calling process's network stack.
+func widenTCP() error {
+	for _, name := range []string{"net.inet.tcp.recvspace", "net.inet.tcp.sendspace"} {
+		if err := sysctlSet(name, int32Bytes(tcpBuffer)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // configure gives interface name an address, if a is valid, and an MTU, if
 // mtu is set, and brings it up.
 func configure(name string, a netip.Prefix, mtu int) error {

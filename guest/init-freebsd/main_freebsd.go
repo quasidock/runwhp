@@ -115,6 +115,9 @@ func start(ctl *controller) (guestspec.Status, error) {
 	if err != nil {
 		return none, fmt.Errorf("the control link: %w", err)
 	}
+	if err := widenTCP(); err != nil {
+		return none, err
+	}
 	if err := configure(link, netip.MustParsePrefix(guestspec.LinkGuest), guestspec.LinkMTU); err != nil {
 		return none, fmt.Errorf("the control link: %w", err)
 	}
