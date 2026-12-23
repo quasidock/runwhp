@@ -9,11 +9,12 @@ import "sync"
 // spec wants one, no capability for reaching the registers through
 // configuration space, which Linux does not use.
 
-// PCIWindowSize is the size of a function's BAR 0, its only one.
+// PCIWindowSize is the size of a function's registers: its BAR 0, or with
+// PCIOptions.TableBAR its two BARs, half of it each, one after the other.
 const PCIWindowSize = 0x4000
 
-// What lies where in BAR 0. The MSI-X table and its pending bits have pages
-// of their own.
+// What lies where in the window. The MSI-X table and its pending bits have
+// pages of their own, which with PCIOptions.TableBAR are BAR 1.
 const (
 	barCommon  = 0x0000
 	barISR     = 0x0100
@@ -32,6 +33,7 @@ const (
 	pciStatus        = 0x06
 	pciHeaderType    = 0x0e
 	pciBAR0          = 0x10
+	pciBAR1          = 0x14
 	pciSubsystem     = 0x2c
 	pciCapPointer    = 0x34
 	pciInterruptLine = 0x3c
@@ -92,6 +94,7 @@ type PCI struct {
 	mu      sync.Mutex // guards cfg, bar and retired
 	cfg     []byte     // its configuration space, a page that the guest reads itself
 	bar     uint32
+	split   bool // PCIOptions.TableBAR
 	move    func(from, to uint32) bool
 	retired bool
 }
@@ -104,6 +107,11 @@ type PCIOptions struct {
 	// BAR is the guest address of BAR 0, a multiple of PCIWindowSize, until
 	// the guest moves it.
 	BAR uint32
+	// TableBAR puts the MSI-X table in a BAR of its own, for a driver that
+	// takes each BAR for one use alone, as FreeBSD's does. The registers
+	// then stay where they are: Linux, which finds devices as it runs,
+	// could move the two apart.
+	TableBAR bool
 	// Multi says that the slot has more functions than this one.
 	Multi bool
 	// Config is the function's configuration space, PCIConfigSize zeros.
@@ -126,7 +134,7 @@ func NewPCI(dev Device, mem Memory, o PCIOptions) *PCI {
 	if v, ok := dev.(VectorDevice); ok && v.QueueVectors() {
 		vectors = 1 + n
 	}
-	p := &PCI{bar: o.BAR, cfg: o.Config, logf: o.Logf, move: o.Move, configVector: noVector, vectors: make([]uint16, n), msix: newMSIX(vectors, o.Deliver)}
+	p := &PCI{bar: o.BAR, split: o.TableBAR, cfg: o.Config, logf: o.Logf, move: o.Move, configVector: noVector, vectors: make([]uint16, n), msix: newMSIX(vectors, o.Deliver)}
 	for i := range p.vectors {
 		p.vectors[i] = noVector
 	}
@@ -153,9 +161,14 @@ func NewPCI(dev Device, mem Memory, o PCIOptions) *PCI {
 	c[pciCapPointer] = cfgMSIX
 
 	c[cfgMSIX], c[cfgMSIX+1] = pciCapMSIX, cfgCommon
-	le.PutUint16(c[cfgMSIX+2:], uint16(p.msix.size()-1)) // the table's size, less one
-	le.PutUint32(c[cfgMSIX+4:], barTable)                // in BAR 0
-	le.PutUint32(c[cfgMSIX+8:], barPending)
+	le.PutUint16(c[cfgMSIX+2:], uint16(p.msix.size()-1))   // the table's size, less one
+	table, pending := uint32(barTable), uint32(barPending) // in BAR 0
+	if o.TableBAR {
+		le.PutUint32(c[pciBAR1:], o.BAR+barTable)
+		table, pending = 0|1, (barPending-barTable)|1 // in BAR 1
+	}
+	le.PutUint32(c[cfgMSIX+4:], table)
+	le.PutUint32(c[cfgMSIX+8:], pending)
 	structure := func(at, next, length int, kind byte, off, size uint32) {
 		c[at], c[at+1], c[at+2], c[at+3] = pciCapVendor, byte(next), byte(length), kind
 		le.PutUint32(c[at+8:], off) // c[at+4], the BAR, is 0
@@ -248,7 +261,21 @@ func (p *PCI) ConfigWrite(off, size int, val uint32) {
 			c[at] = c[at]&^(0xc0) | b&0xc0
 		}
 	}
-	if off == pciBAR0 && size == 4 {
+	switch {
+	case p.split && (off == pciBAR0 || off == pciBAR1) && size == 4:
+		at := p.bar
+		if off == pciBAR1 {
+			at += barTable
+		}
+		switch val {
+		case ^uint32(0):
+			at = ^uint32(PCIWindowSize/2 - 1) // how large it is
+		case at:
+		default:
+			p.logf("the guest moves BAR %d of virtio device %d to %#x: refused", (off-pciBAR0)/4, p.t.dev.DeviceID(), val)
+		}
+		le.PutUint32(c[off:], at)
+	case off == pciBAR0 && size == 4:
 		switch val {
 		case ^uint32(0):
 			val = ^uint32(PCIWindowSize - 1) // how large it is
@@ -267,7 +294,7 @@ func (p *PCI) ConfigWrite(off, size int, val uint32) {
 	p.msix.control(control&msixEnable != 0, control&msixMask != 0)
 }
 
-// Read serves a read of size bytes at off in BAR 0.
+// Read serves a read of size bytes at off in the function's window.
 func (p *PCI) Read(off uint64, size int) uint64 {
 	switch {
 	case off >= barPending:
@@ -289,7 +316,7 @@ func (p *PCI) Read(off uint64, size int) uint64 {
 	return p.readCommon(off)
 }
 
-// Write serves a write of size bytes at off in BAR 0.
+// Write serves a write of size bytes at off in the function's window.
 func (p *PCI) Write(off uint64, size int, val uint64) {
 	switch {
 	case off >= barPending:

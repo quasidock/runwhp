@@ -3,6 +3,8 @@ package vm
 import (
 	"sync"
 	"testing"
+
+	"github.com/quasidock/runwhp/internal/boot"
 )
 
 type delivery struct{ mode, destMode, dest, vector uint32 }
@@ -82,5 +84,15 @@ func TestIOAPICConcurrentPulses(t *testing.T) {
 	wg.Wait()
 	if n := len(deliveries()); n != 8000 || a.deliveredCount() != 8000 {
 		t.Errorf("%d deliveries, %d counted; want 8000", n, a.deliveredCount())
+	}
+}
+
+// TestIOAPICID checks that the I/O APIC reads as having the ID the MADT
+// gives it.
+func TestIOAPICID(t *testing.T) {
+	a, _ := testIOAPIC()
+	a.write(0, 0)
+	if id := a.read(0x10) >> 24; id != boot.IOAPICID {
+		t.Errorf("its ID is %d, and the MADT's %d", id, boot.IOAPICID)
 	}
 }

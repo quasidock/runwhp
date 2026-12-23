@@ -66,6 +66,8 @@ type pciBus struct {
 	mem     virtio.Memory
 	deliver func(addr uint64, data uint32)
 	logf    func(string, ...any)
+	// tableBAR is virtio.PCIOptions.TableBAR, for every function.
+	tableBAR bool
 	// retiredInterrupts counts what functions taken off the bus sent.
 	retiredInterrupts atomic.Uint64
 }
@@ -91,14 +93,23 @@ func pciConfigBytes(n int) int {
 
 // newPCIBus puts devices on a bus whose configuration space is config, all
 // of it for a bus that takes devices while the guest runs, or
-// pciConfigBytes of it for one that never does. request delivers an
-// interrupt to the local APICs.
-func newPCIBus(devices []virtio.Device, mem virtio.Memory, config []byte, request func(deliveryMode, destMode, destination, vector uint32) error, logf func(string, ...any)) *pciBus {
-	b := &pciBus{config: config, mem: mem, logf: logf}
+// pciConfigBytes of it for one that never does. freebsd lays the bus out for
+// FreeBSD's drivers. request delivers an interrupt to the local APICs.
+func newPCIBus(devices []virtio.Device, mem virtio.Memory, config []byte, freebsd bool, request func(deliveryMode, destMode, destination, vector uint32) error, logf func(string, ...any)) *pciBus {
+	b := &pciBus{config: config, mem: mem, tableBAR: freebsd, logf: logf}
 	for i := range config {
 		config[i] = 0xff // what a function that is not there reads as
 	}
-	copy(b.page(0), hostBridge[:])
+	bridge := b.page(0)
+	copy(bridge, hostBridge[:])
+	if freebsd {
+		// FreeBSD uses MSI only below a chipset it knows for PCI Express,
+		// by its bridge's capability: version 2, a root complex's
+		// integrated endpoint.
+		bridge[0x06] = 0x10 // status: there are capabilities
+		bridge[0x34] = 0x40
+		copy(bridge[0x40:], []byte{0x10, 0x00, 0x92, 0x00})
+	}
 	b.deliver = func(addr uint64, data uint32) {
 		mode, destMode, dest, vector := decodeMSI(addr, data)
 		if err := request(mode, destMode, dest, vector); err != nil {
@@ -126,12 +137,13 @@ func (b *pciBus) page(i int) []byte {
 // guest moves them.
 func (b *pciBus) function0(d virtio.Device, i int, multi bool) *virtio.PCI {
 	return virtio.NewPCI(d, b.mem, virtio.PCIOptions{
-		BAR:     uint32(pciBARs + i*virtio.PCIWindowSize),
-		Multi:   multi,
-		Config:  b.page(pciFunctions + i),
-		Deliver: b.deliver,
-		Move:    b.move,
-		Logf:    b.logf,
+		BAR:      uint32(pciBARs + i*virtio.PCIWindowSize),
+		TableBAR: b.tableBAR,
+		Multi:    multi,
+		Config:   b.page(pciFunctions + i),
+		Deliver:  b.deliver,
+		Move:     b.move,
+		Logf:     b.logf,
 	})
 }
 
@@ -188,11 +200,12 @@ func (b *pciBus) add(d virtio.Device) (*virtio.PCI, PCIAddress, error) {
 		return nil, PCIAddress{}, errors.New("the guest's PCI bus has no free window for registers")
 	}
 	f := virtio.NewPCI(d, b.mem, virtio.PCIOptions{
-		BAR:     uint32(pciBARs + w*virtio.PCIWindowSize),
-		Config:  b.page(pciFunctions + i),
-		Deliver: b.deliver,
-		Move:    b.move,
-		Logf:    b.logf,
+		BAR:      uint32(pciBARs + w*virtio.PCIWindowSize),
+		TableBAR: b.tableBAR,
+		Config:   b.page(pciFunctions + i),
+		Deliver:  b.deliver,
+		Move:     b.move,
+		Logf:     b.logf,
 	})
 	v := old.clone(max(len(old.windows), w+1))
 	v.functions[i], v.windows[w] = f, f

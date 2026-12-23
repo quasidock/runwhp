@@ -22,6 +22,21 @@ const (
 	edx
 )
 
+// cpuidClocks tells the guest the frequencies of the TSC and of the local
+// APIC's timer in leaf 0x40000010, as VMware and KVM do, where Hyper-V has
+// MSRs for them. FreeBSD reads the leaf from any hypervisor whose leaves
+// reach so far, and otherwise measures both, which takes it 0.15 s.
+func cpuidClocks(tscHz, apicHz uint64) []cpuidResult {
+	const leaves, clocks, full = 0x40000000, 0x40000010, 0xffffffff
+	if tscHz == 0 || apicHz == 0 {
+		return nil
+	}
+	return []cpuidResult{
+		{Function: leaves, Output: [4]uint32{clocks}, Mask: [4]uint32{full}},
+		{Function: clocks, Output: [4]uint32{uint32(tscHz / 1000), uint32(apicHz / 1000)}, Mask: [4]uint32{full, full, full, full}},
+	}
+}
+
 // cpuidTopology describes n vCPUs, whose APIC ids are 0 to n-1, as one
 // package of n cores with one thread each, all sharing the last-level cache.
 //

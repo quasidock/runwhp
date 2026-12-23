@@ -66,3 +66,18 @@ func TestCPUIDTopology(t *testing.T) {
 		}
 	}
 }
+
+// TestCPUIDClocks checks the leaf FreeBSD reads the clocks' frequencies
+// from, in kHz, and that it can find it.
+func TestCPUIDClocks(t *testing.T) {
+	got := map[uint32][4]uint32{}
+	for _, r := range cpuidClocks(1796567000, 200000000) {
+		got[r.Function] = r.Output
+	}
+	if got[0x40000000][eax] < 0x40000010 || got[0x40000010][eax] != 1796567 || got[0x40000010][ebx] != 200000 {
+		t.Errorf("the leaves are %x", got)
+	}
+	if len(cpuidClocks(0, 200000000)) != 0 || len(cpuidClocks(1796567000, 0)) != 0 {
+		t.Error("a frequency not known is given")
+	}
+}

@@ -178,7 +178,11 @@ func (n *Net) NumQueues() int   { return 2 }
 func (n *Net) ParallelQueues() {}
 
 func (n *Net) Features() uint64 {
-	return FeatVersion1 | netFeatCsum | netFeatGuestCsum | netFeatMAC | netFeatMTU | netFeatMrgRxbuf
+	f := uint64(FeatVersion1 | netFeatCsum | netFeatGuestCsum | netFeatMAC | netFeatMrgRxbuf)
+	if n.MTU != 0 {
+		f |= netFeatMTU
+	}
+	return f
 }
 
 // GuestChecksums reports whether the guest's driver takes frames whose

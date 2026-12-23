@@ -33,6 +33,9 @@ const (
 
 	IOAPICBase = 0xfec00000
 	LAPICBase  = 0xfee00000
+	// IOAPICID is the I/O APIC's ID, which the MADT gives and its register
+	// must read as.
+	IOAPICID = 1
 
 	// HighMemoryBase is where guest RAM resumes above the 32-bit hole that
 	// holds the devices.

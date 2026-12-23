@@ -286,3 +286,43 @@ func TestConfigChanged(t *testing.T) {
 		t.Errorf("sent %v without a vector", got)
 	}
 }
+
+// TestPCITableBAR checks the function FreeBSD's driver gets, whose MSI-X
+// table is a BAR of its own, and that neither BAR moves.
+func TestPCITableBAR(t *testing.T) {
+	const at = 0xd0004000
+	p := NewPCI(&Blk{}, nil, PCIOptions{BAR: at, TableBAR: true, Config: make([]byte, PCIConfigSize), Deliver: func(uint64, uint32) {},
+		Move: func(from, to uint32) bool { t.Errorf("asked to move from %#x to %#x", from, to); return true }, Logf: t.Logf})
+	if b0, b1 := p.ConfigRead(pciBAR0, 4), p.ConfigRead(pciBAR1, 4); b0 != at || b1 != at+PCIWindowSize/2 {
+		t.Errorf("the BARs are at %#x and %#x", b0, b1)
+	}
+	table, pending := p.ConfigRead(cfgMSIX+4, 4), p.ConfigRead(cfgMSIX+8, 4)
+	if table&7 != 1 || pending&7 != 1 || table&^7+PCIWindowSize/2 != barTable || pending&^7+PCIWindowSize/2 != barPending {
+		t.Errorf("the MSI-X table is at %#x and its pending bits at %#x", table, pending)
+	}
+	for off := pciBAR0; off <= pciBAR1; off += 4 {
+		was := p.ConfigRead(off, 4)
+		p.ConfigWrite(off, 4, 0xffffffff)
+		if got := p.ConfigRead(off, 4); got != 0xffffffff-(PCIWindowSize/2-1) {
+			t.Errorf("BAR %d says its size is %#x", (off-pciBAR0)/4, got)
+		}
+		p.ConfigWrite(off, 4, 0xc0000000)
+		if got := p.ConfigRead(off, 4); got != was {
+			t.Errorf("BAR %d moved to %#x", (off-pciBAR0)/4, got)
+		}
+	}
+	// The table is in the second half of the function's window.
+	p.Write(barTable, 4, 0xfee01000)
+	if got := p.Read(barTable, 4); got != 0xfee01000 {
+		t.Errorf("the table reads %#x", got)
+	}
+}
+
+func TestNetMTUFeature(t *testing.T) {
+	if (&Net{}).Features()&netFeatMTU != 0 {
+		t.Error("a device with no MTU offers one")
+	}
+	if (&Net{MTU: 1500}).Features()&netFeatMTU == 0 {
+		t.Error("a device with an MTU does not offer it")
+	}
+}

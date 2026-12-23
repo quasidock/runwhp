@@ -534,7 +534,7 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	if err := whp.CommitMemory(configAt, size); err != nil {
 		return result, err
 	}
-	m.pci = newPCIBus(cfg.Devices, m, config, part.RequestInterrupt, m.logf)
+	m.pci = newPCIBus(cfg.Devices, m, config, cfg.Kernel.IsPVH(), part.RequestInterrupt, m.logf)
 	if err := part.MapGpa(configAt, pciECAM, size, whp.MapRead); err != nil {
 		return result, err
 	}
@@ -548,7 +548,7 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 		cfg.Probe.attach(m)
 		defer cfg.Probe.attach(nil) // before the resources are freed, by Run or not
 	}
-	apicIDs, err := m.prepareCPUs()
+	apicIDs, err := m.prepareCPUs(tscHz, apicHz)
 	if err != nil {
 		return result, err
 	}
@@ -1004,14 +1004,19 @@ const mtrrDefTypeWB = 1<<11 | 6
 // prepareCPUs describes the vCPUs' topology in CPUID, holds every
 // application processor until the boot processor starts it with INIT and
 // SIPI, and returns each vCPU's local APIC id for the MADT. WHP takes CPUID
-// results for a VP only once it exists, so this runs after CreateVP.
-func (m *machine) prepareCPUs() ([]uint32, error) {
-	var topology []whp.CpuidResult2
-	for _, r := range cpuidTopology(len(m.cpus)) {
-		topology = append(topology, whp.CpuidResult2(r))
+// results for a VP only once it exists, so this runs after CreateVP. tscHz
+// and apicHz are the clocks' frequencies, 0 if they are not known.
+func (m *machine) prepareCPUs(tscHz, apicHz uint64) ([]uint32, error) {
+	described := cpuidTopology(len(m.cpus))
+	if m.cfg.Kernel.IsPVH() {
+		described = append(described, cpuidClocks(tscHz, apicHz)...)
 	}
-	if err := m.part.SetCpuidResults(topology); err != nil {
-		return nil, fmt.Errorf("describing the processor topology: %w", err)
+	var results []whp.CpuidResult2
+	for _, r := range described {
+		results = append(results, whp.CpuidResult2(r))
+	}
+	if err := m.part.SetCpuidResults(results); err != nil {
+		return nil, fmt.Errorf("describing the processors: %w", err)
 	}
 	var ids []uint32
 	for _, v := range m.cpus {
@@ -1226,6 +1231,11 @@ func (m *machine) portIn(port uint16) uint32 {
 		return uint32(m.rtcRead())
 	case port == boot.SleepStatusPort:
 		return boot.SleepWakeStatus
+	case port == boot.ResetPort && m.cfg.Kernel.IsPVH():
+		// The i8042's status too: FreeBSD, which asks no table whether
+		// there is one, takes 0xff for one that is busy, and reads it
+		// 65,535 times, 0.3 s, before it gives up.
+		return 0
 	}
 	return 0xffffffff // nothing there: PIC, PIT, PCI and i8042 all read as absent
 }

@@ -65,7 +65,9 @@ func (u *uart) write(reg uint16, val byte) {
 			u.dll = val
 			return
 		}
-		u.emit(val)
+		if u.mcr&0x10 == 0 { // in loopback mode, as a driver tests the port, nothing goes out
+			u.emit(val)
+		}
 		if u.ier&0x02 != 0 { // the byte is sent at once, so the transmitter is empty again
 			u.iir = 0x02
 			u.raise()

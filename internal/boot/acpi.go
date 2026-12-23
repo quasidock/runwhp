@@ -84,7 +84,7 @@ func writeACPI(dst []byte, base uint64, devices []Device, apicIDs []uint32) (uin
 	}
 	io := madt[8+8*len(apicIDs):]
 	io[0], io[1] = 1, 12 // I/O APIC entry
-	io[2] = 1            // I/O APIC id
+	io[2] = IOAPICID
 	le.PutUint32(io[4:], IOAPICBase)
 	le.PutUint32(io[8:], 0) // first global system interrupt
 	madtAt := place(sdt("APIC", 5, madt))

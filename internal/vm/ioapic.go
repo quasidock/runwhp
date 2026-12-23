@@ -1,6 +1,10 @@
 package vm
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/quasidock/runwhp/internal/boot"
+)
 
 // ioapicPins is the number of interrupt lines the emulated I/O APIC has.
 // Line 4 is the serial port, the only device that has one: the others are on
@@ -23,7 +27,7 @@ type ioapic struct {
 }
 
 func newIOAPIC(deliver func(deliveryMode, destMode, destination, vector uint32) error, logf func(string, ...any)) *ioapic {
-	a := &ioapic{deliver: deliver, logf: logf}
+	a := &ioapic{deliver: deliver, logf: logf, id: boot.IOAPICID}
 	for i := range a.redir {
 		a.redir[i] = 1 << 16 // masked until the guest programs it
 	}

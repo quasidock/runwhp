@@ -35,7 +35,7 @@ func testBusSized(t testing.TB, n, config int) (*pciBus, func() []delivery) {
 	}
 	var mu sync.Mutex
 	var got []delivery
-	b := newPCIBus(devices, noMem{}, make([]byte, config), func(mode, destMode, dest, vector uint32) error {
+	b := newPCIBus(devices, noMem{}, make([]byte, config), false, func(mode, destMode, dest, vector uint32) error {
 		mu.Lock()
 		defer mu.Unlock()
 		got = append(got, delivery{mode, destMode, dest, vector})
@@ -368,4 +368,20 @@ func FuzzPCI(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestFreeBSDBus checks what FreeBSD looks for: a host bridge that is PCI
+// Express, without which it uses no MSI, and functions with two BARs.
+func TestFreeBSDBus(t *testing.T) {
+	for _, freebsd := range []bool{false, true} {
+		b := newPCIBus([]virtio.Device{&virtio.Blk{}}, noMem{}, make([]byte, pciConfigBytes(1)), freebsd, nil, t.Logf)
+		found := false
+		if b.configRead(0x06, 2)&0x10 != 0 {
+			found = b.configRead(b.configRead(0x34, 1), 1) == 0x10
+		}
+		second := b.configRead(pciFunctions*virtio.PCIConfigSize+0x14, 4) != 0
+		if found != freebsd || second != freebsd {
+			t.Errorf("for FreeBSD %v: PCI Express %v, a second BAR %v", freebsd, found, second)
+		}
+	}
 }
