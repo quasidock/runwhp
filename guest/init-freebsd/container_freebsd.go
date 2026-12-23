@@ -1,0 +1,547 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/quasidock/runwhp/internal/guestproc"
+	"github.com/quasidock/runwhp/internal/guestspec"
+)
+
+const (
+	// root is where the container's root is mounted.
+	root = "/c"
+	// rescueDir is where the rescue disk is.
+	rescueDir = "/r"
+	// volumesDir is where the volumes' disks are, each at its number, on a
+	// tmpfs.
+	volumesDir = "/v"
+
+	// clockWait bounds how long the process waits for the host's time.
+	clockWait = 500 * time.Millisecond
+)
+
+// mounted are the mount points to unmount as init ends, in order.
+var mounted []string
+
+func mountAt(fs, from, dir string, flags int, more ...param) error {
+	if err := mount(fs, from, dir, flags, more...); err != nil {
+		return err
+	}
+	mounted = append(mounted, dir)
+	return nil
+}
+
+// unmountAll unmounts what init mounted, last first, which writes what is
+// left to write and marks each file system clean. What is still in use as
+// the last processes go is waited for, and then taken from them.
+func unmountAll() {
+	for _, dir := range slices.Backward(mounted) {
+		err := unix.Unmount(dir, 0)
+		for deadline := time.Now().Add(2 * time.Second); isBusy(err) && time.Now().Before(deadline); {
+			time.Sleep(2 * time.Millisecond)
+			err = unix.Unmount(dir, 0)
+		}
+		if err != nil {
+			debugf("unmounting %s: %v; by force", dir, err)
+			err = unix.Unmount(dir, mntForce)
+		}
+		if err != nil {
+			logf("unmounting %s: %v", dir, err)
+		}
+	}
+	mounted = nil
+}
+
+// prepareDisks has the rescue program make and check the file systems the
+// host asks for.
+func prepareDisks(spec *guestspec.Spec, devs map[string]string) error {
+	b := spec.FreeBSD
+	if b == nil || len(b.Format)+len(b.Check) == 0 {
+		return nil
+	}
+	dev := devs[guestspec.RescueSerial]
+	if dev == "" {
+		return errors.New("there is no rescue disk")
+	}
+	if err := mountAt("cd9660", dev, rescueDir, mntReadOnly); err != nil {
+		return err
+	}
+	for _, s := range b.Format {
+		// Soft updates, with no journal: a file system that was never
+		// unmounted then still mounts, with nothing lost but the space of
+		// files being removed.
+		if err := rescue("newfs", "-U", "-n", devs[s]); err != nil {
+			return fmt.Errorf("making a file system on disk %s: %w", s, err)
+		}
+	}
+	for _, s := range b.Check {
+		if err := rescue("fsck_ffs", "-p", devs[s]); err != nil {
+			logf("%v; checking it in full", err)
+			if err := rescue("fsck_ffs", "-y", devs[s]); err != nil {
+				return fmt.Errorf("checking the file system on disk %s: %w", s, err)
+			}
+		}
+	}
+	debugf("disks made: %v, checked: %v", b.Format, b.Check)
+	return nil
+}
+
+// rescue runs one of the rescue program's commands, which it knows by the
+// name it is started with.
+func rescue(name string, args ...string) error {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	_, done, err := children.Start(func() (int, error) {
+		return syscall.ForkExec(filepath.Join(rescueDir, guestspec.RescueFile), append([]string{name}, args...),
+			&syscall.ProcAttr{Files: []uintptr{0, w.Fd(), w.Fd()}, Env: []string{"PATH=/"}})
+	})
+	w.Close()
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	out, _ := io.ReadAll(io.LimitReader(r, 64<<10))
+	if code := guestproc.ExitCode(<-done); code != 0 {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		return fmt.Errorf("%s %s exited with %d: %s", name, strings.Join(args, " "), code, strings.Join(lines[max(len(lines)-5, 0):], "; "))
+	}
+	return nil
+}
+
+// inRoot is where path p of the container is.
+func inRoot(p string) (string, error) { return guestproc.Resolve(root, p) }
+
+// makeDir makes directory p of the container, and those above it, and
+// returns where it is.
+func makeDir(p string) (string, error) {
+	at := "/"
+	host := root
+	for _, name := range strings.Split(strings.Trim(path.Clean("/"+p), "/"), "/") {
+		if name == "" {
+			break
+		}
+		at = path.Join(at, name)
+		var err error
+		if host, err = inRoot(at); err != nil {
+			return "", err
+		}
+		if err := os.Mkdir(host, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return host, nil
+}
+
+// runContainer makes the container and runs its process.
+func runContainer(spec *guestspec.Spec, devs map[string]string, ctl *controller) (guestspec.Status, error) {
+	var none guestspec.Status
+	if len(spec.Args) == 0 {
+		return none, fail(guestspec.ExitRuntime, "no command specified")
+	}
+	// The streams, while the container is made: each is a round trip.
+	want := []string{guestspec.PortStdout, guestspec.PortStderr}
+	if spec.Stdin {
+		want = append(want, guestspec.PortStdin)
+	}
+	streams := map[string]*os.File{}
+	streamsErr := make(chan error, 1)
+	go func() {
+		for _, name := range want {
+			f, err := openStream(name)
+			if err != nil {
+				streamsErr <- err
+				return
+			}
+			streams[name] = f
+		}
+		streamsErr <- nil
+	}()
+
+	if err := mountRoot(spec, devs); err != nil {
+		return none, err
+	}
+	if err := writeEtc(spec); err != nil {
+		return none, err
+	}
+	jid, err := makeJail(spec)
+	if err != nil {
+		return none, err
+	}
+	ctl.mu.Lock()
+	ctl.jail = jid
+	ctl.mu.Unlock()
+	debugf("the container's jail is %d", jid)
+	if err := <-streamsErr; err != nil {
+		return none, err
+	}
+	status, err := runProcess(spec, jid, streams, ctl)
+	// The jail ends with its first process, as a container does, or without
+	// one: it holds the root it is in.
+	if rerr := jailRemove(jid); rerr != nil && !errors.Is(rerr, unix.EINVAL) {
+		logf("removing the container's jail: %v", rerr)
+	}
+	for _, name := range want[:2] {
+		finish(streams[name])
+	}
+	debugf("the output has reached the host")
+	return status, err
+}
+
+// mountRoot mounts the container's root, its /dev, its volumes and its
+// tmpfs mounts.
+func mountRoot(spec *guestspec.Spec, devs map[string]string) error {
+	dev := devs[guestspec.RootSerial]
+	if dev == "" {
+		return errors.New("there is no root disk")
+	}
+	flags := mntNoAtime
+	if !spec.KeepLayer {
+		flags |= mntAsync // thrown away after the run
+	}
+	if err := mountAt("ufs", dev, root, flags); err != nil {
+		return err
+	}
+	debugf("root mounted from %s", dev)
+	if spec.Volumes > 0 {
+		if err := mountAt("tmpfs", "", volumesDir, 0); err != nil {
+			return err
+		}
+	}
+	for _, m := range spec.Mounts {
+		if err := mountOne(spec, m, devs); err != nil {
+			return fail(guestspec.ExitRuntime, "%s: %v", m.Target, err)
+		}
+	}
+	dir, err := makeDir("/dev")
+	if err != nil {
+		return err
+	}
+	if err := addDeviceRules(); err != nil {
+		return err
+	}
+	return mountAt("devfs", "", dir, 0, text("ruleset", fmt.Sprint(containerRules)))
+}
+
+func mountOne(spec *guestspec.Spec, m guestspec.Mount, devs map[string]string) error {
+	target, err := makeDir(m.Target)
+	if err != nil {
+		return err
+	}
+	switch m.Kind {
+	case guestspec.MountAnon:
+		// A directory of the writable layer, with what the image has.
+		return nil
+	case guestspec.MountTmpfs:
+		flags, opts := tmpfsOptions(m.Options)
+		return mountAt("tmpfs", "", target, flags, opts...)
+	case guestspec.MountVolume:
+		dev := devs[guestspec.VolumeSerial(m.Volume)]
+		if dev == "" {
+			return fmt.Errorf("volume %s has no disk", m.Name)
+		}
+		// Mounted aside first, to be filled from what the image has where
+		// it goes.
+		aside := filepath.Join(volumesDir, fmt.Sprint(m.Volume))
+		if err := os.Mkdir(aside, 0o700); err != nil {
+			return err
+		}
+		if err := mount("ufs", dev, aside, mntNoAtime); err != nil {
+			return err
+		}
+		if !m.NoCopy {
+			err = fillVolume(target, aside)
+		}
+		if uerr := unix.Unmount(aside, 0); err == nil {
+			err = uerr
+		}
+		if err != nil {
+			return fmt.Errorf("filling volume %s: %w", m.Name, err)
+		}
+		flags := mntNoAtime
+		if m.ReadOnly {
+			flags |= mntReadOnly
+		}
+		return mountAt("ufs", dev, target, flags)
+	}
+	return fmt.Errorf("a FreeBSD container has no mounts of kind %q", m.Kind)
+}
+
+// tmpfsOptions are a tmpfs mount's flags and options, from those Linux's
+// mount takes, as Spec has them.
+func tmpfsOptions(options string) (flags int, params []param) {
+	for o := range strings.SplitSeq(options, ",") {
+		name, value, _ := strings.Cut(o, "=")
+		switch name {
+		case "ro":
+			flags |= mntReadOnly
+		case "noexec":
+			flags |= mntNoExec
+		case "nosuid":
+			flags |= mntNoSUID
+		case "size", "mode", "uid", "gid":
+			params = append(params, text(name, value))
+		case "nr_inodes":
+			params = append(params, text("inodes", value))
+		}
+	}
+	return flags, params
+}
+
+// writeEtc writes the container's /etc/hosts and /etc/resolv.conf, in its
+// writable layer.
+func writeEtc(spec *guestspec.Spec) error {
+	files := map[string]string{}
+	if spec.Hostname != "" || len(spec.Hosts) > 0 {
+		files["/etc/hosts"] = guestproc.HostsFile(spec)
+	}
+	if spec.Resolv != nil {
+		files["/etc/resolv.conf"] = guestproc.ResolvFile(spec.Resolv, false)
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	if _, err := makeDir("/etc"); err != nil {
+		return err
+	}
+	for p, content := range files {
+		host, err := inRoot(p)
+		if err == nil {
+			err = os.WriteFile(host, []byte(content), 0o644)
+		}
+		if err != nil {
+			return fail(guestspec.ExitRuntime, "writing %s: %v", p, err)
+		}
+	}
+	return nil
+}
+
+// makeJail makes the container's jail, and returns its number. It is in a
+// jail of its own, which has a network stack of its own, with the
+// container's network device: the container uses that stack, but cannot
+// change it, as a container without CAP_NET_ADMIN cannot on Linux.
+func makeJail(spec *guestspec.Spec) (int, error) {
+	netJail, err := jailSet(text("name", "net"), text("path", "/"), text("host.hostname", "net"), flag("persist"), number("vnet", jailNew),
+		number("children.max", 1), number("enforce_statfs", 0), number("devfs_ruleset", containerRules),
+		number("sysvmsg", jailNew), number("sysvsem", jailNew), number("sysvshm", jailNew),
+		flag("allow.raw_sockets"), flag("allow.chflags"), flag("allow.mlock"), flag("allow.set_hostname"))
+	if err != nil {
+		return 0, fmt.Errorf("making the network's jail: %w", err)
+	}
+	var h netHelperSpec
+	if len(spec.Networks) > 0 {
+		n := spec.Networks[0]
+		if h.Interface, err = interfaceWith(n.MAC); err != nil {
+			return 0, err
+		}
+		if err := moveToJail(h.Interface, netJail); err != nil {
+			return 0, err
+		}
+		h.Address, h.Gateway, h.MTU = n.Address, n.Gateway, n.MTU
+	}
+	h.Hostname, h.Domainname = spec.Hostname, spec.Domainname
+	return runNetHelper(h, netJail)
+}
+
+// The helper runs in the network's jail: only a process in it reaches its
+// network stack. It brings the network up and makes the container's jail,
+// which so shares the stack.
+const netHelperArg = "net-helper"
+
+type netHelperSpec struct {
+	Interface, Address, Gateway string
+	MTU                         int
+	Hostname, Domainname        string
+}
+
+type netHelperReply struct {
+	Jail  int
+	Error string
+}
+
+func runNetHelper(h netHelperSpec, jid int) (int, error) {
+	arg, _ := json.Marshal(h)
+	r, w, err := os.Pipe()
+	if err != nil {
+		return 0, err
+	}
+	defer r.Close()
+	_, done, err := children.Start(func() (int, error) {
+		return syscall.ForkExec("/init", []string{"init", netHelperArg, string(arg)},
+			&syscall.ProcAttr{Files: []uintptr{0, w.Fd(), w.Fd()}, Sys: &syscall.SysProcAttr{Jail: jid}})
+	})
+	w.Close()
+	if err != nil {
+		return 0, fmt.Errorf("starting the network helper: %w", err)
+	}
+	out, _ := io.ReadAll(r)
+	code := guestproc.ExitCode(<-done)
+	var reply netHelperReply
+	if err := json.Unmarshal(out, &reply); err != nil {
+		return 0, fmt.Errorf("the network helper exited with %d: %s", code, out)
+	}
+	if reply.Error != "" {
+		return 0, errors.New(reply.Error)
+	}
+	return reply.Jail, nil
+}
+
+func netHelper() {
+	jid, err := setUpNetwork(os.Args[2])
+	reply := netHelperReply{Jail: jid}
+	if err != nil {
+		reply.Error = err.Error()
+	}
+	json.NewEncoder(os.Stdout).Encode(reply)
+}
+
+func setUpNetwork(arg string) (int, error) {
+	var h netHelperSpec
+	if err := json.Unmarshal([]byte(arg), &h); err != nil {
+		return 0, err
+	}
+	if err := configure("lo0", netip.MustParsePrefix("127.0.0.1/8"), 0); err != nil {
+		return 0, err
+	}
+	if h.Interface != "" {
+		a, err := netip.ParsePrefix(h.Address)
+		if err != nil {
+			return 0, err
+		}
+		if err := configure(h.Interface, a, h.MTU); err != nil {
+			return 0, err
+		}
+		if h.Gateway != "" {
+			gw, err := netip.ParseAddr(h.Gateway)
+			if err != nil {
+				return 0, err
+			}
+			if err := defaultRoute(gw); err != nil {
+				return 0, err
+			}
+		}
+	}
+	params := []param{text("name", "container"), text("path", root), flag("persist"), text("host.hostname", h.Hostname),
+		number("ip4", jailShare), number("ip6", jailShare), number("enforce_statfs", 1), number("devfs_ruleset", containerRules),
+		number("sysvmsg", jailNew), number("sysvsem", jailNew), number("sysvshm", jailNew),
+		flag("allow.raw_sockets"), flag("allow.chflags"), flag("allow.mlock")}
+	if h.Domainname != "" {
+		params = append(params, text("host.domainname", h.Domainname))
+	}
+	jid, err := jailSet(params...)
+	if err != nil {
+		return 0, fmt.Errorf("making the container's jail: %w", err)
+	}
+	return jid, nil
+}
+
+// runProcess starts the container's process in jail jid, waits for it,
+// kills whatever it left behind, and waits for the last of its output to
+// reach the host.
+func runProcess(spec *guestspec.Spec, jid int, ports map[string]*os.File, ctl *controller) (guestspec.Status, error) {
+	var none guestspec.Status
+	user, err := guestproc.ResolveUser(root, spec)
+	if err != nil {
+		return none, err
+	}
+	if spec.WaitStart {
+		ctl.send(guestspec.Event{Ready: true})
+		if sig := ctl.waitStart(); sig != 0 {
+			debugf("ended by signal %d before it started", sig)
+			return guestspec.Status{Exit: guestspec.ExitSignalBase + sig}, nil
+		}
+	}
+	if spec.ClockSync {
+		// The time comes as the control stream opens.
+		select {
+		case <-ctl.clockSet:
+		case <-time.After(clockWait):
+			logf("no time from the host within %v; starting with the boot clock", clockWait)
+		}
+	}
+	env := guestproc.Env(spec.Env, spec.Hostname, user, spec.TTY)
+	cwd := spec.Cwd
+	if cwd == "" {
+		cwd = "/"
+	}
+	if !path.IsAbs(cwd) {
+		return none, fail(guestspec.ExitRuntime, "working directory %q is not absolute", cwd)
+	}
+	if _, err := makeDir(cwd); err != nil {
+		return none, fail(guestspec.ExitRuntime, "creating working directory %s: %v", cwd, err)
+	}
+	exe, err := guestproc.LookPath(root, spec.Args[0], cwd, guestproc.LookupEnv(env, "PATH"))
+	if err != nil {
+		return none, err
+	}
+	streams, err := guestproc.NewStdio(spec, ports, user.UID, terminals)
+	if err != nil {
+		return none, err
+	}
+	ctl.setTerminal(streams.Master)
+	attr := &syscall.ProcAttr{
+		Dir:   cwd,
+		Env:   env,
+		Files: streams.FDs(),
+		Sys: &syscall.SysProcAttr{
+			Jail:       jid,
+			Credential: &syscall.Credential{Uid: user.UID, Gid: user.GID, Groups: user.Groups},
+			Setsid:     true,
+			Setctty:    spec.TTY,
+			Ctty:       0,
+		},
+	}
+	debugf("exec %q as %d:%d in %s", spec.Args, user.UID, user.GID, cwd)
+	pid, done, err := children.Start(func() (int, error) { return syscall.ForkExec(exe, spec.Args, attr) })
+	streams.Started(err)
+	if err != nil {
+		return none, guestproc.ExecFailure(spec.Args[0], err)
+	}
+	ctl.start(pid)
+	ctl.send(guestspec.Event{Started: true, Pid: pid})
+	execs := startExecServer(spec, jid)
+
+	status := guestspec.Status{Exit: guestproc.ExitCode(<-done)}
+	debugf("the process exited with %d", status.Exit)
+	ctl.exited()
+	syscall.Kill(-1, syscall.SIGKILL)
+	if !children.WaitIdle(time.Now().Add(2 * time.Second)) {
+		logf("some processes did not exit after SIGKILL")
+	}
+	ctl.send(guestspec.Event{Ended: true})
+	execs.Wait(2 * time.Second)
+	if !streams.Wait(2 * time.Second) {
+		logf("some process still has the container's output open; reporting without it")
+	}
+	return status, nil
+}
+
+// startExecServer serves runwhp exec in jail jid.
+func startExecServer(spec *guestspec.Spec, jid int) *guestproc.ExecServer {
+	accept, err := listen(guestspec.ExecPort)
+	if err != nil {
+		logf("runwhp exec is not available: %v", err)
+		return nil
+	}
+	s := &guestproc.ExecServer{Spec: spec, Root: root, Children: children, Terminal: terminals, Close: closeSent,
+		Start: func(ex *guestspec.Exec, exe string, attr *syscall.ProcAttr) (int, error) {
+			attr.Sys.Jail = jid
+			return syscall.ForkExec(exe, ex.Args, attr)
+		}}
+	s.Serve(accept)
+	return s
+}

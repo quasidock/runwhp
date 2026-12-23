@@ -36,6 +36,11 @@ $env:GOOS = 'linux'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
 try {
     go build -trimpath -ldflags='-s -w' -o out/runwhp-init ./guest/init
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    # The init of FreeBSD containers' guests.
+    $env:GOOS = 'freebsd'
+    go build -trimpath -ldflags='-s -w' -o out/runwhp-init-freebsd ./guest/init-freebsd
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $env:GOOS = 'linux'
     # BuildKit's daemon for the Engine API's builder, a module of its own,
     # so that BuildKit's dependencies move none of runwhp.exe's.
     Push-Location guest/buildkitd
@@ -48,4 +53,4 @@ try {
 } finally {
     Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
 }
-Write-Host 'built out\runwhp.exe, out\runwhp-compose.exe, out\containerd-shim-runwhp-v1.exe, out\runwhp-init and out\runwhp-buildkitd'
+Write-Host 'built out\runwhp.exe, out\runwhp-compose.exe, out\containerd-shim-runwhp-v1.exe, out\runwhp-init, out\runwhp-init-freebsd and out\runwhp-buildkitd'

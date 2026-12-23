@@ -296,6 +296,8 @@ type Spec struct {
 	// ports MemberPort's, and its hostname and the files of /etc runwhp
 	// writes the host container's.
 	Member int `json:"member,omitempty"`
+	// FreeBSD is set for a FreeBSD guest.
+	FreeBSD *FreeBSD `json:"freebsd,omitempty"`
 }
 
 // ServeLayers is Spec.Serve for a guest that serves image layers' files,
