@@ -75,6 +75,7 @@ const (
 
 // WHV_PARTITION_PROPERTY_CODE
 const (
+	PropExtendedVmExits        = 0x0001
 	PropLocalApicEmulationMode = 0x1005
 	PropSyntheticFeaturesBanks = 0x100C
 	PropCpuidResultList2       = 0x100D
@@ -104,6 +105,10 @@ func (p *Partition) SetCpuidResults(r []CpuidResult2) error {
 	}
 	return p.SetProperty(PropCpuidResultList2, unsafe.Pointer(&r[0]), uint32(len(r))*uint32(unsafe.Sizeof(r[0])))
 }
+
+// ExtendedInitSipi, of WHV_EXTENDED_VM_EXITS, has INIT and SIPI interrupts a
+// guest sends exit, rather than take effect.
+const ExtendedInitSipi = 1 << 6
 
 const (
 	ApicModeXApic          = 1
@@ -137,6 +142,7 @@ const (
 	ExitUnsupportedFeature     = 0x0006
 	ExitHalt                   = 0x0008
 	ExitApicEoi                = 0x0009
+	ExitApicInitSipi           = 0x1006
 	ExitCanceled               = 0x2001
 )
 
@@ -207,6 +213,10 @@ func (c *ExitContext) Rflags() uint64   { return c[5] }
 func (c *ExitContext) IoInfo() uint32 { return binary.LittleEndian.Uint32(c.Bytes()[68:]) }
 func (c *ExitContext) IoPort() uint16 { return binary.LittleEndian.Uint16(c.Bytes()[72:]) }
 func (c *ExitContext) IoRax() uint64  { return c[10] }
+
+// ApicIcr is what the guest wrote to its APIC's interrupt command register,
+// for ExitApicInitSipi.
+func (c *ExitContext) ApicIcr() uint64 { return c[6] }
 
 // WHV_X64_VP_EXECUTION_STATE bits.
 const (

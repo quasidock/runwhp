@@ -133,14 +133,17 @@ type Result struct {
 }
 
 type machine struct {
-	cfg    Config
-	part   *whp.Partition
-	mem    *guestMemory
-	ioapic *ioapic
-	pci    *pciBus
-	cpus   []*vcpu
-	stop   *stopper
-	pins   pinning
+	cfg  Config
+	part *whp.Partition
+	mem  *guestMemory
+	// starter starts the vCPUs but the first; nil if the hypervisor does.
+	starter   *starter
+	holdStart time.Duration
+	ioapic    *ioapic
+	pci       *pciBus
+	cpus      []*vcpu
+	stop      *stopper
+	pins      pinning
 
 	regions []*region // read-only memory past RAM, from Prepared.MapRegion
 	// shared is the memory the guest shares with other processes, from
@@ -233,6 +236,10 @@ type Plan struct {
 	// no faster at once.
 	Prefault []uint64
 	Logf     func(format string, a ...any)
+	// HoldStart, if set, has a vCPU that starts another go on only once
+	// that one has run for so long, for a guest whose processors spin once
+	// they have begun and which gives up on one that is late.
+	HoldStart time.Duration
 }
 
 // Prepared is a machine made ready for its guest but for what depends on
@@ -276,7 +283,7 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 	}
 	WaitReleased() // the last machine's
 	boottrace.Mark("vm prepare")
-	p := &Prepared{plan: plan, m: &machine{cfg: Config{CPUs: plan.CPUs, Memory: plan.Memory, Logf: plan.Logf}}, freeMemory: true}
+	p := &Prepared{plan: plan, m: &machine{holdStart: plan.HoldStart, cfg: Config{CPUs: plan.CPUs, Memory: plan.Memory, Logf: plan.Logf}}, freeMemory: true}
 	defer func() {
 		if err != nil {
 			p.ran = true
@@ -629,6 +636,9 @@ func (p *Prepared) Run(ctx context.Context, cfg Config) (Result, error) {
 	}
 	if ts := m.transports(); err == nil && ctx.Err() == nil && len(ts) > 0 && !slices.ContainsFunc(ts, (*virtio.Transport).Driven) {
 		err = fmt.Errorf("the guest stopped (%s) with no driver for its devices: its kernel needs CONFIG_VIRTIO_PCI, CONFIG_PCI_MSI and CONFIG_PCI_MMCONFIG built in", result.Reason)
+		if layout.StartInfo != 0 { // FreeBSD's, which has them
+			err = fmt.Errorf("the guest's kernel stopped (%s) before it looked for its devices", result.Reason)
+		}
 	}
 	return result, err
 }
@@ -943,6 +953,19 @@ func (m *machine) configure() error {
 	if err := p.SetProperty(whp.PropLocalApicEmulationMode, unsafe.Pointer(&apicMode), 4); err != nil {
 		return err
 	}
+	if m.holdStart > 0 && count > 1 {
+		exits := uint64(whp.ExtendedInitSipi)
+		if err := p.SetProperty(whp.PropExtendedVmExits, unsafe.Pointer(&exits), 8); err != nil {
+			m.logf("start-up interrupts are left to the hypervisor: %v", err)
+		} else {
+			m.starter = newStarter(int(count), func(kind, index, vector uint32) error {
+				return p.RequestInterrupt(kind, 0, index, vector)
+			}, func(index uint32) bool {
+				total, _, err := p.VPRuntime(index)
+				return total >= m.holdStart || err != nil
+			})
+		}
+	}
 	msrAction := uint32(whp.MsrIgnoreWriteReadZero)
 	if err := p.SetProperty(whp.PropUnimplementedMsrAction, unsafe.Pointer(&msrAction), 4); err != nil {
 		m.logf("unimplemented-MSR action not set: %v", err)
@@ -1044,6 +1067,9 @@ func (m *machine) prepareCPUs(tscHz, apicHz uint64) ([]uint32, error) {
 func (v *vcpu) loop() {
 	m := v.m
 	var exit whp.ExitContext
+	if m.starter != nil && !m.starter.wait(v.index, m.stop.Done()) {
+		return
+	}
 	for !m.stop.isStopped() {
 		if err := m.part.Run(v.index, &exit); err != nil {
 			m.stop.stop("", false, fmt.Errorf("%w%s", err, v.on()))
@@ -1130,6 +1156,10 @@ func (v *vcpu) handle(reason uint32, exit *whp.ExitContext) uint32 {
 		if err := v.emu.TryMmio(exit); err != nil {
 			v.dump()
 			m.stop.stop("", false, fmt.Errorf("%w%s", err, v.on()))
+		}
+	case whp.ExitApicInitSipi:
+		if err := m.starter.interrupt(v.index, icr(exit.ApicIcr()), m.stop.Done()); err != nil {
+			m.stop.stop("", false, fmt.Errorf("starting a processor: %w%s", err, v.on()))
 		}
 	case whp.ExitApicEoi:
 		// Only level-triggered interrupts report EOI; none are used.
@@ -1493,6 +1523,8 @@ func exitName(kind uint32) string {
 		return "sharedfault"
 	case whp.ExitUnrecoverableException:
 		return "triple-fault"
+	case whp.ExitApicInitSipi:
+		return "start-up interrupt"
 	case whp.ExitApicEoi:
 		return "eoi"
 	}

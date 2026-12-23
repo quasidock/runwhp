@@ -47,6 +47,9 @@ const (
 	// freebsdFlush is how soon what a FreeBSD guest wrote reaches the
 	// host's disk: the guest has no way to ask for it.
 	freebsdFlush = time.Second
+	// freebsdHoldStart is more than a processor runs before it has told the
+	// one that started it, after which it spins until all have.
+	freebsdHoldStart = 200 * time.Microsecond
 )
 
 // freebsdCmdline is the environment FreeBSD's kernel is started with. It has
@@ -193,7 +196,7 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 
 	shape := GuestShape{Kernel: g.files.Kernel, Init: initPath, Memory: g.memory, CPUs: g.cpus}
 	profile := openProfile(root, k, shape)
-	prep, err := vm.Prepare(vm.Plan{Memory: g.memory, CPUs: g.cpus, Prefault: profile.prefault(), Logf: g.logf})
+	prep, err := vm.Prepare(vm.Plan{Memory: g.memory, CPUs: g.cpus, Prefault: profile.prefault(), HoldStart: freebsdHoldStart, Logf: g.logf})
 	if err != nil {
 		return none, err
 	}
