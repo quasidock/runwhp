@@ -301,6 +301,9 @@ func dockerVolume(v *volume.Volume) dvolume.Volume {
 	if v.Kind() != volume.KindDisk {
 		// Docker's options, exactly as given.
 		dv.Options = maps.Clone(v.Options)
+		if v.HasDisk() {
+			dv.Options["size"] = humanSize(v.Size)
+		}
 	}
 	if v.Shared {
 		dv.Options["shared"] = "true"

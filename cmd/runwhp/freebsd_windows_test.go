@@ -3,12 +3,15 @@
 package main
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/vmm"
 	"github.com/quasidock/runwhp/internal/volume"
@@ -107,5 +110,38 @@ func TestUFSVolumeOptions(t *testing.T) {
 		} else if err != nil || o.Size != c.size || volume.KindOf(o.Driver) != volume.KindUFS || o.Driver["size"] != "" {
 			t.Errorf("%v: %+v, %v", c.opts, o, err)
 		}
+	}
+}
+
+// TestUFSVolumeShown: system df counts a volume for FreeBSD containers, as
+// it does others with a disk, and not those Docker's leaves out; the Engine
+// API gives its size.
+func TestUFSVolumeShown(t *testing.T) {
+	root := t.TempDir()
+	store := volume.Open(root)
+	for name, opts := range map[string]map[string]string{"ext": nil, "bsd": {"type": "ufs"}, "mem": {"type": "tmpfs", "device": "tmpfs"}} {
+		if _, err := store.CreateOpts(name, volume.Options{Size: 2 << 30, Driver: opts}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, err := gc.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dfVolumes(u)
+	var names []string
+	for _, v := range u.Volumes {
+		names = append(names, v.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"bsd", "ext"}) {
+		t.Errorf("system df counts %v", names)
+	}
+	v, err := store.Get("bsd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dockerVolume(v).Options; !maps.Equal(got, map[string]string{"type": "ufs", "size": "2GiB"}) {
+		t.Errorf("the API's options: %v", got)
 	}
 }

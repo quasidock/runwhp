@@ -15,7 +15,6 @@ import (
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/network"
-	"github.com/quasidock/runwhp/internal/volume"
 )
 
 const systemUsage = `Usage:
@@ -192,7 +191,7 @@ func cmdSystemDf(args []string, stdout io.Writer) int {
 // dfVolumes leaves out of u the volumes with Docker's local driver's
 // options, bind-backed and tmpfs, as Docker's system df leaves them out.
 func dfVolumes(u *gc.Usage) {
-	u.Volumes = slices.DeleteFunc(u.Volumes, func(v *gc.Volume) bool { return v.Kind() != volume.KindDisk })
+	u.Volumes = slices.DeleteFunc(u.Volumes, func(v *gc.Volume) bool { return !v.HasDisk() })
 }
 
 // dfVerbose writes system df -v's tables, one for each kind of thing.
