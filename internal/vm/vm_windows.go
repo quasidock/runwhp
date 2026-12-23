@@ -965,8 +965,17 @@ func (m *machine) configure() error {
 }
 
 // setBootRegisters sets the boot processor's state as the 64-bit boot
-// protocol requires.
+// protocol requires, or PVH, for a kernel that starts so.
 func (m *machine) setBootRegisters(l boot.Layout) error {
+	if l.StartInfo != 0 {
+		data := whp.Segment(0, 0xffffffff, boot.SelData, boot.PVHAttrData)
+		return m.part.SetRegs(0, []uint32{whp.RegRip, whp.RegRbx, whp.RegRflags,
+			whp.RegCs, whp.RegDs, whp.RegEs, whp.RegSs, whp.RegFs, whp.RegGs,
+			whp.RegCr4, whp.RegEfer, whp.RegCr0},
+			[]whp.RegValue{whp.Reg64(l.Entry), whp.Reg64(l.StartInfo), whp.Reg64(2),
+				whp.Segment(0, 0xffffffff, boot.SelCode, boot.PVHAttrCode), data, data, data, data, data,
+				whp.Reg64(0), whp.Reg64(0), whp.Reg64(boot.PVHCR0)})
+	}
 	data := whp.Segment(0, 0xffffffff, boot.SelData, boot.AttrData)
 	names := []uint32{whp.RegRip, whp.RegRsi, whp.RegRflags, whp.RegCs, whp.RegDs, whp.RegEs, whp.RegSs, whp.RegFs, whp.RegGs,
 		whp.RegGdtr, whp.RegCr3, whp.RegCr4, whp.RegEfer, whp.RegCr0}

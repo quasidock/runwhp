@@ -146,6 +146,7 @@ const (
 const (
 	RegR15    = 0x0F
 	RegRax    = 0x00
+	RegRbx    = 0x03
 	RegRsp    = 0x04
 	RegRsi    = 0x06
 	RegRip    = 0x10

@@ -1,7 +1,8 @@
 // Package boot lays out a guest for direct Linux boot: the 64-bit boot
 // protocol, identity page tables, hardware-reduced ACPI tables and a newc
-// initramfs. It only writes bytes into guest memory it is handed, so it
-// builds and tests on any operating system.
+// initramfs; or for a kernel that starts by PVH, as FreeBSD's does. It only
+// writes bytes into guest memory it is handed, so it builds and tests on any
+// operating system.
 package boot
 
 import (
@@ -53,10 +54,11 @@ const (
 	AttrData   = 0xc093
 )
 
-// Kernel is a parsed bzImage.
+// Kernel is a parsed bzImage, or a kernel that starts by PVH.
 type Kernel struct {
 	// Version is the first word of the image's version string, which is
-	// what uname -r reports in the guest.
+	// what uname -r reports in the guest; of a PVH kernel, the system and
+	// version its notes name.
 	Version  string
 	Protocol uint16
 
@@ -67,6 +69,8 @@ type Kernel struct {
 	cmdlineMax  uint32
 	initrdMax   uint32
 	size        int
+	// pvh says the kernel starts by PVH: it is all in vmlinux.
+	pvh bool
 	// vmlinux, its segments and its entry point, if set, are what the
 	// guest boots instead of the decompressor.
 	vmlinux  io.ReaderAt
@@ -74,7 +78,8 @@ type Kernel struct {
 	entry    uint64
 }
 
-// Size is the bzImage's size in bytes, as its setup header gives it.
+// Size is the bzImage's size in bytes, as its setup header gives it, or a
+// PVH kernel's, as far as it is loaded.
 func (k *Kernel) Size() int { return k.size }
 
 // SetupSize is how many bytes at the start of a bzImage hold its setup
@@ -142,6 +147,8 @@ type Layout struct {
 	KernelAt uint64
 	InitSize uint32
 	InitrdAt uint64
+	// StartInfo is where a PVH kernel's hvm_start_info is; 0 for Linux.
+	StartInfo uint64
 }
 
 // Load places the kernel, an optional initramfs, the command line,
@@ -212,6 +219,12 @@ func LoadPlaced(mem Memory, low, high uint64, l Layout, k *Kernel, initrd [][]by
 	if err != nil {
 		return l, err
 	}
+	if k.pvh {
+		if InitrdSize(initrd) > 0 {
+			return l, fmt.Errorf("a kernel that starts by PVH takes no initramfs")
+		}
+		return loadPVH(first, low, high, l, k, cmdline, devices, apicIDs)
+	}
 
 	// boot_params: copy the setup header, then fill in loader fields.
 	zp := first[ZeroPage : ZeroPage+0x1000]
@@ -248,19 +261,7 @@ func LoadPlaced(mem Memory, low, high uint64, l Layout, k *Kernel, initrd [][]by
 	}
 
 	// e820 memory map.
-	const e820RAM, e820Reserved = 1, 2
-	type e820 struct {
-		addr, size uint64
-		kind       uint32
-	}
-	entries := []e820{
-		{0, lowMemEnd, e820RAM},
-		{lowMemEnd, highMem - lowMemEnd, e820Reserved},
-		{highMem, low - highMem, e820RAM},
-	}
-	if high > 0 {
-		entries = append(entries, e820{HighMemoryBase, high, e820RAM})
-	}
+	entries := memoryMap(low, high)
 	for i, e := range entries {
 		p := zp[0x2d0+i*20:]
 		le.PutUint64(p[0:], e.addr)
@@ -292,6 +293,28 @@ func LoadPlaced(mem Memory, low, high uint64, l Layout, k *Kernel, initrd [][]by
 	le.PutUint64(first[GDTAddr+SelCode:], 0x00af9b000000ffff)
 	le.PutUint64(first[GDTAddr+SelData:], 0x00cf93000000ffff)
 	return l, nil
+}
+
+// memoryRange is a range of the guest's memory map, of a type e820 and PVH
+// give the same numbers.
+type memoryRange struct {
+	addr, size uint64
+	kind       uint32
+}
+
+// memoryMap is the memory of a guest with low bytes of RAM from address 0
+// and high bytes more from HighMemoryBase.
+func memoryMap(low, high uint64) []memoryRange {
+	const ram, reserved = 1, 2
+	m := []memoryRange{
+		{0, lowMemEnd, ram},
+		{lowMemEnd, highMem - lowMemEnd, reserved},
+		{highMem, low - highMem, ram},
+	}
+	if high > 0 {
+		m = append(m, memoryRange{HighMemoryBase, high, ram})
+	}
+	return m
 }
 
 // Control register values for the 64-bit entry point.
