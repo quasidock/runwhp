@@ -5858,8 +5858,9 @@ were left out.
   shared memory, frames, links, messages, and operations in a share beside
   junctions. `test/fuzz.sh` runs them, and so does the new `test` workflow
   each night, which vets and tests what builds on Linux on each push. Its
-  first run failed in TestPoll, which counted on more processors than a
-  runner has.
+  first runs failed in tests that counted on more processors than a
+  runner has, or on an order nothing promised; run over and over on two
+  processors, they brought out two more such, and the umask below.
 - **A record of a stall.** The runwhp of a container in the background, and
   a volume's server, log what each vCPU, device and goroutine is doing when
   a vCPU, a disk or a share is stuck, or the host gives it no processor.
@@ -5876,6 +5877,8 @@ were left out.
     fell a ring behind. The matrix found it; it was never released.
   - Now and then Go's runtime wrote to a containerd shim's stderr as the
     process ended, and `nerdctl run` failed: 9 of 2,000 before, none now.
+  - A container that shared two volumes could make other containers' files
+    on the second with its own umask taken from their mode, 0644 for 0666.
 - **Found, and left:** ReFS never reports a file's removal if a program had
   it open just then, so inotify in a bind mount and `compose watch` miss
   it; and a start beside vCPUs or programs that fill every processor is
