@@ -330,6 +330,29 @@ func TestHold(t *testing.T) {
 	}
 }
 
+// Each of a process's volumes makes files with the mode asked, whichever
+// threads make those of the volumes before it.
+func TestKeepUmaskOfEach(t *testing.T) {
+	old := unix.Umask(0o022)
+	defer unix.Umask(old)
+	for i := range 20 {
+		v, dir := volume(t)
+		if err := v.KeepUmask(2); err != nil {
+			t.Fatal(err)
+		}
+		s := session(t, v)
+		_, fh := create(t, s, root, fuse.RootID, "f", 0o666)
+		s.Release(0, fh)
+		fi, err := os.Lstat(filepath.Join(dir, "f"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode() != 0o666 {
+			t.Fatalf("volume %d: mode %v, want %v", i, fi.Mode(), os.FileMode(0o666))
+		}
+	}
+}
+
 // A volume that keeps the process's umask still makes files with the mode
 // asked, and leaves the umask alone.
 func TestKeepUmask(t *testing.T) {

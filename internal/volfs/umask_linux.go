@@ -56,9 +56,11 @@ func (v *Volume) KeepUmask(threads int) error {
 }
 
 // processUmask is the process's umask, which umask(2) tells only by
-// changing it.
+// changing it. It asks for its own thread's, which no creator runs on:
+// /proc/self is the first thread, which may be a creator of another
+// volume's, whose umask is 0.
 func processUmask() (uint32, error) {
-	b, err := os.ReadFile("/proc/self/status")
+	b, err := os.ReadFile("/proc/thread-self/status")
 	if err != nil {
 		return 0, err
 	}
