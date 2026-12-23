@@ -316,6 +316,9 @@ func TestSlowReader(t *testing.T) {
 		cmd.Process.Kill()
 		t.Fatal("stderr stalled behind unread stdout")
 	}
+	// Then all of it comes: a console queue that had filled up once stopped
+	// for good.
+	defer time.AfterFunc(30*time.Second, func() { cmd.Process.Kill() }).Stop()
 	got, _ := io.Copy(io.Discard, stdout)
 	if err := cmd.Wait(); err != nil || got != n {
 		t.Errorf("read %d bytes of stdout, exit %v", got, err)

@@ -311,3 +311,48 @@ func TestDevicesWithEventIdx(t *testing.T) {
 		t.Run(tc.name, tc.f)
 	}
 }
+
+// TestEventIdxFullRing takes as many chains as the queue has descriptors
+// before it returns any, as a console port does whose output nobody reads.
+// The device has run out all the same, and must ask for the next chain: the
+// driver would otherwise never notify it again.
+func TestEventIdxFullRing(t *testing.T) {
+	d := newDriverOpts(t, &ringDev{lazy: true}, nil, true)
+	size := int(d.queues[0].size)
+	for range size {
+		d.add(0, buf{d.alloc(8), 8, true})
+	}
+	if !d.kickIfNeeded(0) {
+		t.Fatal("the first chains did not notify the device")
+	}
+	var heads []uint16
+	d.tr.Do(func() {
+		q := d.tr.Queue(0)
+		for {
+			c, ok, err := q.Pop(d.tr.Memory())
+			if !ok {
+				break
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			heads = append(heads, c.Head)
+		}
+	})
+	if len(heads) != size {
+		t.Fatalf("took %d chains of %d", len(heads), size)
+	}
+	if e := availEvent(d, 0); int(e) != size {
+		t.Errorf("avail_event = %d with the ring full, want %d, the next chain", e, size)
+	}
+	d.tr.Do(func() {
+		for _, h := range heads {
+			d.tr.Queue(0).Push(d.tr.Memory(), h, 0)
+		}
+	})
+	d.collectN(0, size)
+	d.add(0, buf{d.alloc(8), 8, true})
+	if !d.kickIfNeeded(0) {
+		t.Error("the driver did not notify the device of a chain after the ring had been full")
+	}
+}

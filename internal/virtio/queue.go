@@ -125,14 +125,16 @@ func (q *Queue) PopRanges(mem Memory) (head uint16, ranges []Range, ok bool, err
 // without an exit.
 func (q *Queue) next(mem Memory) (head uint16, ok bool) {
 	n := uint64(q.Size)
-	if q.held >= q.Size {
-		return 0, false
-	}
 	avail, okA := mem.Slice(q.Avail, 4+2*n)
 	if !okA {
 		return 0, false
 	}
 	if q.lastAvail == loadIdx(avail) && (!q.eventIdx || !q.askForNotify(mem) || q.lastAvail == loadIdx(avail)) {
+		return 0, false
+	}
+	// Only now: a ring all of whose chains are out is an empty one, and the
+	// driver has to be asked for the next chain as at any other time.
+	if q.held >= q.Size {
 		return 0, false
 	}
 	head = le.Uint16(avail[4+2*(uint64(q.lastAvail)%n):])
