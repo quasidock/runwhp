@@ -20,11 +20,12 @@ func openStream(name string) (*os.File, error) {
 		return nil, err
 	}
 	host := netip.MustParsePrefix(guestspec.LinkHost).Addr().As4()
-	for {
-		err = unix.Connect(fd, &unix.SockaddrInet4{Addr: host, Port: guestspec.StreamPort})
-		if !errors.Is(err, unix.EINTR) {
-			break
-		}
+	err = unix.Connect(fd, &unix.SockaddrInet4{Addr: host, Port: guestspec.StreamPort})
+	if errors.Is(err, unix.EINTR) {
+		// A signal ended the wait, as the runtime sends them, and the
+		// connection is still being made: it is there once the socket can
+		// be written to.
+		err = connected(fd)
 	}
 	if err != nil {
 		unix.Close(fd)
@@ -40,6 +41,24 @@ func openStream(name string) (*os.File, error) {
 		return nil, fmt.Errorf("opening %s: %w", name, err)
 	}
 	return f, nil
+}
+
+// connected waits until the connection fd is making is made.
+func connected(fd int) error {
+	for {
+		_, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}, -1)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		e, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+		if err == nil && e != 0 {
+			err = unix.Errno(e)
+		}
+		return err
+	}
 }
 
 // connFile is a connection as a file whose reads and writes wait in the

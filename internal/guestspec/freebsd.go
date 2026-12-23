@@ -35,4 +35,8 @@ type FreeBSD struct {
 	// those of disks whose file system was not unmounted, to check first.
 	Format []string `json:"format,omitempty"`
 	Check  []string `json:"check,omitempty"`
+	// Now is the host's time as the guest boots, in nanoseconds since the
+	// epoch: the kernel knows no clock but what it is told, and a container
+	// without Spec.ClockSync is told once.
+	Now int64 `json:"now,omitempty"`
 }

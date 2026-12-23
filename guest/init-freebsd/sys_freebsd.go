@@ -285,7 +285,8 @@ func moveToJail(name string, jid int) error {
 // containerRules is the devfs ruleset of a container's /dev.
 const containerRules = 4
 
-// addDeviceRules makes the ruleset: all devices hidden but Docker's.
+// addDeviceRules makes the ruleset: all devices hidden but Docker's, and
+// the page with Hyper-V's clock, which programs read the time from.
 func addDeviceRules() error {
 	type rule struct {
 		magic, id        uint32
@@ -310,7 +311,7 @@ func addDeviceRules() error {
 	}
 	const hide, unhide = 1, 2
 	err = add("", hide)
-	for _, p := range []string{"null", "zero", "full", "random", "urandom", "crypto", "ptmx", "pts", "pts/*", "fd", "fd/*", "stdin", "stdout", "stderr"} {
+	for _, p := range []string{"null", "zero", "full", "random", "urandom", "crypto", "hv_tsc", "ptmx", "pts", "pts/*", "fd", "fd/*", "stdin", "stdout", "stderr"} {
 		if err == nil {
 			err = add(p, unhide)
 		}

@@ -105,6 +105,9 @@ func start(ctl *controller) (guestspec.Status, error) {
 	}
 	debug = spec.Debug
 	debugf("init is running")
+	if b := spec.FreeBSD; b != nil && b.Now != 0 {
+		setClock(b.Now)
+	}
 
 	// The link first, and its control stream: with it, the host can send
 	// signals, and hears what fails.

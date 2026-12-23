@@ -18,6 +18,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/ufs"
 )
 
 const (
@@ -80,10 +81,18 @@ func prepareDisks(spec *guestspec.Spec, devs map[string]string) error {
 		return err
 	}
 	for _, s := range b.Format {
-		// Soft updates, with no journal: a file system that was never
-		// unmounted then still mounts, with nothing lost but the space of
-		// files being removed.
-		if err := rescue("newfs", "-U", "-n", devs[s]); err != nil {
+		// Without soft updates (-u): with them, a file that was synced loses
+		// its name if the machine stops before the next flush, up to 30 s
+		// later, when its directory has just grown within a block. Names
+		// are then written at once, which costs little where the disk is
+		// the host's memory, and nothing for a root that is thrown away,
+		// which is mounted async. One inode for 32 KiB, 2 million in 64 GiB:
+		// fsck_ffs reads them all after the machine was stopped.
+		err := rescue("newfs", "-u", "-n", "-i", "32768", devs[s])
+		if err == nil {
+			err = initInodes(devs[s])
+		}
+		if err != nil {
 			return fmt.Errorf("making a file system on disk %s: %w", s, err)
 		}
 	}
@@ -97,6 +106,19 @@ func prepareDisks(spec *guestspec.Spec, devs map[string]string) error {
 	}
 	debugf("disks made: %v, checked: %v", b.Format, b.Check)
 	return nil
+}
+
+// initInodes does what ufs.InitInodes says to the new file system on dev.
+func initInodes(dev string) error {
+	f, err := os.OpenFile(dev, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	err = ufs.InitInodes(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // rescue runs one of the rescue program's commands, which it knows by the
@@ -116,6 +138,7 @@ func rescue(name string, args ...string) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	out, _ := io.ReadAll(io.LimitReader(r, 64<<10))
+	debugf("%s %s: %s", name, strings.Join(args, " "), out)
 	if code := guestproc.ExitCode(<-done); code != 0 {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		return fmt.Errorf("%s %s exited with %d: %s", name, strings.Join(args, " "), code, strings.Join(lines[max(len(lines)-5, 0):], "; "))
@@ -499,7 +522,7 @@ func runProcess(spec *guestspec.Spec, jid int, ports map[string]*os.File, ctl *c
 		Files: streams.FDs(),
 		Sys: &syscall.SysProcAttr{
 			Jail:       jid,
-			Credential: &syscall.Credential{Uid: user.UID, Gid: user.GID, Groups: user.Groups},
+			Credential: credential(user.UID, user.GID, user.Groups),
 			Setsid:     true,
 			Setctty:    spec.TTY,
 			Ctty:       0,
@@ -530,6 +553,13 @@ func runProcess(spec *guestspec.Spec, jid int, ports map[string]*os.File, ctl *c
 	return status, nil
 }
 
+// credential is a user and its groups as ForkExec takes them here: the
+// system call it sets the groups with, FreeBSD 14's, takes the first of them
+// for the user's own group.
+func credential(uid, gid uint32, groups []uint32) *syscall.Credential {
+	return &syscall.Credential{Uid: uid, Gid: gid, Groups: append([]uint32{gid}, groups...)}
+}
+
 // startExecServer serves runwhp exec in jail jid.
 func startExecServer(spec *guestspec.Spec, jid int) *guestproc.ExecServer {
 	accept, err := listen(guestspec.ExecPort)
@@ -540,6 +570,8 @@ func startExecServer(spec *guestspec.Spec, jid int) *guestproc.ExecServer {
 	s := &guestproc.ExecServer{Spec: spec, Root: root, Children: children, Terminal: terminals, Close: closeSent,
 		Start: func(ex *guestspec.Exec, exe string, attr *syscall.ProcAttr) (int, error) {
 			attr.Sys.Jail = jid
+			c := attr.Sys.Credential
+			attr.Sys.Credential = credential(c.Uid, c.Gid, c.Groups)
 			return syscall.ForkExec(exe, ex.Args, attr)
 		}}
 	s.Serve(accept)
