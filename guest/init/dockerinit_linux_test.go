@@ -38,6 +38,7 @@ func dockerInitCmd(t *testing.T, script string) *exec.Cmd {
 }
 
 func TestDockerInitStatus(t *testing.T) {
+	ownChildren(t)
 	for _, c := range []struct {
 		script string
 		code   int
@@ -69,6 +70,7 @@ func TestDockerInitStatus(t *testing.T) {
 }
 
 func TestDockerInitSignals(t *testing.T) {
+	ownChildren(t)
 	cmd := dockerInitCmd(t, `for s in HUP USR1 INT QUIT; do trap "echo got $s" $s; done
 trap "echo got TERM; exit 3" TERM
 echo ready
@@ -121,6 +123,7 @@ func unixSignalName(s syscall.Signal) string {
 
 func TestDockerInitReaps(t *testing.T) {
 	needNamespaces(t)
+	ownChildren(t)
 	// As PID 1 of a PID namespace, with a /proc of its own: the orphaned
 	// sleep is its child once its parent exits, and a zombie unless it is
 	// reaped.
@@ -155,6 +158,7 @@ func cpusAllowed(t *testing.T, status string) string {
 // one CPU while it takes every signal, get their CPUs back, and that the
 // command runs on all of them.
 func TestDockerInitCPUs(t *testing.T) {
+	ownChildren(t)
 	want := cpusAllowed(t, "/proc/self/status")
 	out, err := dockerInitCmd(t, "grep Cpus_allowed_list /proc/self/status").Output()
 	if err != nil || strings.Fields(string(out))[1] != want {

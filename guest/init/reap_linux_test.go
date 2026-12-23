@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// ownChildren keeps init's reaper, which takes the exit status of any
+// child, from those a test waits for itself, until the test ends.
+func ownChildren(t *testing.T) {
+	children.mu.Lock()
+	t.Cleanup(children.mu.Unlock)
+}
+
 func startSh(t *testing.T, script string) (int, <-chan syscall.WaitStatus) {
 	t.Helper()
 	pid, done, err := children.start(func() (int, error) {

@@ -27,6 +27,7 @@ func TestFreeze(t *testing.T) {
 	}
 	t.Cleanup(func() { syscall.Rmdir(dir) })
 
+	ownChildren(t)
 	sys := &syscall.SysProcAttr{}
 	g.procAttr(sys)
 	pid, err := syscall.ForkExec("/bin/sh", []string{"sh", "-c", "while :; do sleep 0.01; done"}, &syscall.ProcAttr{Sys: sys})

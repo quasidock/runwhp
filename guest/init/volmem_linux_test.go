@@ -24,6 +24,7 @@ func TestVolumeMemoryAlloc(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("needs root: run it in a container")
 	}
+	ownChildren(t)
 	path := filepath.Join(t.TempDir(), "mem")
 	f, err := os.Create(path)
 	if err != nil {

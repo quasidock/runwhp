@@ -139,7 +139,15 @@ func TestBreakNotTaken(t *testing.T) {
 	f := NewForwarder(client)
 	t.Cleanup(func() { f.Close(); server.Close() })
 	breaks <- []byte(`{"id":1}`)
-	if errno, _ := call(t, f, request(opStatfs, 1)); errno != EIO {
-		t.Errorf("after a break not taken: %v, want EIO", errno)
+	// The server has the break now, but may answer requests before it has
+	// sent it.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		errno, _ := call(t, f, request(opStatfs, 1))
+		if errno == EIO {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after a break not taken: %v, want EIO", errno)
+		}
 	}
 }
