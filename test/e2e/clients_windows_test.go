@@ -500,7 +500,7 @@ func TestDevcontainerCLI(t *testing.T) {
 	d := clientsAPI(t)
 	cases := map[string]map[string]string{
 		"image":   {".devcontainer/devcontainer.json": `{"image": "alpine:3.20"}`},
-		"feature": devcontainerFeature,
+		"feature": devcontainerFeature(t),
 	}
 	if plugin := os.Getenv("RUNWHP_E2E_COMPOSE_PLUGIN"); plugin != "" {
 		installComposePlugin(t, d, plugin)
@@ -563,13 +563,17 @@ services:
 
 // devcontainerFeature is a dev container from a Dockerfile with features,
 // which Dev Containers builds on the Dockerfile's image: one of its own, and
-// one that asks for a capability, as those for Go and Rust do.
-var devcontainerFeature = map[string]string{
-	".devcontainer/ptrace/devcontainer-feature.json": `{"id": "ptrace", "version": "1.0.0", "name": "ptrace", "capAdd": ["SYS_PTRACE"], "securityOpt": ["seccomp=unconfined"]}`,
-	".devcontainer/ptrace/install.sh":                "#!/bin/sh\ntrue\n",
-	".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile"},
+// one that asks for a capability, as those for Go and Rust do. The packages
+// the second installs come from the mirror, which a build's steps reach only
+// if the build asks for the host.
+func devcontainerFeature(t *testing.T) map[string]string {
+	return map[string]string{
+		".devcontainer/ptrace/devcontainer-feature.json": `{"id": "ptrace", "version": "1.0.0", "name": "ptrace", "capAdd": ["SYS_PTRACE"], "securityOpt": ["seccomp=unconfined"]}`,
+		".devcontainer/ptrace/install.sh":                "#!/bin/sh\ntrue\n",
+		".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile", "options": ["--add-host=mirror:host-gateway"]},
   "features": {"./ptrace": {}, "ghcr.io/devcontainers/features/common-utils:2": {"installZsh": false, "installOhMyZsh": false, "upgradePackages": false, "username": "none"}}}`,
-	".devcontainer/Dockerfile": "FROM alpine:3.20\nRUN echo from-dockerfile > /etc/marker\n",
+		".devcontainer/Dockerfile": "FROM alpine:3.20\nRUN echo from-dockerfile > /etc/marker && " + apkFrom(t) + "\n",
+	}
 }
 
 // TestDevcontainerBuildx brings a dev container up from a Dockerfile with
@@ -588,7 +592,7 @@ func TestDevcontainerBuildx(t *testing.T) {
 		t.Skip("no node")
 	}
 	d := buildxAPI(t)
-	devcontainerCase(t, d, node, js, "feature", devcontainerFeature)
+	devcontainerCase(t, d, node, js, "feature", devcontainerFeature(t))
 }
 
 // devcontainerCase brings a dev container up from files, execs in it, and
@@ -620,18 +624,7 @@ func devcontainerCase(t *testing.T, d *dockerAPI, node, js, name string, files m
 	// not serve: a token that took 60 s to come failed the build once. Left
 	// out, BuildKit's own frontend, which takes the named contexts too,
 	// builds it.
-	bringUp := func() result {
-		return d.run(ws, temp, node, js, "up", "--workspace-folder", ws, "--docker-path", d.docker, "--log-format", "json", "--omit-syntax-directive")
-	}
-	up := bringUp()
-	// The Common Utilities feature installs 149 packages from Alpine's CDN,
-	// which now and then resets a connection halfway, the host's own curl's
-	// too: apk then says "vim-9.1.0707-r0: IO ERROR". A fault of the guest's
-	// disk would come again.
-	if up.code != 0 && regexp.MustCompile(`ERROR: [a-z0-9][^ ]*: IO ERROR`).MatchString(up.stdout+up.stderr) {
-		t.Log("apk could not download a package; trying once more")
-		up = bringUp()
-	}
+	up := d.run(ws, temp, node, js, "up", "--workspace-folder", ws, "--docker-path", d.docker, "--log-format", "json", "--omit-syntax-directive")
 	outcome := lastJSONLine(up.stdout)
 	if up.code != 0 || outcome["outcome"] != "success" {
 		t.Fatalf("devcontainer up: exit %d, %v\n%s\n%s", up.code, outcome, lastLines(up.stdout, 30), up.stderr)
