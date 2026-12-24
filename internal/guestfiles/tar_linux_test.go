@@ -67,6 +67,7 @@ func makeTree(t *testing.T, dir string) {
 	must(os.Link(filepath.Join(dir, "d/f1"), filepath.Join(dir, "hard")))
 	must(syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o640))
 	must(syscall.Mknod(filepath.Join(dir, "null"), syscall.S_IFCHR|0o666, int(unix.Mkdev(1, 3))))
+	must(syscall.Mknod(filepath.Join(dir, "d/socket"), syscall.S_IFSOCK|0o755, 0)) // which no tar has
 	must(os.Lchown(filepath.Join(dir, "d/f1"), 1234, 5678))
 	must(os.Lchown(filepath.Join(dir, "abs"), 99, 98))
 	for _, p := range []string{"d/f1", "d/sub/f2", "d", "empty", "fifo"} {

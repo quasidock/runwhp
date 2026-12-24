@@ -134,6 +134,12 @@ func (t *tarWriter) visit(include, rel string, fi fs.FileInfo) error {
 		return nil
 	}
 	t.seen[name] = true
+	if fi.Mode()&fs.ModeSocket != 0 {
+		// A tar has none, and one means nothing without who listens on it:
+		// go-archive leaves them out too, with a line in the log.
+		Logf("archiving %s: a socket is left out", rel)
+		return nil
+	}
 	if rebase := t.opts.rebase[include]; rebase != "" {
 		replacement := rebase
 		if rebase == "/" {
