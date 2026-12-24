@@ -637,6 +637,33 @@ func TestFreeBSDCompose(t *testing.T) {
 	p.ok("down", "-v")
 }
 
+// TestFreeBSDComposeBuild builds a project's images, of both systems, one of
+// them from a stage of the other's.
+func TestFreeBSDComposeBuild(t *testing.T) {
+	parallel(t)
+	img := freebsd(t, 1)
+	p := newComposeProject(t, &ownStore{t, storeDir(t)}, map[string]string{
+		"compose.yaml": `services:
+  bsd:
+    build: {context: ., dockerfile: bsd.Dockerfile, platforms: [freebsd/amd64]}
+    platform: freebsd/amd64
+    command: ["sh", "-c", "cat /made /copied; uname -s"]
+  linux:
+    build: {context: ., dockerfile: linux.Dockerfile}
+    command: ["sh", "-c", "cat /made; uname -s"]
+`,
+		"bsd.Dockerfile":   "FROM --platform=linux/amd64 " + mirrored(t, alpine) + " AS made\nRUN uname -s > /made\nFROM " + img + "\nCOPY --from=made /made /copied\nRUN uname -s > /made\n",
+		"linux.Dockerfile": "FROM " + mirrored(t, alpine) + "\nRUN uname -s > /made\n",
+	})
+	p.ok("build")
+	for service, want := range map[string]string{"bsd": "FreeBSD\nLinux\nFreeBSD\n", "linux": "Linux\nLinux\n"} {
+		if out := p.ok("run", "--rm", "-T", service).stdout; out != want {
+			t.Errorf("%s: %q, want %q", service, out, want)
+		}
+	}
+	p.ok("down", "-v", "--rmi", "local")
+}
+
 // freebsdServes checks that the project's page is served at addr.
 func freebsdServes(t *testing.T, what, addr string) {
 	t.Helper()
