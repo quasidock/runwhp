@@ -1,9 +1,13 @@
-//go:build linux
+//go:build linux || freebsd
 
 // Command watcher prints the inotify events under directories, for the
 // end-to-end tests, as inotifywait -m -r would, which alpine lacks:
 //
 //	watcher [-cat] PATH...
+//	watcher -kqueue PATH...
+//
+// With -kqueue, on FreeBSD alone, it watches with kqueue, as most programs
+// there do, the files too, as that tells only of what is open.
 //
 // It watches each PATH, and every directory below it, adding watches as
 // directories are made, prints "ready" once it has set them up, then a
@@ -23,15 +27,42 @@ import (
 	"unsafe"
 )
 
+// inotify's, which FreeBSD 15 has as Linux does.
+const (
+	inACCESS        = 0x1
+	inMODIFY        = 0x2
+	inATTRIB        = 0x4
+	inCLOSE_WRITE   = 0x8
+	inCLOSE_NOWRITE = 0x10
+	inOPEN          = 0x20
+	inMOVED_FROM    = 0x40
+	inMOVED_TO      = 0x80
+	inCREATE        = 0x100
+	inDELETE        = 0x200
+	inDELETE_SELF   = 0x400
+	inMOVE_SELF     = 0x800
+	inALL_EVENTS    = 0xfff
+	inQ_OVERFLOW    = 0x4000
+	inIGNORED       = 0x8000
+	inISDIR         = 0x40000000
+
+	eventSize = 16
+)
+
+type inotifyEvent struct {
+	Wd                int32
+	Mask, Cookie, Len uint32
+}
+
 var names = []struct {
 	m uint32
 	n string
 }{
-	{syscall.IN_MODIFY, "MODIFY"}, {syscall.IN_ATTRIB, "ATTRIB"}, {syscall.IN_CLOSE_WRITE, "CLOSE_WRITE"},
-	{syscall.IN_OPEN, "OPEN"}, {syscall.IN_MOVED_FROM, "MOVED_FROM"}, {syscall.IN_MOVED_TO, "MOVED_TO"},
-	{syscall.IN_CREATE, "CREATE"}, {syscall.IN_DELETE, "DELETE"}, {syscall.IN_DELETE_SELF, "DELETE_SELF"},
-	{syscall.IN_MOVE_SELF, "MOVE_SELF"}, {syscall.IN_ISDIR, "ISDIR"}, {syscall.IN_IGNORED, "IGNORED"},
-	{syscall.IN_Q_OVERFLOW, "OVERFLOW"},
+	{inMODIFY, "MODIFY"}, {inATTRIB, "ATTRIB"}, {inCLOSE_WRITE, "CLOSE_WRITE"},
+	{inOPEN, "OPEN"}, {inMOVED_FROM, "MOVED_FROM"}, {inMOVED_TO, "MOVED_TO"},
+	{inCREATE, "CREATE"}, {inDELETE, "DELETE"}, {inDELETE_SELF, "DELETE_SELF"},
+	{inMOVE_SELF, "MOVE_SELF"}, {inISDIR, "ISDIR"}, {inIGNORED, "IGNORED"},
+	{inQ_OVERFLOW, "OVERFLOW"},
 }
 
 func mask(m uint32) string {
@@ -46,19 +77,23 @@ func mask(m uint32) string {
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "-kqueue" {
+		watchKqueue(args[1:])
+		return
+	}
 	cat := len(args) > 0 && args[0] == "-cat"
 	if cat {
 		args = args[1:]
 	}
-	fd, err := syscall.InotifyInit1(syscall.IN_CLOEXEC)
+	fd, err := inotifyInit()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "inotify:", err)
 		os.Exit(1)
 	}
 	wds := map[int32]string{}
-	const events = syscall.IN_ALL_EVENTS &^ (syscall.IN_ACCESS | syscall.IN_CLOSE_NOWRITE)
+	const events = inALL_EVENTS &^ (inACCESS | inCLOSE_NOWRITE)
 	add := func(p string) {
-		wd, err := syscall.InotifyAddWatch(fd, p, events)
+		wd, err := inotifyAdd(fd, p, events)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "watch", p, err)
 			return
@@ -81,25 +116,25 @@ func main() {
 			fmt.Fprintln(os.Stderr, "read:", err)
 			os.Exit(1)
 		}
-		for off := 0; off+syscall.SizeofInotifyEvent <= n; {
-			ev := (*syscall.InotifyEvent)(unsafe.Pointer(&buf[off]))
+		for off := 0; off+eventSize <= n; {
+			ev := (*inotifyEvent)(unsafe.Pointer(&buf[off]))
 			name := ""
 			if ev.Len > 0 {
-				b := buf[off+syscall.SizeofInotifyEvent : off+syscall.SizeofInotifyEvent+int(ev.Len)]
+				b := buf[off+eventSize : off+eventSize+int(ev.Len)]
 				name = strings.TrimRight(string(b), "\x00")
 			}
-			off += syscall.SizeofInotifyEvent + int(ev.Len)
+			off += eventSize + int(ev.Len)
 			p := wds[ev.Wd]
 			if name != "" {
 				p = filepath.Join(p, name)
 			}
 			// A new directory is watched before its line is printed: a
 			// test that waits for the line may then change what is in it.
-			if ev.Mask&syscall.IN_CREATE != 0 && ev.Mask&syscall.IN_ISDIR != 0 {
+			if ev.Mask&inCREATE != 0 && ev.Mask&inISDIR != 0 {
 				add(p)
 			}
 			fmt.Println(mask(ev.Mask), p)
-			if cat && ev.Mask&(syscall.IN_CLOSE_WRITE|syscall.IN_MODIFY) != 0 {
+			if cat && ev.Mask&(inCLOSE_WRITE|inMODIFY) != 0 {
 				b, err := os.ReadFile(p)
 				if err != nil {
 					fmt.Println("content", p+":", "error", err)

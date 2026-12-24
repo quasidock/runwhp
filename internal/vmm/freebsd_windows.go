@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,9 @@ import (
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/ctrllink"
 	"github.com/quasidock/runwhp/internal/disk"
+	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/hostfs"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/iso9660"
 	"github.com/quasidock/runwhp/internal/kernel"
@@ -113,6 +116,7 @@ type freebsdGuest struct {
 	affinity    []int
 	disks, nics []virtio.Device
 	link        *ctrllink.Link
+	shares      *freebsdShares // nil without host folders
 	probe       *vm.Probe
 	status      *eventWriter
 	queue       *controlQueue
@@ -127,9 +131,102 @@ type freebsdGuest struct {
 
 	mu sync.Mutex
 	// own are the connections that end with the guest, as init does not end
-	// them: its control stream, and the container's input.
+	// them: its control stream, the container's input and its host folders'.
 	own []ctrllink.Conn
 }
+
+// freebsdShares are a FreeBSD container's host folders: one file system
+// with every share, which init mounts through FreeBSD's fusefs.
+type freebsdShares struct {
+	fs     *hostfs.FS
+	server *fuse.Server
+	// bound are the container's volumes that are host folders, by index.
+	bound  map[int]bool
+	mounts []guestspec.Mount
+	served sync.WaitGroup
+}
+
+// openFreeBSDShares opens cfg's host folders, bind-backed volumes among
+// them, or returns nil if it has none, and cfg's mounts as init makes them.
+// A delegated share is served as the others are: it may be.
+func openFreeBSDShares(root string, cfg *container.Config, logf func(string, ...any)) (*freebsdShares, error) {
+	// Mounts number the delegated shares from 0 too: here they follow the
+	// others.
+	var group, delegated []container.Share
+	for _, s := range cfg.Shares {
+		if s.Delegated {
+			delegated = append(delegated, s)
+		} else {
+			group = append(group, s)
+		}
+	}
+	plain := len(group)
+	group = append(group, delegated...)
+	var st containerStorage
+	s := &freebsdShares{bound: map[int]bool{}}
+	for i, u := range cfg.Volumes {
+		v, err := volume.Open(cmp.Or(u.Root, root)).Get(u.Name)
+		if err != nil || v.Kind() != volume.KindBind {
+			continue // a disk, made anew if it is missing
+		}
+		path, ro, err := volume.BindSource(v.Name, v.Options)
+		if err != nil {
+			return nil, err
+		}
+		share := container.Share{Path: path, ReadOnly: ro, Target: volumeTarget(cfg.Mounts, i)}
+		st.bound = append(st.bound, boundVolume{index: i, share: share, shareIndex: len(group)})
+		group = append(group, share)
+		s.bound[i] = true
+	}
+	s.mounts = slices.Clone(cfg.Mounts)
+	for i := range s.mounts {
+		if m := &s.mounts[i]; m.Kind == guestspec.MountBind && m.Delegated {
+			m.Share, m.Delegated = m.Share+plain, false
+		}
+	}
+	s.mounts = st.mounts(s.mounts)
+	if len(group) == 0 {
+		return s, nil
+	}
+	shares, err := hostShares(group)
+	if err != nil {
+		return nil, err
+	}
+	if s.fs, err = hostfs.New(shares, logf); err != nil {
+		return nil, err
+	}
+	s.server = &fuse.Server{FS: s.fs, Logf: logf, FreeBSD: true}
+	return s, nil
+}
+
+// serve answers init's requests on c until the guest is gone.
+func (s *freebsdShares) serve(c io.ReadWriter, logf func(string, ...any)) {
+	s.served.Add(1)
+	go func() {
+		defer s.served.Done()
+		if err := fuse.ServeStream(c, s.server, nil); err != nil {
+			logf("the host's folders: %v", err)
+		}
+	}()
+}
+
+// close closes what the guest left open, once it has stopped.
+func (s *freebsdShares) close(logf func(string, ...any)) {
+	if s.fs == nil {
+		return
+	}
+	s.served.Wait()
+	logf("%s", s.server.Stats())
+	s.fs.Close()
+}
+
+// readAheadConn is a connection part of which r has read ahead.
+type readAheadConn struct {
+	ctrllink.Conn
+	r io.Reader
+}
+
+func (c *readAheadConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
 // rescueDisk is the disk with FreeBSD's rescue program.
 func rescueDisk(path string) (virtio.Device, error) {
@@ -176,8 +273,18 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 		return none, err
 	}
 	// The root the kernel mounts: init, and where it mounts the rest.
-	img, err := iso9660.New("runwhp", []iso9660.File{{Name: "init", Data: init}, {Name: guestspec.SpecFile, Data: specJSON},
-		{Name: "dev", Dir: true}, {Name: "c", Dir: true}, {Name: "r", Dir: true}, {Name: "v", Dir: true}}, time.Now())
+	bootFiles := []iso9660.File{{Name: "init", Data: init}, {Name: guestspec.SpecFile, Data: specJSON},
+		{Name: "dev", Dir: true}, {Name: "c", Dir: true}, {Name: "r", Dir: true}, {Name: "s", Dir: true}, {Name: "v", Dir: true}}
+	if g.shares != nil && g.shares.fs != nil {
+		for name, path := range map[string]string{guestspec.FuseModule: g.files.Fuse, guestspec.NullModule: g.files.Null} {
+			data, err := storefile.Read(path)
+			if err != nil {
+				return none, fmt.Errorf("FreeBSD's module for host folders: %w", err)
+			}
+			bootFiles = append(bootFiles, iso9660.File{Name: name, Data: data})
+		}
+	}
+	img, err := iso9660.New("runwhp", bootFiles, time.Now())
 	if err != nil {
 		return none, err
 	}
@@ -280,7 +387,7 @@ func (g *freebsdGuest) stream(c ctrllink.Conn, seen map[string]bool, outputs *sy
 		return
 	}
 	seen[h.Stream] = true
-	if h.Stream == guestspec.PortControl || h.Stream == guestspec.PortStdin {
+	if h.Stream == guestspec.PortControl || h.Stream == guestspec.PortStdin || h.Stream == guestspec.StreamShares {
 		g.mu.Lock()
 		g.own = append(g.own, c)
 		g.mu.Unlock()
@@ -311,6 +418,12 @@ func (g *freebsdGuest) stream(c ctrllink.Conn, seen map[string]bool, outputs *sy
 			io.Copy(c, g.stdin)
 			c.CloseWrite()
 		}()
+	case guestspec.StreamShares:
+		if g.shares == nil || g.shares.fs == nil {
+			c.Close()
+			return
+		}
+		g.shares.serve(&readAheadConn{c, r}, g.logf)
 	default:
 		c.Close()
 	}
@@ -519,6 +632,11 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	if err != nil {
 		return fail, fmt.Errorf("the container's writable layer: %w", err)
 	}
+	shares, err := openFreeBSDShares(root, cfg, logf)
+	if err != nil {
+		return fail, err
+	}
+	defer shares.close(logf)
 	network, err := openNetwork(root, cfg, true, hooks.creating, logf)
 	if err != nil {
 		return fail, err
@@ -528,8 +646,10 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	spec := &guestspec.Spec{
 		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
 		Hostname: cfg.Hostname, Domainname: cfg.Domainname, Hosts: cfg.Hosts, KeepLayer: keep,
-		Volumes: len(cfg.Volumes), Mounts: cfg.Mounts, Debug: cfg.Debug, Stdin: cfg.Stdin, TTY: cfg.TTY, WaitStart: hooks.waitStart,
+		Volumes: len(cfg.Volumes), Mounts: shares.mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
+		Debug: cfg.Debug, Stdin: cfg.Stdin, TTY: cfg.TTY, WaitStart: hooks.waitStart,
 		ClockSync: clockPeriod(logf) > 0, Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs, FreeBSD: &guestspec.FreeBSD{},
+		Watch: shares.fs != nil && watchEnabled(),
 	}
 	if cfg.TTY {
 		if bio.Terminal {
@@ -539,7 +659,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		}
 	}
 	g := &freebsdGuest{files: files, spec: spec, memory: cfg.Memory, cpus: max(cfg.VCPUs(), 1), affinity: cfg.CPUSet(),
-		nics: network.devices(), probe: &vm.Probe{}, queue: proxy.queue, stdout: bio.Stdout, stderr: bio.Stderr, stopped: hooks.stopped, logf: logf}
+		nics: network.devices(), shares: shares, probe: &vm.Probe{}, queue: proxy.queue, stdout: bio.Stdout, stderr: bio.Stderr, stopped: hooks.stopped, logf: logf}
 	// As for a Linux guest, only a kept layer is flushed to the host's disk.
 	rootDisk := &virtio.Blk{File: overlay, Sectors: uint64(overlay.Size()) / 512, Serial: guestspec.RootSerial}
 	if keep {
@@ -552,6 +672,9 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	}
 	var direct []string
 	for i, u := range cfg.Volumes {
+		if shares.bound[i] {
+			continue
+		}
 		b, name, err := openFreeBSDVolume(root, u, i, spec.FreeBSD, &closers, logf)
 		if err != nil {
 			return fail, err
@@ -577,6 +700,10 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 
 	guest := newGuestStats(proxy)
 	g.status = &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStats: guest.deliver}
+	if spec.Watch {
+		w := newGuestWatch(func(ctx context.Context, port uint32) (GuestConn, error) { return g.link.Dial(ctx, port) }, logf)
+		defer w.follow(ctx, g.status, []*hostfs.FS{shares.fs})()
+	}
 	g.opened = func() { proxy.remote.Store(true) }
 	defer proxy.remote.Store(false)
 	handles := &vmHandles{link: g.link, network: network, blks: blks, probe: g.probe, guest: guest, logf: logf, cpus: g.cpus, directVolumes: direct}

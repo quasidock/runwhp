@@ -228,29 +228,44 @@ func (c *controller) sendStats(seq uint64) {
 	c.send(guestspec.Event{Stats: st})
 }
 
-// Where a struct kinfo_proc, of kern.proc.proc, has its size, its jail and
-// its number of threads: see sys/user.h.
+// kinfo is a struct kinfo_proc, of kern.proc.proc: a process.
+type kinfo []byte
+
+// Where it has what init reads of it: see sys/user.h. Its size comes first.
 const (
+	kinfoPID     = 0x48
 	kinfoJail    = 0x250
 	kinfoThreads = 0x254
 )
 
-// threadsIn counts the threads of the processes in jail jid.
-func threadsIn(jid int) int {
+func (k kinfo) int32(at int) int { return int(int32(binary.LittleEndian.Uint32(k[at:]))) }
+func (k kinfo) pid() int         { return k.int32(kinfoPID) }
+
+// jailed lists the processes in jail jid.
+func jailed(jid int) []kinfo {
 	b, err := unix.SysctlRaw("kern.proc.proc")
 	if err != nil {
-		return 0
+		return nil
 	}
-	n := 0
+	var out []kinfo
 	for len(b) >= 4 {
 		size := int(binary.LittleEndian.Uint32(b))
 		if size < kinfoThreads+4 || size > len(b) {
 			break
 		}
-		if int(binary.LittleEndian.Uint32(b[kinfoJail:])) == jid {
-			n += int(binary.LittleEndian.Uint32(b[kinfoThreads:]))
+		if k := kinfo(b[:size]); k.int32(kinfoJail) == jid {
+			out = append(out, k)
 		}
 		b = b[size:]
+	}
+	return out
+}
+
+// threadsIn counts the threads of the processes in jail jid.
+func threadsIn(jid int) int {
+	n := 0
+	for _, k := range jailed(jid) {
+		n += k.int32(kinfoThreads)
 	}
 	return n
 }

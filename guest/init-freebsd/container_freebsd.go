@@ -195,7 +195,8 @@ func runContainer(spec *guestspec.Spec, devs map[string]string, ctl *controller)
 		streamsErr <- nil
 	}()
 
-	if err := mountRoot(spec, devs); err != nil {
+	shares, err := mountRoot(spec, devs)
+	if err != nil {
 		return none, err
 	}
 	if err := writeEtc(spec); err != nil {
@@ -209,6 +210,9 @@ func runContainer(spec *guestspec.Spec, devs map[string]string, ctl *controller)
 	ctl.jail = jid
 	ctl.mu.Unlock()
 	debugf("the container's jail is %d", jid)
+	if shares != nil && spec.Watch {
+		serveWatch(shares, jid)
+	}
 	if err := <-streamsErr; err != nil {
 		return none, err
 	}
@@ -225,42 +229,54 @@ func runContainer(spec *guestspec.Spec, devs map[string]string, ctl *controller)
 	return status, err
 }
 
-// mountRoot mounts the container's root, its /dev, its volumes and its
-// tmpfs mounts.
-func mountRoot(spec *guestspec.Spec, devs map[string]string) error {
+// mountRoot mounts the container's root, its /dev, its volumes, its tmpfs
+// mounts and its host folders, whose requests the pump it returns passes on.
+func mountRoot(spec *guestspec.Spec, devs map[string]string) (shares *sharePump, err error) {
 	dev := devs[guestspec.RootSerial]
 	if dev == "" {
-		return errors.New("there is no root disk")
+		return nil, errors.New("there is no root disk")
 	}
 	flags := mntNoAtime
 	if !spec.KeepLayer {
 		flags |= mntAsync // thrown away after the run
 	}
 	if err := mountAt("ufs", dev, root, flags); err != nil {
-		return err
+		return nil, err
 	}
 	debugf("root mounted from %s", dev)
 	if spec.Volumes > 0 {
 		if err := mountAt("tmpfs", "", volumesDir, 0); err != nil {
-			return err
+			return nil, err
+		}
+	}
+	if slices.ContainsFunc(spec.Mounts, func(m guestspec.Mount) bool { return m.Kind == guestspec.MountBind }) {
+		owner, err := bindOwner(spec)
+		if err != nil {
+			return nil, err
+		}
+		if shares, err = mountShares(owner); err != nil {
+			return nil, err
 		}
 	}
 	for _, m := range spec.Mounts {
 		if err := mountOne(spec, m, devs); err != nil {
-			return fail(guestspec.ExitRuntime, "%s: %v", m.Target, err)
+			return nil, fail(guestspec.ExitRuntime, "%s: %v", m.Target, err)
 		}
 	}
 	dir, err := makeDir("/dev")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := addDeviceRules(); err != nil {
-		return err
+		return nil, err
 	}
-	return mountAt("devfs", "", dir, 0, text("ruleset", fmt.Sprint(containerRules)))
+	return shares, mountAt("devfs", "", dir, 0, text("ruleset", fmt.Sprint(containerRules)))
 }
 
 func mountOne(spec *guestspec.Spec, m guestspec.Mount, devs map[string]string) error {
+	if m.Kind == guestspec.MountBind {
+		return bindShare(m)
+	}
 	target, err := makeDir(m.Target)
 	if err != nil {
 		return err

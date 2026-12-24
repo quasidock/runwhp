@@ -33,6 +33,7 @@ func TestFreeBSDRefusal(t *testing.T) {
 		}},
 		{"", mount(guestspec.MountVolume)},
 		{"", mount(guestspec.MountTmpfs)},
+		{"", mount(guestspec.MountBind)},
 		{"through compose", func(s *runSpec, _ *networkOptions) { s.via = "compose" }},
 		{"--kernel", func(s *runSpec, _ *networkOptions) { s.kernel = "bzImage" }},
 		{"--kernel", func(s *runSpec, _ *networkOptions) { s.layers = []string{"a.ext4"} }},
@@ -54,7 +55,6 @@ func TestFreeBSDRefusal(t *testing.T) {
 		{"--init", func(s *runSpec, _ *networkOptions) { s.init = true }},
 		{"--storage-opt size", func(s *runSpec, _ *networkOptions) { s.storageSize = 1 << 30 }},
 		{"--volumes-from", func(s *runSpec, _ *networkOptions) { s.volumesFrom = []string{"c"} }},
-		{"/data: FreeBSD containers do not take host folders", mount(guestspec.MountBind)},
 		{"/data: FreeBSD containers do not take the host's sockets", mount(guestspec.MountSocket)},
 		{"/data: FreeBSD containers do not share volumes", func(s *runSpec, _ *networkOptions) {
 			s.mounts = []mountSpec{{kind: guestspec.MountVolume, target: "/data", shared: true}}

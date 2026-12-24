@@ -14,7 +14,13 @@ package guestspec
 // stream ends with an end of file. The host closes an output's connection
 // once it has passed on all of it, and init waits for that before it says
 // the container has ended.
+//
+// StreamShares is one more: the container's host folders, as the messages
+// of FUSE, which init passes on between the guest's kernel and the host's
+// server in the frames of package fuse.
 const (
+	StreamShares = "shares"
+
 	LinkMAC   = "02:52:57:48:50:ff"
 	LinkHost  = "169.254.247.1/30"
 	LinkGuest = "169.254.247.2/30"

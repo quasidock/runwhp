@@ -60,7 +60,6 @@ func freebsdRefusal(s *runSpec, network networkOptions) error {
 				return fmt.Errorf("%s: FreeBSD containers do not share volumes", m.target)
 			}
 		case guestspec.MountBind:
-			return fmt.Errorf("%s: FreeBSD containers do not take host folders yet: use a named volume", m.target)
 		default:
 			return fmt.Errorf("%s: FreeBSD containers do not take the host's sockets or pipes", m.target)
 		}

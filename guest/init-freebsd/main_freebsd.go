@@ -49,9 +49,15 @@ func fail(code int, format string, a ...any) *guestproc.Failure {
 var children *guestproc.Reaper
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == netHelperArg {
-		netHelper()
-		return
+	if len(os.Args) > 2 {
+		switch os.Args[1] {
+		case netHelperArg:
+			netHelper()
+			return
+		case replayHelperArg:
+			replayHelper()
+			return
+		}
 	}
 	if os.Getpid() != 1 {
 		fmt.Fprintln(os.Stderr, "runwhp-init-freebsd must run as PID 1 inside a runwhp guest")

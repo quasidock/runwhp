@@ -21,6 +21,10 @@ const (
 	// program's on the rescue disk.
 	SpecFile   = "spec.json"
 	RescueFile = "rescue"
+	// FuseModule and NullModule are modules of the kernel on the boot disk
+	// of a container with host folders, which init has it load.
+	FuseModule = "fusefs.ko"
+	NullModule = "nullfs.ko"
 )
 
 // ServeBase is Spec.Serve for a FreeBSD guest that makes an image's root:
