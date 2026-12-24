@@ -5882,15 +5882,25 @@ iteration 59, that a busy container give way by default.
   - A file a program merely watched could not be replaced on the host, as
     editors do when they save.
   - Reading a file changed its access time on the host.
-- **Found, and left:** host folders are slower than a Linux container's, by
-  about 0.4 ms a request. That is in [gaps](gaps.md), with where it goes.
+- **Found, and fixed, later:** runwhp did not fetch FreeBSD's kernel for a
+  container made through the Engine API, nor for one started after an update
+  that boots another kernel. The tests had the files from a folder, through
+  `RUNWHP_FREEBSD`, which hid it. They fetch them now, and `pull` brings the
+  kernel with the image.
+- **Found, and left:**
+  - Host folders are slower than a Linux container's, by about 0.4 ms a
+    request. That is in [gaps](gaps.md), with where it goes.
+  - `docker start -a` of a container that has stopped is refused, as it was
+    before this iteration. That is in gaps too.
+  - `container prune` reads the record of every image, at about 1.7 ms each:
+    1.8 s in the tests' store, which has 1,055.
 - **Tests.** The open flags, against a file of the host's too, what a FreeBSD
   guest may keep cached, handles closed and opened again, from several
   threads, the choice to give way, over loads given it, a volume's change of
   system, and each refusal in unit tests; the file server's on Linux and
   FreeBSD; the fuzz targets of the host's folders, with FreeBSD's ways; and
-  TestFreeBSDBinds, Watch, UserNetwork, Files, Options, Docker and Compose in
-  the e2e suite.
+  TestFreeBSDBinds, Watch, UserNetwork, Files, Options, Docker, Compose and
+  KernelFetch in the e2e suite.
 
 Checks; the numbers are in `out/bench/i61/results.txt`:
 - Linux containers, against iteration 60's build: `run --rm` 115.4 ms against
@@ -5914,30 +5924,51 @@ Checks; the numbers are in `out/bench/i61/results.txt`:
 - The fuzz targets this iteration changed or reaches, FuzzOps, FuzzServer and
   FuzzStream, ran a minute each with nothing found.
 
-The matrix ran clean three times in a row on the final code (m61-2 to
-m61-4), each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel,
-and nerdctl in each: 419 tests passed and 2 skipped with runwhp's kernel, 393
-and 28 with WSL's, where FreeBSD's tests have nothing to do, and nerdctl's 7
-every time. The run before failed in two of the four, in TestFreeBSDUserNetwork
-alone: of two networks that two containers share, the first that knows a name
-answers for it, as with Docker, and the test asked for an IPv6 address
-whichever that was. It asks on the network that has IPv6 now.
+The matrix ran clean three times in a row on the final code (m61-13 to
+m61-15), each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel,
+and nerdctl in each: 420 tests passed and 2 skipped with runwhp's kernel, 393
+and 29 with WSL's, where FreeBSD's tests have nothing to do, and nerdctl's 7
+every time. FreeBSD's kernel was the published one.
 
-Runs took 481 to 526 s by default, 448 to 525 s with one vCPU, 593 to 656 s
-with 16 and 467 to 499 s with WSL's kernel, against iteration 60's 419 to
+Eleven runs came before. Six were clean, three of them (m61-2 to m61-4) with
+FreeBSD's kernel from a folder. Five failed, each in one test and through the
+test, not runwhp:
+- m61-1, TestFreeBSDUserNetwork: of two networks that two containers share, the
+  first that knows a name answers for it, as with Docker, and the test asked
+  for an IPv6 address whichever that was. It asks on the network that has IPv6
+  now.
+- m61-5, TestNerdctlContainerdRestart: it read a file that the container had
+  just emptied to write it anew. The container writes it beside and renames it
+  now.
+- m61-7, TestRestarting: its checks had the 2 s before the next restart, and
+  `container prune` took 1.8 of them. They have a container that waits an hour
+  now.
+- m61-9, TestInit: a `stop` took 3.07 s, for 3 at most. Tests beside it took 2
+  to 4 s longer than they do, with the host's processors 13 % busy, and
+  Windows has file operations of 2 to 8 s on that disk in most hours of the
+  matrix, so most likely the disk stood still. Limits like it only tell a
+  container that ended by itself from one that `stop` killed after 10 s, and
+  are 9 s now in tests that run beside others. The matrix logs how long a
+  small write takes, every second.
+- m61-11, TestBuildx: one of two builds at once ended with "Access is denied".
+  buildx replaces a file in its folder as it starts, once, and another program
+  had the old one open. Which is not known: it was once in 683 runs, and did
+  not come again. The builds have a folder each now.
+
+Runs took 506 to 525 s by default, 475 to 482 s with one vCPU, 654 to 669 s
+with 16 and 489 to 515 s with WSL's kernel, against iteration 60's 419 to
 463, 437 to 454, 525 to 558 and 462 to 480. Most of it is the new tests, which
 wait for memory with the others. But with WSL's kernel, which runs none of
-them, the same 393 tests add up to about 6 % more too (medians of three; the
-fastest run is level with iteration 60's). Why is not known: the tests that
-were slower showed no steady difference with `RUNWHP_CPU_PRIORITY=normal`,
-but for TestCPUBindConcurrent, 3.35 s against 2.7 beside other tests and the
-same alone.
+them, the same 393 tests add up to about 5 % more too (medians of three; the
+fastest run is level with iteration 60's). Why is not known: runwhp's commands
+do the same file operations as iteration 60's, and the tests that were slower
+showed no steady difference with `RUNWHP_CPU_PRIORITY=normal`, but for
+TestCPUBindConcurrent, 3.35 s against 2.7 beside other tests and the same
+alone.
 
-The matrix had the files of the FreeBSD artifact's revision 2 from a folder,
-through `RUNWHP_FREEBSD`. GitHub publishes it, as 15.2-2, once this is on main,
-and runwhp still fetches 15.2-1, which has no modules: until it is pinned to
-the new one, FreeBSD containers have host folders and `export` with that
-setting alone.
+GitHub has published revision 2 of the FreeBSD artifact, as 15.2-2, and runwhp
+is pinned to it. With nothing in the store, the first FreeBSD container had
+its kernel and its image, and ran, after 16 s.
 
 ## Iteration 60 results
 
