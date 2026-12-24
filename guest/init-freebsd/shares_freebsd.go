@@ -55,8 +55,8 @@ func loadModule(name string) error {
 // sharePump passes a FUSE session's messages between the kernel and the
 // host.
 type sharePump struct {
-	dev  int // /dev/fuse, whose reads wait
-	conn int // the connection with the host, likewise
+	dev  int // /dev/fuse, whose reads do not wait
+	conn int // the connection with the host, whose reads do
 
 	sending sync.Mutex // each frame is written whole
 
@@ -73,7 +73,7 @@ const ownRequest = 1 << 63
 
 // mountShares mounts the shares, with owner the owner of host files without
 // one of their own, "UID:GID".
-func mountShares(owner string) (*sharePump, error) {
+func mountShares(spec *guestspec.Spec, owner string) (*sharePump, error) {
 	for _, m := range []string{guestspec.FuseModule, guestspec.NullModule} {
 		if err := loadModule(m); err != nil {
 			return nil, err
@@ -84,7 +84,7 @@ func mountShares(owner string) (*sharePump, error) {
 	if err != nil {
 		return nil, err
 	}
-	dev, err := unix.Open("/dev/fuse", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	dev, err := unix.Open("/dev/fuse", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("opening /dev/fuse: %w", err)
 	}
@@ -97,8 +97,16 @@ func mountShares(owner string) (*sharePump, error) {
 		return nil, err
 	}
 	p := &sharePump{dev: dev, conn: conn, own: map[uint64]chan fuse.Errno{}, waiting: map[uint64]bool{}}
-	go p.requests()
 	go p.replies()
+	slots, err := mapSlots(spec.FreeBSD.Slots)
+	if err != nil {
+		logf("the host's folders go over the control link: %v", err)
+	}
+	if len(slots) > 0 {
+		p.throughSlots(slots)
+	} else {
+		go p.requests()
+	}
 	// Without access times, which the kernel would write to each file read.
 	err = mountAt("fusefs", "/dev/fuse", sharesDir, mntNoAtime, text("fd", strconv.Itoa(dev)), flag("allow_other"), flag("default_permissions"),
 		text("linux_errnos", "1"), text("timeout=", strconv.Itoa(fuseTimeout)), text("fsname=", "runwhp"))
@@ -118,32 +126,44 @@ func (p *sharePump) requests() {
 	defer unix.Shutdown(p.conn, unix.SHUT_WR) // the host's server ends
 	buf := make([]byte, frameHeader+fuse.MaxFrame)
 	for {
-		n, err := unix.Read(p.dev, buf[frameHeader:])
-		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
-			continue
-		}
-		if err != nil || n == 0 {
-			debugf("the host's folders are unmounted: %v", err) // ENODEV
+		n, ok := p.kernelNext(buf[frameHeader:])
+		if !ok {
 			return
 		}
-		msg := buf[frameHeader : frameHeader+n]
-		unique, answered := binary.LittleEndian.Uint64(msg[8:]), fuse.Answered(fuse.Opcode(msg))
-		p.mu.Lock()
-		dead := p.dead
-		if !dead && answered {
-			p.waiting[unique] = true
-		}
-		p.mu.Unlock()
-		if dead {
-			if answered {
-				p.refuse(unique)
-			}
+		if !p.expect(buf[frameHeader : frameHeader+n]) {
 			continue
 		}
 		if err := p.send(buf[:frameHeader+n]); err != nil {
 			logf("the host's folders: sending a request: %v", err)
 			p.fail()
 		}
+	}
+}
+
+// expect notes that the kernel waits for an answer to msg, if it does, or
+// refuses it once the host is gone, and returns false.
+func (p *sharePump) expect(msg []byte) bool {
+	unique, answered := binary.LittleEndian.Uint64(msg[8:]), fuse.Answered(fuse.Opcode(msg))
+	p.mu.Lock()
+	dead := p.dead
+	if !dead && answered {
+		p.waiting[unique] = true
+	}
+	p.mu.Unlock()
+	if dead && answered {
+		p.refuse(unique)
+	}
+	return !dead
+}
+
+// answer gives the kernel the host's answer to a request of its.
+func (p *sharePump) answer(msg []byte) {
+	p.mu.Lock()
+	delete(p.waiting, binary.LittleEndian.Uint64(msg[8:]))
+	p.mu.Unlock()
+	// One the kernel no longer waits for is refused, as after a signal.
+	if _, err := unix.Write(p.dev, msg); err != nil {
+		debugf("the host's folders: an answer the kernel does not take: %v", err)
 	}
 }
 
@@ -214,20 +234,16 @@ func (p *sharePump) replies() {
 			return
 		}
 		unique := binary.LittleEndian.Uint64(msg[8:])
+		if unique&ownRequest == 0 {
+			p.answer(msg)
+			continue
+		}
 		p.mu.Lock()
 		c := p.own[unique]
 		delete(p.own, unique)
-		delete(p.waiting, unique)
 		p.mu.Unlock()
-		if unique&ownRequest != 0 {
-			if c != nil {
-				c <- fuse.Errno(-int32(binary.LittleEndian.Uint32(msg[4:])))
-			}
-			continue
-		}
-		// One the kernel no longer waits for is refused, as after a signal.
-		if _, err := unix.Write(p.dev, msg); err != nil {
-			debugf("the host's folders: an answer the kernel does not take: %v", err)
+		if c != nil {
+			c <- fuse.Errno(-int32(binary.LittleEndian.Uint32(msg[4:])))
 		}
 	}
 }

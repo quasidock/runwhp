@@ -61,4 +61,14 @@ type FreeBSD struct {
 	// epoch: the kernel knows no clock but what it is told, and a container
 	// without Spec.ClockSync is told once.
 	Now int64 `json:"now,omitempty"`
+	// Slots, if set, are the slots of package fuse, in which the host answers
+	// the requests of the container's host folders.
+	Slots *Slots `json:"slots,omitempty"`
+}
+
+// Slots says where the memory of Count slots is: at a guest physical
+// address, out of the memory the kernel was told of.
+type Slots struct {
+	At    uint64 `json:"at"`
+	Count int    `json:"count"`
 }

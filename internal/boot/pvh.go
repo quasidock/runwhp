@@ -141,7 +141,7 @@ func loadPVH(first []byte, low, high uint64, l Layout, k *Kernel, cmdline string
 	}
 
 	// hvm_memmap_table_entry: address, size, type, reserved.
-	entries := memoryMap(low, high)
+	entries := memoryMap(low, high, l.Reserved)
 	mm := first[pvhMemmap:]
 	for i, e := range entries {
 		le.PutUint64(mm[i*24:], e.addr)

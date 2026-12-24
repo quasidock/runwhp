@@ -29,6 +29,7 @@ const watchPendingMax = 1 << 17
 type guestWatch struct {
 	port  func(ctx context.Context, port uint32) (GuestConn, error) // connects to init's port
 	logf  func(string, ...any)
+	seen  func()        // if set, called as changes are seen, before init is told
 	ready chan struct{} // closed once init listens, as the guest has said it is ready or started
 	once  sync.Once
 
@@ -81,6 +82,9 @@ func (w *guestWatch) listening() { w.once.Do(func() { close(w.ready) }) }
 func (w *guestWatch) post(cs []guestspec.WatchChange) {
 	if len(cs) == 0 {
 		return
+	}
+	if w.seen != nil {
+		w.seen()
 	}
 	w.mu.Lock()
 	room := watchPendingMax - len(w.pending)

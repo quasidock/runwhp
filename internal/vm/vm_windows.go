@@ -70,6 +70,12 @@ type Config struct {
 	// Devices are the functions of the guest's PCI bus, in order.
 	Devices []virtio.Device
 
+	// Doorbell, if set, is called as the guest writes 32 bits, v, to
+	// DoorbellPort, on the vCPU's thread: the guest goes on once it returns,
+	// so what it writes to the guest's memory, mem, is there by then. Several
+	// vCPUs may ring at once.
+	Doorbell func(mem virtio.Memory, v uint32)
+
 	// Probe, if set, reports on the guest while it runs.
 	Probe *Probe
 
@@ -405,6 +411,23 @@ func (p *Prepared) PlaceKernel(k *boot.Kernel) error {
 	p.kernel, p.layout = k, layout
 	boottrace.Mark("vm kernel placed")
 	return nil
+}
+
+// DoorbellPort is the I/O port Config.Doorbell hears.
+const DoorbellPort = 0x5250
+
+// Reserve keeps the last n bytes of the guest's low RAM, whole chunks, from
+// its kernel, for the guest and the host to share, and returns where they
+// are. It is called before Run, once, after PlaceKernel.
+func (p *Prepared) Reserve(n uint64) (gpa uint64, err error) {
+	if p.ran || p.kernel == nil || p.layout.Reserved != 0 {
+		return 0, errors.New("the machine has no kernel yet, has run, or has memory reserved")
+	}
+	if n == 0 || n%ChunkSize != 0 || n > p.low/4 || p.low < n+p.kernel.MinMemory()+(16<<20) {
+		return 0, fmt.Errorf("%d MiB cannot be reserved of the guest's %d", n>>20, p.low>>20)
+	}
+	p.layout.Reserved = n
+	return p.low - n, nil
 }
 
 // Prefault maps the chunks of guest RAM at addrs ahead of the guest, behind
@@ -1272,6 +1295,10 @@ func (v *vcpu) handleIO(exit *whp.ExitContext) error {
 	}
 	v.ioPorts[port]++
 	rax := exit.IoRax()
+	if port == DoorbellPort && info&1 != 0 && size == 4 && m.cfg.Doorbell != nil {
+		m.cfg.Doorbell(m, uint32(rax))
+		return m.part.SetRegs(v.index, []uint32{whp.RegRip}, []whp.RegValue{whp.Reg64(exit.Rip() + exit.InstrLen())})
+	}
 	m.portMu.Lock()
 	if info&1 != 0 { // OUT
 		m.portOut(port, uint32(rax))

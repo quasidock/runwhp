@@ -58,7 +58,7 @@ const (
 // freebsdCmdline is the environment FreeBSD's kernel is started with. It has
 // no loader to read it from files: the serial port is named here, and the
 // keyboard controller, which there is none of, is not looked for.
-func freebsdCmdline(debug bool) string {
+func freebsdCmdline(debug, shares bool) string {
 	line := "vfs.root.mountfrom=cd9660:/dev/vtbd0 init_path=/init" +
 		" hint.uart.0.at=isa hint.uart.0.port=0x3f8 hint.uart.0.flags=0x10 hint.uart.0.irq=4 console=comconsole boot_serial=1" +
 		" hint.atkbd.0.disabled=1 kern.panic_reboot_wait_time=0" +
@@ -66,6 +66,11 @@ func freebsdCmdline(debug bool) string {
 		// the kernel would have all its processors meet 3,000 times,
 		// spinning: on a host with none to spare, that takes minutes.
 		" kern.timecounter.invariant_tsc=0"
+	if shares {
+		// How much of a file one request carries: 64 KiB without. More would
+		// have small writes within large files read more first.
+		line += " vfs.maxbcachebuf=131072"
+	}
 	if !debug {
 		// Each byte on the serial port costs an exit. A panic is written
 		// there all the same.
@@ -155,6 +160,8 @@ type freebsdGuest struct {
 type freebsdShares struct {
 	fs     *hostfs.FS
 	server *fuse.Server
+	stream *fuse.StreamServer // once opened is closed
+	opened chan struct{}
 	// bound are the container's volumes that are host folders, by index.
 	bound  map[int]bool
 	mounts []guestspec.Mount
@@ -178,7 +185,7 @@ func openFreeBSDShares(root string, cfg *container.Config, logf func(string, ...
 	plain := len(group)
 	group = append(group, delegated...)
 	var st containerStorage
-	s := &freebsdShares{bound: map[int]bool{}}
+	s := &freebsdShares{bound: map[int]bool{}, opened: make(chan struct{})}
 	for i, u := range cfg.Volumes {
 		v, err := volume.Open(cmp.Or(u.Root, root)).Get(u.Name)
 		if err != nil || v.Kind() != volume.KindBind {
@@ -218,12 +225,25 @@ func openFreeBSDShares(root string, cfg *container.Config, logf func(string, ...
 // serve answers init's requests on c until the guest is gone.
 func (s *freebsdShares) serve(c io.ReadWriter, logf func(string, ...any)) {
 	s.served.Add(1)
+	s.stream = fuse.NewStreamServer(c, s.server)
+	close(s.opened)
 	go func() {
 		defer s.served.Done()
-		if err := fuse.ServeStream(c, s.server, nil); err != nil {
+		if err := s.stream.Serve(nil, nil); err != nil {
 			logf("the host's folders: %v", err)
 		}
 	}()
+}
+
+// ServeSlot is fuse.SlotSession's. Init opens the session's stream before it
+// uses its slots, but the host may not have taken it yet.
+func (s *freebsdShares) ServeSlot(req, reply []byte) (uint32, bool) {
+	select {
+	case <-s.opened:
+		return s.stream.ServeSlot(req, reply)
+	case <-time.After(5 * time.Second):
+		return 0, true // no init of runwhp's: its request stays unanswered
+	}
 }
 
 // close closes what the guest left open, once it has stopped.
@@ -284,34 +304,8 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	if g.spec.FreeBSD != nil {
 		g.spec.FreeBSD.Now = time.Now().UnixNano()
 	}
-	specJSON, err := json.Marshal(g.spec)
-	if err != nil {
-		return none, err
-	}
-	// The root the kernel mounts: init, and where it mounts the rest.
-	bootFiles := []iso9660.File{{Name: "init", Data: init}, {Name: guestspec.SpecFile, Data: specJSON}}
-	for _, dir := range []string{"c", "dev", "r", "s", "v", "x"} {
-		bootFiles = append(bootFiles, iso9660.File{Name: dir, Dir: true})
-	}
-	modules := map[string]string{}
-	if g.spec.Serve != guestspec.ServeBase {
-		modules[guestspec.NullModule] = g.files.Null // for export too
-	}
-	if g.shares != nil && g.shares.fs != nil {
-		modules[guestspec.FuseModule] = g.files.Fuse
-	}
-	for name, path := range modules {
-		data, err := storefile.Read(path)
-		if err != nil {
-			return none, fmt.Errorf("FreeBSD's kernel modules: %w", err)
-		}
-		bootFiles = append(bootFiles, iso9660.File{Name: name, Data: data})
-	}
-	img, err := iso9660.New("runwhp", bootFiles, time.Now())
-	if err != nil {
-		return none, err
-	}
-	devices := []virtio.Device{&virtio.Blk{File: img, Sectors: uint64(img.Size()) / 512, ReadOnly: true, Serial: guestspec.BootSerial}}
+	bootDisk := &virtio.Blk{ReadOnly: true, Serial: guestspec.BootSerial}
+	devices := []virtio.Device{bootDisk}
 	devices = append(devices, g.disks...)
 	devices = append(devices, g.nics...)
 	devices = append(devices, g.link.Device())
@@ -334,6 +328,15 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	if err := prep.PlaceKernel(k); err != nil {
 		return none, err
 	}
+	doorbell, err := g.openSlots(prep)
+	if err != nil {
+		return none, err
+	}
+	// The root the kernel mounts, now that init's spec is whole.
+	if bootDisk.File, err = g.bootDisk(init); err != nil {
+		return none, err
+	}
+	bootDisk.Sectors = uint64(bootDisk.File.(*iso9660.Image).Size()) / 512
 
 	ln, err := g.link.Listen(guestspec.StreamPort)
 	if err != nil {
@@ -362,9 +365,9 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	}
 	g.status.onFinal = func() { g.probe.Stop("init is done") }
 	res, err := prep.Run(ctx, vm.Config{
-		Kernel: k, Cmdline: freebsdCmdline(g.spec.Debug), Memory: g.memory, CPUs: g.cpus, Affinity: g.affinity,
+		Kernel: k, Cmdline: freebsdCmdline(g.spec.Debug, g.shares != nil && g.shares.fs != nil), Memory: g.memory, CPUs: g.cpus, Affinity: g.affinity,
 		GiveWay: g.spec.Serve == "" && givesWay(g.logf),
-		Devices: devices, Probe: g.probe, ConsoleLine: g.consoleLine, Stopped: g.stopped, Release: g.release, Logf: g.logf,
+		Devices: devices, Probe: g.probe, ConsoleLine: g.consoleLine, Stopped: g.stopped, Release: g.release, Logf: g.logf, Doorbell: doorbell,
 	})
 	mu.Lock()
 	if booted {
@@ -393,6 +396,61 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 		}
 	}
 	return res, err
+}
+
+// The doorbell is the guest's contract, and the machine's.
+const _ = uint(guestspec.DoorbellPort-vm.DoorbellPort) + uint(vm.DoorbellPort-guestspec.DoorbellPort)
+
+// maxShareSlots is how many of its host folders' requests a guest has
+// answered at once in slots, of its vCPUs': each holds one meanwhile.
+const maxShareSlots = 8
+
+// openSlots gives the guest slots for its host folders, if it has any, in
+// memory its kernel is not told of, unless RUNWHP_FREEBSD_SLOTS is 0, and
+// returns what answers them.
+func (g *freebsdGuest) openSlots(prep *vm.Prepared) (func(virtio.Memory, uint32), error) {
+	if g.shares == nil || g.shares.fs == nil || os.Getenv("RUNWHP_FREEBSD_SLOTS") == "0" {
+		return nil, nil
+	}
+	n := min(max(g.cpus, 1), maxShareSlots)
+	at, err := prep.Reserve((uint64(n)*fuse.SlotSize + vm.ChunkSize - 1) &^ (vm.ChunkSize - 1))
+	if err != nil {
+		return nil, err
+	}
+	g.spec.FreeBSD.Slots = &guestspec.Slots{At: at, Count: n}
+	slots := &fuse.Slots{Base: at}
+	for range n {
+		slots.Sessions = append(slots.Sessions, g.shares)
+	}
+	return func(mem virtio.Memory, v uint32) { slots.Ring(mem, v) }, nil
+}
+
+// bootDisk is the disk the kernel mounts as its root: init, its spec, the
+// modules it may load, and where it mounts the rest.
+func (g *freebsdGuest) bootDisk(init []byte) (*iso9660.Image, error) {
+	specJSON, err := json.Marshal(g.spec)
+	if err != nil {
+		return nil, err
+	}
+	files := []iso9660.File{{Name: "init", Data: init}, {Name: guestspec.SpecFile, Data: specJSON}}
+	for _, dir := range []string{"c", "dev", "r", "s", "v", "x"} {
+		files = append(files, iso9660.File{Name: dir, Dir: true})
+	}
+	modules := map[string]string{}
+	if g.spec.Serve != guestspec.ServeBase {
+		modules[guestspec.NullModule] = g.files.Null // for export too
+	}
+	if g.shares != nil && g.shares.fs != nil {
+		modules[guestspec.FuseModule] = g.files.Fuse
+	}
+	for name, path := range modules {
+		data, err := storefile.Read(path)
+		if err != nil {
+			return nil, fmt.Errorf("FreeBSD's kernel modules: %w", err)
+		}
+		files = append(files, iso9660.File{Name: name, Data: data})
+	}
+	return iso9660.New("runwhp", files, time.Now())
 }
 
 // stream takes a connection init opened, for the stream it names.
@@ -738,6 +796,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
 	if spec.Watch {
 		w := newGuestWatch(func(ctx context.Context, port uint32) (GuestConn, error) { return g.link.Dial(ctx, port) }, logf)
+		w.seen = shares.server.DropListed
 		defer w.follow(ctx, g.status, []*hostfs.FS{shares.fs})()
 	}
 	g.opened = func() { proxy.remote.Store(true) }

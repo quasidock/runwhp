@@ -25,4 +25,6 @@ const (
 	LinkHost  = "169.254.247.1/30"
 	LinkGuest = "169.254.247.2/30"
 	LinkMTU   = 65500
+	// DoorbellPort is the I/O port that has the host look at a slot.
+	DoorbellPort = 0x5250
 )

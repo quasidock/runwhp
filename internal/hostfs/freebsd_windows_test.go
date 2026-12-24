@@ -3,6 +3,7 @@
 package hostfs
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -44,6 +45,67 @@ func TestFreeBSDCreateKeeps(t *testing.T) {
 	}
 	if b, err := os.ReadFile(path); string(b) != "the host's" || err != nil {
 		t.Errorf("the host's file has %q, %v", b, err)
+	}
+}
+
+// TestFreeBSDListed has a FreeBSD guest list a directory and look up what is
+// in it: the look-ups give what they would have without the listing, and
+// what the host changes shows once it is seen.
+func TestFreeBSDListed(t *testing.T) {
+	const opLookup, opForget, opReaddir = 1, 2, 28
+	dir := testDir(t)
+	fs := newFS(t, Share{Path: dir})
+	fs.FreeBSD = true
+	share := walk(t, fs, "0").Node
+	s := &fuse.Server{FS: fs, Logf: t.Logf, FreeBSD: true}
+	le := binary.LittleEndian
+	reply := make([]byte, 32<<10)
+	do := func(op uint32, node uint64, body ...byte) []byte {
+		t.Helper()
+		req := make([]byte, 40, 40+len(body))
+		le.PutUint32(req, uint32(40+len(body)))
+		le.PutUint32(req[4:], op)
+		le.PutUint64(req[16:], node)
+		n := s.Serve(append(req, body...), [][]byte{reply})
+		if op != opForget && (n < 16 || le.Uint32(reply[4:]) != 0) {
+			t.Fatalf("operation %d: %d bytes, error %d", op, n, int32(le.Uint32(reply[4:])))
+		}
+		return bytes.Clone(reply[min(n, 16):n])
+	}
+	// The attributes of an entry, past how long they hold.
+	lookup := func(name string) []byte { return do(opLookup, share, append([]byte(name), 0)...)[40:] }
+	list := func() {
+		fh, err := fs.Opendir(ctx, share)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := le.AppendUint64(nil, fh)
+		body = le.AppendUint32(le.AppendUint64(body, 0), 16<<10)
+		do(opReaddir, share, append(body, make([]byte, 20)...)...)
+		fs.Releasedir(share, fh)
+	}
+	names := []string{"empty", "file", "read-only", "directory"}
+	write(t, filepath.Join(dir, "empty"), "")
+	write(t, filepath.Join(dir, "file"), "contents")
+	write(t, filepath.Join(dir, "read-only"), "x")
+	os.Chmod(filepath.Join(dir, "read-only"), 0o444)
+	t.Cleanup(func() { os.Chmod(filepath.Join(dir, "read-only"), 0o644) })
+	os.Mkdir(filepath.Join(dir, "directory"), 0o755)
+	want := map[string][]byte{}
+	for _, n := range names {
+		want[n] = lookup(n)
+	}
+	list()
+	for _, n := range names {
+		if got := lookup(n); !bytes.Equal(got, want[n]) {
+			t.Errorf("%s, listed: % x\nwant % x", n, got, want[n])
+		}
+	}
+	list()
+	write(t, filepath.Join(dir, "file"), "longer contents")
+	s.DropListed()
+	if size := le.Uint64(lookup("file")[8:]); size != 15 {
+		t.Errorf("the host's change: %d bytes", size)
 	}
 }
 

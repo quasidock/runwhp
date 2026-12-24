@@ -152,6 +152,9 @@ type Layout struct {
 	InitrdAt uint64
 	// StartInfo is where a PVH kernel's hvm_start_info is; 0 for Linux.
 	StartInfo uint64
+	// Reserved is how many bytes at the end of low RAM the memory map keeps
+	// from the kernel, which LoadPlaced is told.
+	Reserved uint64
 }
 
 // Load places the kernel, an optional initramfs, the command line,
@@ -264,7 +267,7 @@ func LoadPlaced(mem Memory, low, high uint64, l Layout, k *Kernel, initrd [][]by
 	}
 
 	// e820 memory map.
-	entries := memoryMap(low, high)
+	entries := memoryMap(low, high, l.Reserved)
 	for i, e := range entries {
 		p := zp[0x2d0+i*20:]
 		le.PutUint64(p[0:], e.addr)
@@ -305,14 +308,18 @@ type memoryRange struct {
 	kind       uint32
 }
 
-// memoryMap is the memory of a guest with low bytes of RAM from address 0
-// and high bytes more from HighMemoryBase.
-func memoryMap(low, high uint64) []memoryRange {
+// memoryMap is the memory of a guest with low bytes of RAM from address 0,
+// the last kept of which are not its kernel's, and high bytes more from
+// HighMemoryBase.
+func memoryMap(low, high, kept uint64) []memoryRange {
 	const ram, reserved = 1, 2
 	m := []memoryRange{
 		{0, lowMemEnd, ram},
 		{lowMemEnd, highMem - lowMemEnd, reserved},
-		{highMem, low - highMem, ram},
+		{highMem, low - kept - highMem, ram},
+	}
+	if kept > 0 {
+		m = append(m, memoryRange{low - kept, kept, reserved})
 	}
 	if high > 0 {
 		m = append(m, memoryRange{HighMemoryBase, high, ram})

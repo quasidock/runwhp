@@ -136,6 +136,18 @@ func TestLoadPVH(t *testing.T) {
 	if n != 4 || ram != lowMemEnd+low-highMem+high {
 		t.Errorf("a memory map of %d ranges, %d MiB of RAM", n, ram>>20)
 	}
+	// Memory kept from the kernel is said to be so.
+	l.Reserved = 4 << 20
+	if l, err = LoadPlaced(mem, low, high, l, k, nil, "", nil, []uint32{0}); err != nil {
+		t.Fatal(err)
+	}
+	mm = mem[le.Uint64(mem[l.StartInfo:][40:]):]
+	if at, size, kind := le.Uint64(mm[3*24:]), le.Uint64(mm[3*24+8:]), le.Uint32(mm[3*24+16:]); at != low-4<<20 || size != 4<<20 || kind != 2 {
+		t.Errorf("4 MiB kept are %d MiB at %#x, of type %d", size>>20, at, kind)
+	}
+	if end := le.Uint64(mm[2*24:]) + le.Uint64(mm[2*24+8:]); end != low-4<<20 {
+		t.Errorf("RAM below them ends at %#x", end)
+	}
 	if _, err := LoadPlaced(mem, low, high, l, k, [][]byte{{1}}, "", nil, []uint32{0}); err == nil {
 		t.Error("an initramfs was taken")
 	}

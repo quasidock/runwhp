@@ -263,7 +263,7 @@ func mountRoot(spec *guestspec.Spec, devs map[string]string) (shares *sharePump,
 		if err != nil {
 			return nil, err
 		}
-		if shares, err = mountShares(owner); err != nil {
+		if shares, err = mountShares(spec, owner); err != nil {
 			return nil, err
 		}
 	}
