@@ -875,6 +875,39 @@
     platform asked, where Docker's classic builder builds it for the
     image's own.
   - nerdctl's `--platform` is left as it was: linux/amd64 only.
+- FreeBSD containers:
+  - What they do not take yet, or cannot, is refused by name; the README
+    lists it. Host folders, user-defined networks, the Engine API and
+    compose are the ones to do next. nerdctl with FreeBSD images is untried.
+  - The kernel is 15.2-RELEASE's, with none of the security patches issued
+    for it since: a new build of runwhp's artifact has to bring them, and
+    `freebsd-update` in a container does not touch it. Images of 14.3 and
+    15.0 run on it; those of a newer release may not.
+  - The first `pkg install` in a container takes about two minutes, a minute
+    and a half of it `pkg`'s own work on its catalogue.
+  - FreeBSD's UFS never has its disk flush. runwhp flushes a volume's, and
+    a kept container's, a second after a write, so if Windows itself stops,
+    what was synced in about the last second may be lost, and as the disk
+    may then have later writes without earlier ones, `fsck_ffs` may have to
+    drop files. This was not tried with a real stop of Windows. A killed
+    runwhp loses nothing: Windows has its writes.
+  - Making and removing files is slow on a volume or a kept container, as
+    each writes its directory at once: 10,000 new files take 3.3 s, where
+    a Linux volume takes 0.1. With soft updates they took 0.25, but files
+    whose data was synced lost their names when runwhp was killed.
+  - What a container deletes does not give its space back to the host: a
+    volume or kept container keeps the size it once had.
+  - A root and a volume have 64 GiB unless a volume is given `size`, and
+    room for one file per 32 KiB, 2 million in 64 GiB.
+  - The first start after a kill checks the file system, 0.75 s in all, and
+    about 2.4 s when the image's root is not in Windows's cache.
+  - Many started at once start slowly, as each boot flushes the TLBs of all
+    its processors some hundred times and waits for the last of them: 12 at
+    once, of 4 vCPUs, take 2.7 s against 0.8 of Linux, 24 take 8.7 against
+    2.2, and 24 of 16 vCPUs 30 against 8. One alone takes 0.3 s.
+  - One started beside containers that keep all the host's processors busy
+    takes 32 to 42 s, where a Linux container takes 4: see below on starts
+    beside busy vCPUs, whose cure would be this one's too, at 0.5 s.
 - An image tagged, loaded or imported has no registry digest, as with
   Docker; one loaded or imported without a name is listed as
   `<none>:<none>` and `image prune` removes it unless a container uses

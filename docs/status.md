@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 60** (2026-12-24): FreeBSD containers. `runwhp run --platform
+  freebsd/amd64 ghcr.io/freebsd/freebsd-runtime:15.2 sh` runs FreeBSD's
+  images, each container in a guest on FreeBSD 15.2's own kernel, as its
+  release has it: streams, terminals, exit codes, users, `run -d`, `logs`,
+  `exec`, `stop`, `start`, `kill`, restart policies, the default network with
+  DNS and `-p`, tmpfs and named volumes. `run --rm` takes 0.25 s, `exec` 28
+  ms, and an image's first run 1.3 s more. What such a container does not
+  have yet, host folders, user-defined networks, the Engine API and compose
+  among it, is refused by name. In 200 kills of a container as it wrote,
+  none of 55,000 synced files was lost. Linux containers run as before.
+  See [Iteration 60 results](#iteration-60-results).
 - **Iteration 59** (2026-12-24): Reliability and security. A heap
   corruption that could end a runwhp at 16 vCPUs is found, proven and
   fixed: vCPUs were still being cancelled as their partition was
@@ -5821,6 +5832,98 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 60 results
+
+Iteration 60 took on a FreeBSD guest, as the user chose, over release and
+install, images and registries, busy hosts and daemon loose ends. The user
+chose FreeBSD containers with a whole life over a proof that boots, named
+volumes with them, FreeBSD's stock kernel over one of runwhp's own, and that
+it go on `dev`, marked experimental. Host folders, user-defined networks and
+the Engine API were left out.
+
+- **The machine.** runwhp boots kernels that start by PVH, and has what
+  FreeBSD's drivers look for: MSI-X tables in a BAR of their own and a PCI
+  Express host bridge. Linux guests have the same machine, and boot as fast.
+- **The kernel** is GENERIC from FreeBSD 15.2's release, byte for byte, with
+  its `/rescue` program for `newfs` and `fsck_ffs`. A workflow publishes both
+  to ghcr.io from the release's files, whose checksums are in the repository,
+  and runwhp is pinned to their digest. Settings alone bring its boot from
+  578 ms to about 100.
+- **The control link.** FreeBSD has no vsock, and its virtio console loses
+  input. Streams, `exec` and messages are TCP connections over a second
+  network device to a small network stack in runwhp, which the container
+  cannot see.
+- **The root.** An image's layers are unpacked once into one UFS file
+  system, by a guest; each container writes to an overlay of its own, a
+  sparse file in clusters of 64 KiB, which survives a killed runwhp.
+- **Init** for FreeBSD runs the container's process in a jail within a jail,
+  with a network it can use but not change, and Docker's usual devices. What
+  it has in common with Linux's init is a package of both.
+- **Volumes** are UFS disks, made by a FreeBSD container's `-v NAME:/path` or
+  by `volume create -o type=ufs`, and used by one container at a time. Each
+  system's containers are refused the other's volumes, saying how to make the
+  right kind.
+- **Refusals.** What a FreeBSD container cannot have is refused, by name, in
+  one place, whether asked of `run`, `create`, a command on the container,
+  the Engine API, compose or a Dockerfile.
+- **Found, and fixed, on the way:**
+  - Files that were synced lost their names, or their contents, when runwhp
+    was killed: first through soft updates, then through inodes UFS
+    initialises late. [Findings](findings.md) has both.
+  - A FreeBSD boot beside many others stood still for minutes, as the kernel
+    had all its processors meet 3,000 times to try a clock it does not use.
+  - FreeBSD's kernel panicked as it booted if a vCPU's thread had not run
+    within 5 s of being started, as on a busy host it may not have: the
+    matrix's third run had seven such. runwhp now starts these vCPUs itself,
+    and the guest does not begin to count until each has run.
+  - Data into a published port stalled: 40 to 160 MB/s, and now 830.
+  - `system df` did not count the new volumes.
+- **Found, and left:** many FreeBSD containers started at once start slowly,
+  three to four times as slowly as Linux's; one started beside containers
+  that keep every processor busy takes half a minute, where Linux's takes 4
+  s; and a file made on a volume costs 0.3 ms. All are in [gaps](gaps.md).
+  The second has a cure, which iteration 59 left to the user: with the busy
+  containers' threads one priority step below normal it is 0.5 s, and 0.2
+  for Linux, but then the user's own programs always go before containers.
+- **Tests.** The kernel loader, the ISO writer, the overlay against a plain
+  file, the control link, UFS's headers, the disk that flushes itself, image
+  roots' removal, volume kinds and each refusal in unit tests; FuzzOverlay
+  and FuzzCtrlLink; and TestFreeBSDRun, Terminal, Lifecycle, Network, Layers,
+  Volume and Refused in the e2e suite.
+
+Checks; the numbers are in `out/bench/i60/results.txt`:
+- `run --rm` of the runtime image takes 251 ms (median of 40), for 800 at
+  most: met. That image has no `true`, so this is `sh -c :`; `true` in the
+  notoolchain image takes 245, and 198 with 2 vCPUs.
+- An image's first run takes 1.59 s, 1.3 more, for 5 at most: met.
+- `exec` takes 28 ms (of 100), for 100 at most: met.
+- 200 MB arrive byte for byte through stdin, at 174 to 194 MB/s, stdout, 256
+  to 260, into a published port, 127, with their checksum made in the guest
+  meanwhile, and out of one, 293 to 301, for 100 each: met.
+- An idle container commits 184 MiB, for 200 at most: met.
+- 50 kills while writing to a volume: 100 on volumes and 100 on kept
+  containers lost none of 55,658 synced files, each next start worked, and
+  `fsck_ffs` ended clean: met.
+- Linux containers, against iteration 59's build: `run --rm` 157.8 ms
+  against 160.2 (medians of 40; 155.9 against 156.5 of 60 before the last
+  fix), and `exec` 70.8 against 70.5 (of 100), for 1 ms either way: met. Files in bind mounts, 200 MB between containers and an
+  idle container's memory are as before.
+- Each new fuzz target ran 10 minutes with nothing found: met.
+
+The matrix ran clean three times in a row on the final code (m60-7 to
+m60-9), each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel,
+and nerdctl in each: 412 tests passed and 2 skipped with runwhp's kernel, 393
+and 21 with WSL's, where FreeBSD's tests have nothing to do, and nerdctl's 7
+every time. Runs took 419 to 463 s by default, 437 to 454 s with one vCPU,
+525 to 558 s with 16 and 462 to 480 s with WSL's kernel, against iteration
+59's 390 to 411, 413 to 426, 485 to 503 and 451 to 470 s, with seven tests
+more. Before that m60-1, m60-2 and m60-5 were clean, and three runs each
+failed in one test at 16 vCPUs: m60-3 brought out the panic above; in m60-4
+the host ran out of memory, as the FreeBSD tests did not take their share of
+what the suite allows itself; and in m60-6 a container's start beside
+fourteen others took longer than its test waited. What a user sees when the
+host's memory runs out now says so.
 
 ## Iteration 59 results
 

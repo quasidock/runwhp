@@ -2501,3 +2501,67 @@
   `/proc/kallsyms` the words on it that lie in the kernel's text name the
   calls. A thread's switches and processor time, from
   `NtQuerySystemInformation`, tell one kept waiting from one that sleeps.
+- **FreeBSD's GENERIC boots on a VMM without firmware** through its PVH
+  entry, an ELF note of type 18, with `hvm_start_info`, a memory map and the
+  ACPI tables' address. There is no loader to read its settings, so the
+  command line, split at spaces and commas, is its environment: root on a
+  disk (`vfs.root.mountfrom`), init's path, the serial port's hints. Boot to
+  init took 578 ms at first and 91 to 111 in the end: `boot_mute=YES`, as
+  each byte on the serial port is an exit; port 0x64 reading 0 and
+  `hint.atkbd.0.disabled=1`, or the keyboard is waited for; and CPUID leaf
+  0x40000010 with the clock's frequencies.
+- **FreeBSD has all processors meet 3,000 times to try the TSC,** spinning,
+  though it then uses Hyper-V's clock. Beside 14 other guests that took
+  minutes. `kern.timecounter.invariant_tsc=0` has it skip that: four rounds
+  of the tests took 118 s before and 12.9 after.
+- **What is left is TLB shootdowns.** Each kernel thread's stack made, and
+  each large buffer freed, has every processor flush, idle ones woken by an
+  interrupt, while the first spins until the last has answered. A third of
+  them come from the PCI bus trying each driver on each device, with a new
+  buffer for each. On a busy host each costs a time slice. Thread priorities
+  for the vCPUs do not help, whichever way: the boot has phases in which the
+  first waits for the others, and ones in which the others spin on it, and
+  it took from 1.7 to 8 times as long.
+- **FreeBSD gives a processor it starts 5 s to begin, then panics:** "AP #2
+  (PHY# 2) failed!". On a host whose processors are all busy, a vCPU's
+  thread may not have run by then. With `X64ApicInitSipiExitTrap` of WHP's
+  extended exits, the interrupts that start a processor exit instead: the
+  VMM passes them on with `WHvRequestInterrupt`, and can keep the vCPU that
+  sent them in its exit until the other has run, so that the guest's 5 s
+  begin only then. That also made an ordinary boot of 4 vCPUs 40 ms
+  shorter. To provoke such a fault, hold one thread back: starving it with a
+  busy host took the whole machine down with it, and did not show it.
+- **What is slow beside busy vCPUs is each wake of a vCPU that halted,** and
+  FreeBSD's boot has far more of them than Linux's. Beside a container that
+  keeps all 16 processors busy, a FreeBSD container of 4 vCPUs takes 32 to
+  42 s to start and a Linux one 4.2. With the busy vCPUs' threads one
+  priority step lower, it is 0.5 s and 0.2.
+- **UFS with soft updates can lose a synced file's name.** `fsync` writes
+  the directory's block, but not the directory's new size when it grew
+  within its last fragment: that follows up to 30 s later. After a kill the
+  file has no name. Without soft updates names are written at once.
+- **UFS2 initialises inodes as it goes,** and notes how far it got,
+  `cg_initediblk` in the cylinder group's header, up to 30 s late when there
+  are no soft updates. `fsck_ffs` takes inodes past that for unused: of
+  21,630 synced files in 50 kills it dropped 17,992. On a disk that was all
+  zeros every inode can be marked initialised right after `newfs`, with the
+  header's check-hash, a CRC-32C without the final inversion, made anew.
+  `fsck_ffs` then reads all of them, so fewer are better.
+- **FreeBSD's UFS sends its disk no flush,** not at `fsync` either: a
+  trace of the disk's requests had none. A host that offers the guest a
+  write cache has to flush by itself.
+- **FreeBSD's TCP starts with a receive buffer of 64 KiB,** one frame at an
+  MTU of 65,520. The sender then waits for an acknowledgment after each,
+  which may be held back 40 ms: 200 MB came in at 40 to 160 MB/s, the slower
+  the sooner the program read. With 256 KiB it is 830. The setting is each
+  network stack's own, and those of jails do not take it from the kernel's
+  environment: it has to be set in the jail.
+- **FreeBSD's virtio console loses input:** its driver ignores a full
+  buffer. It cannot carry a stream.
+- **A jail in a jail keeps a network out of its reach:** the outer has a
+  network stack of its own, and the inner, with `ip4=inherit` and
+  `ip6=inherit`, uses it but may not change it.
+- **A struct's offsets are best had from a compiler.** One of UFS's was
+  counted by hand four bytes off, onto a field of flags whose bit happened
+  to say the same with soft updates on. The tests, which made their disks
+  with the same constant, passed.

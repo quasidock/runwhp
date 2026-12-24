@@ -34,7 +34,8 @@ containers and volumes can be listed, measured and
 pruned as Docker's can, and images tagged, imported, and saved to and
 loaded from archives Docker takes, with the same IDs. Images of other
 platforms than the host's, arm64, arm, riscv64, ppc64le and s390x, run,
-pull and build under QEMU, as on Docker Desktop, and 386 natively. A
+pull and build under QEMU, as on Docker Desktop, and 386 natively. FreeBSD
+images run on FreeBSD's own kernel, with less around them so far. A
 container's files
 can be copied in and out, running or stopped, exported, listed as its
 changes and committed to an image, and a container paused. Images are
@@ -97,8 +98,9 @@ from `ghcr.io/quasidock/runwhp-kernel` (about 8 MB). WSL is not needed.
 ## Usage
 
 Build, from the repository root in PowerShell. This produces `out\runwhp.exe`,
-`out\runwhp-compose.exe`, which runs `runwhp compose`, and the guest init
-`out\runwhp-init`, which must stay next to them:
+`out\runwhp-compose.exe`, which runs `runwhp compose`, and the guest inits
+`out\runwhp-init` and `out\runwhp-init-freebsd`, which must stay next to
+them:
 
 ```powershell
 .\build.ps1
@@ -2088,6 +2090,7 @@ as Docker's do, and run images of these platforms:
 | `linux/amd64` | Natively |
 | `linux/386` | Natively, through the kernel's 32-bit support |
 | `linux/arm64`, `linux/arm/v7`, `linux/arm/v6`, `linux/riscv64`, `linux/ppc64le`, `linux/s390x` | Under QEMU's user-mode emulation |
+| `freebsd/amd64` | On FreeBSD's own kernel: see [FreeBSD containers](#freebsd-containers) |
 
 ```
 runwhp run --rm --platform linux/arm64 alpine uname -m
@@ -2130,6 +2133,63 @@ runwhp run --rm --platform linux/arm64 alpine uname -m
   their steps through its own emulators. A build of several platforms
   pushes an index of all of them; the store keeps one, the host's, else
   the first, and the progress says which.
+
+### FreeBSD containers
+
+runwhp runs FreeBSD's OCI images too, each container in a guest that boots
+FreeBSD 15.2's own kernel. This is newer than the rest, and does less.
+
+```powershell
+.\out\runwhp.exe run -it --platform freebsd/amd64 ghcr.io/freebsd/freebsd-notoolchain:15.2 sh
+.\out\runwhp.exe run -d --name db -v pgdata:/var/db -p 5432:5432 --platform freebsd/amd64 my/freebsd-postgres
+.\out\runwhp.exe exec -it db sh
+```
+
+`--platform` is needed only to pull: an image that is there runs without it.
+
+- **What works** is a container's whole life: its streams, terminal and exit
+  codes, `-u`, `-w`, `-e`, `--group-add` and the hostname options, `run -d`,
+  `logs`, `attach`, `exec`, healthchecks, `stop`, `kill`, `start`, `restart`,
+  restart policies and runwhp's daemon, `stats`, `ps`, `inspect` and events;
+  the default network, with DNS, ping, `--add-host` and `-p`, or `--network
+  none`; `--tmpfs`; named volumes; `-m`, whole CPUs in `--cpus`, and
+  `--cpuset-cpus`. The images are listed, tagged, saved, loaded, pushed and
+  removed as others are.
+- **What does not** is refused, by name, rather than ignored: host folders,
+  sockets and pipes, user-defined networks, `--network host` and
+  `container:NAME`, `--privileged`, `--cap-add` and `--cap-drop`,
+  `--security-opt`, `--read-only`, `--sysctl`, `--ulimit`, `--pids-limit`,
+  `--shm-size`, `--init`, `--storage-opt`, `--volumes-from`, and a fraction
+  of a CPU; `cp`, `diff`, `commit`, `export`, `top`, `pause`, `update` and
+  `build`; and making one through the Engine API or compose, which show, stop
+  and remove those there are.
+- **Memory** is 2 GiB without `-m`, as the guest can neither grow nor give
+  back what it once used. The host gives only what the guest touches: an idle
+  container commits about 185 MiB.
+- **The first run of an image** unpacks its layers into one file system, UFS,
+  which its containers then share, unwritten: 1.3 s for `freebsd-runtime`,
+  3 s for the larger `freebsd-notoolchain`. It counts with the images in
+  `system df`, and goes with the image. After that, `run --rm` takes about
+  0.25 s.
+- **Volumes** of FreeBSD containers have FreeBSD's file system, so Linux
+  containers cannot use them, nor FreeBSD's a Linux volume. `-v NAME:/path`
+  makes one, and so does `runwhp volume create -o type=ufs [-o size=SIZE]
+  NAME`. One container has a volume at a time. A file a program has synced
+  is there after runwhp or the container is killed; if Windows itself stops,
+  about the last second may be lost, as FreeBSD's UFS never has its disk
+  flush, and runwhp does so a second after a write.
+- **Isolation.** The guest is the boundary with the host, as for Linux. In
+  it, the container is a jail inside another that has its network, which it
+  uses but cannot change, and it sees the devices Docker shows and no more.
+  Its root may do in the guest what a jail's may, so there is nothing like
+  Docker's capabilities to add or drop.
+
+How it works: FreeBSD has no drivers for virtio-fs, vsock or virtio-mem, and
+its virtio console loses input when it is behind. So the container's root is
+a disk, on which its writes go to a file of their own, and streams, `exec`
+and control messages are TCP connections over a second network device, which
+stays with init and ends in a small network stack in runwhp. Init, for
+FreeBSD, is [`guest/init-freebsd`](guest/init-freebsd).
 
 ### Building images
 
@@ -2874,6 +2934,29 @@ be made public once in its settings; the job checks for that.
 the binary is published with it, as GPLv2 asks. runwhp downloads only the
 bzImage.
 
+#### FreeBSD's kernel
+
+A FreeBSD container's guest boots the GENERIC kernel of FreeBSD 15.2 as its
+release has it, byte for byte, tuned by the settings it is started with
+alone. runwhp uses the release's `/rescue` program too, to make and check file
+systems. Both come from `ghcr.io/quasidock/runwhp-freebsd`, pinned by digest
+in [`internal/kernel/pin.go`](internal/kernel/pin.go) as runwhp's own kernel
+is, 52 MB unpacked, which the first FreeBSD container fetches: FreeBSD's
+own server drops a release as it goes out of support.
+
+[`freebsd/release`](freebsd/release) names the release and the checksums of
+its files, [`freebsd/fetch.sh`](freebsd/fetch.sh) downloads, checks and
+unpacks them, and
+[`.github/workflows/freebsd.yml`](.github/workflows/freebsd.yml) publishes
+them from `main`, with the release's source and its COPYRIGHT. The digest is
+the same wherever it is built. `RUNWHP_FREEBSD` names a folder with the files,
+as `fetch.sh` leaves it, to use instead:
+
+```sh
+sh freebsd/fetch.sh out/freebsd-release
+RUNWHP_FREEBSD='E:\runwhp\out\freebsd-release' out/runwhp.exe run --platform freebsd/amd64 ...
+```
+
 ### How a run works
 
 1. The image's layers are pulled and each one is converted to an ext4 image
@@ -3172,6 +3255,10 @@ night.
 | [`internal/hosttest`](internal/hosttest) | What tests of the host share: a removal of a file that ReFS reports for certain |
 | [`internal/guestspec`](internal/guestspec) | The contract between host and guest: the spec, control messages and events, exec's and the file servers' protocols |
 | [`internal/passwd`](internal/passwd) | User and group resolution |
+| [`internal/ctrllink`](internal/ctrllink), [`internal/iso9660`](internal/iso9660), [`internal/bsdroot`](internal/bsdroot), [`internal/ufs`](internal/ufs) | For FreeBSD's guests: the network link that carries streams and messages, a writer of the disk they boot from, the names of images' roots, and what runwhp reads and sets in a UFS file system. Build on any OS |
+| [`internal/guestproc`](internal/guestproc) | What the guests' inits share: starting and reaping processes, their streams and terminals, exec's server, `/etc/hosts` and the clock. Builds on Linux and FreeBSD |
+| [`guest/init-freebsd`](guest/init-freebsd) | `runwhp-init-freebsd`, PID 1 in a FreeBSD container's guest: its root and volumes, its jails and devices, its network, its process and exec's, and the unpacking of an image's layers |
+| [`freebsd`](freebsd) | The FreeBSD release whose kernel runwhp boots, and what fetches it |
 | [`guest/buildkitd`](guest/buildkitd) | `runwhp-buildkitd`, BuildKit's daemon as the Engine API's builder runs it, a module of its own: the OCI worker, its gRPC and sessions over vsock, the moby exporter that loads images into runwhp's store, and runwhp's store as BuildKit's image store, through the API |
 | [`guest/init`](guest/init) | `runwhp-init`, PID 1 in the guest: the container's root, its init layer, mounts and cgroup, its process and exec's, the sockets that reach the host's pipes, the server of its files, written and read as go-archive does, and of image layers' files a guest booted for save runs, the replayer of changes made elsewhere, the breakers that recall what the container caches of its shared volumes, a shared volume's server, and the member init of a container that shares another's network, which that one's init starts |
 | [`test/e2e`](test/e2e) | End-to-end tests against WHP, sockcat, locker, watcher and coherence, a Unix socket client, a lock tool, an inotify watcher and a checker of what one container sees of another's changes, which they build for the guest, `matrix.sh`, which runs them in each configuration, `internal/e2etime`, which summarises their times, and `internal/hostperf`, which samples the host meanwhile |
