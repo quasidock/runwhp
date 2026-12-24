@@ -245,9 +245,9 @@ type Plan struct {
 	// no faster at once.
 	Prefault []uint64
 	Logf     func(format string, a ...any)
-	// HoldStart, if set, has a vCPU that starts another go on only once
-	// that one has run for so long, for a guest whose processors spin once
-	// they have begun and which gives up on one that is late.
+	// HoldStart is how much longer than it takes a vCPU to begin the one
+	// that started it is held, some 100 us at most: for a guest that looks
+	// for it at once, and then only now and then.
 	HoldStart time.Duration
 }
 
@@ -1004,6 +1004,12 @@ func (m *machine) transports() []*virtio.Transport {
 	return slices.Clone(m.virtio)
 }
 
+// spin keeps the thread for d, which is too short to sleep.
+func spin(d time.Duration) {
+	for end := whp.Ticks() + int64(d.Seconds()*float64(whp.TicksPerSecond())); whp.Ticks() < end; {
+	}
+}
+
 func (m *machine) configure() error {
 	p := m.part
 	count := uint32(m.cfg.CPUs)
@@ -1014,17 +1020,18 @@ func (m *machine) configure() error {
 	if err := p.SetProperty(whp.PropLocalApicEmulationMode, unsafe.Pointer(&apicMode), 4); err != nil {
 		return err
 	}
-	if m.holdStart > 0 && count > 1 {
+	if count > 1 {
 		exits := uint64(whp.ExtendedInitSipi)
 		if err := p.SetProperty(whp.PropExtendedVmExits, unsafe.Pointer(&exits), 8); err != nil {
 			m.logf("start-up interrupts are left to the hypervisor: %v", err)
 		} else {
+			var hold func()
+			if m.holdStart > 0 {
+				hold = func() { spin(m.holdStart) }
+			}
 			m.starter = newStarter(int(count), func(kind, index, vector uint32) error {
 				return p.RequestInterrupt(kind, 0, index, vector)
-			}, func(index uint32) bool {
-				total, _, err := p.VPRuntime(index)
-				return total >= m.holdStart || err != nil
-			})
+			}, p.VPIntercepts, hold)
 		}
 	}
 	msrAction := uint32(whp.MsrIgnoreWriteReadZero)
@@ -1128,9 +1135,6 @@ func (m *machine) prepareCPUs(tscHz, apicHz uint64) ([]uint32, error) {
 func (v *vcpu) loop() {
 	m := v.m
 	var exit whp.ExitContext
-	if m.starter != nil && !m.starter.wait(v.index, m.stop.Done()) {
-		return
-	}
 	for !m.stop.isStopped() {
 		if err := m.part.Run(v.index, &exit); err != nil {
 			m.stop.stop("", false, fmt.Errorf("%w%s", err, v.on()))

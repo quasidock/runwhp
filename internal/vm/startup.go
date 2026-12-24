@@ -7,11 +7,13 @@ import (
 
 // A vCPU but the first waits for the guest to start it, with the INIT and
 // start-up interrupts (SIPI) of the x86 multiprocessor protocol. FreeBSD
-// gives each 5 s, spinning, and panics if it has not begun by then: on a host
-// whose processors are all busy, a vCPU's thread may get one later than
-// that. So with Plan.HoldStart the interrupts exit to runwhp, which passes
-// them on, starts the vCPU's thread, and lets the vCPU that sent them go on
-// once the other has run for so long: the guest's 5 s begin only then.
+// gives each 5 s, spinning, and panics if it has not begun by then. Linux
+// gives each 10 s, and goes on without it, so that one that begins later runs
+// on the stack of another, and the guest crashes, or hangs for good. On a
+// host whose processors are all busy, a vCPU's thread may get one later than
+// that. So the interrupts exit to runwhp, which passes them on, and lets the
+// vCPU that sent them go on once the other has begun: the guest's seconds
+// begin only then.
 
 // Kinds of interrupt an ICR asks for, which are WHV_INTERRUPT_TYPE's too.
 const (
@@ -54,29 +56,32 @@ type starter struct {
 	// waiting are the vCPUs that wait for a SIPI, by their index: a SIPI
 	// to another does nothing.
 	waiting []bool
-	// started are closed as the vCPUs are started the first time; nil for
-	// the boot processor.
-	started []chan struct{}
 	send    func(kind, index, vector uint32) error
-	// ran reports whether a vCPU has run for as long as it takes to begin.
-	ran func(index uint32) bool
+	// did counts what a vCPU has done that the hypervisor has a hand in, such
+	// as CPUID, which a kernel's first steps on a processor are full of. How
+	// long it has run would not do: WHP counts there what the host asks of
+	// it too, and brings that up to date only now and then.
+	did func(index uint32) (uint64, error)
+	// hold, if set, is called for each vCPU that has begun, before the one
+	// that started it goes on.
+	hold func()
 }
 
-func newStarter(cpus int, send func(kind, index, vector uint32) error, ran func(index uint32) bool) *starter {
-	s := &starter{waiting: make([]bool, cpus), started: make([]chan struct{}, cpus), send: send, ran: ran}
+func newStarter(cpus int, send func(kind, index, vector uint32) error, did func(index uint32) (uint64, error), hold func()) *starter {
+	s := &starter{waiting: make([]bool, cpus), send: send, did: did, hold: hold}
 	for i := 1; i < cpus; i++ {
-		s.waiting[i], s.started[i] = true, make(chan struct{})
+		s.waiting[i] = true
 	}
 	return s
 }
 
 // interrupt passes on an INIT or SIPI that the vCPU from sent, and returns
-// once the vCPUs it started for the first time have run, or stop is closed.
+// once the vCPUs it started have begun, or stop is closed.
 func (s *starter) interrupt(from uint32, c icr, stop <-chan struct{}) error {
 	started, err := s.pass(from, c)
-	for _, index := range started {
+	for _, vp := range started {
 		// It has soon, unless the host is busy: a try takes about 1 us.
-		for tries := 0; !s.ran(index); tries++ {
+		for tries := 0; !s.began(vp); tries++ {
 			if tries < 1000 {
 				continue
 			}
@@ -86,11 +91,27 @@ func (s *starter) interrupt(from uint32, c icr, stop <-chan struct{}) error {
 			case <-time.After(time.Millisecond):
 			}
 		}
+		if s.hold != nil {
+			s.hold()
+		}
 	}
 	return err
 }
 
-func (s *starter) pass(from uint32, c icr) (started []uint32, err error) {
+// startedCPU is a vCPU just started, and what it had done by then.
+type startedCPU struct {
+	index uint32
+	did   uint64
+}
+
+// began reports whether a vCPU has begun since it was started, or that this
+// cannot be told.
+func (s *starter) began(vp startedCPU) bool {
+	did, err := s.did(vp.index)
+	return err != nil || did != vp.did
+}
+
+func (s *starter) pass(from uint32, c icr) (started []startedCPU, err error) {
 	if c.deassert() {
 		return nil, nil
 	}
@@ -114,33 +135,13 @@ func (s *starter) pass(from uint32, c icr) (started []uint32, err error) {
 			if !s.waiting[i] {
 				continue
 			}
+			did, _ := s.did(index)
 			if err := s.send(icrSipi, index, c.vector()); err != nil {
 				return started, err
 			}
 			s.waiting[i] = false
-			if ch := s.started[i]; ch != nil {
-				s.started[i] = nil
-				close(ch)
-				started = append(started, index)
-			}
+			started = append(started, startedCPU{index, did})
 		}
 	}
 	return started, nil
-}
-
-// wait waits until vCPU index may run, and reports whether it may: false
-// once stop is closed.
-func (s *starter) wait(index uint32, stop <-chan struct{}) bool {
-	s.mu.Lock()
-	ch := s.started[index]
-	s.mu.Unlock()
-	if ch == nil {
-		return true
-	}
-	select {
-	case <-ch:
-		return true
-	case <-stop:
-		return false
-	}
 }

@@ -44,48 +44,40 @@ func TestICR(t *testing.T) {
 	}
 }
 
-// TestStarter starts a vCPU as FreeBSD does, INIT, its end, and two SIPIs:
-// it is started once, and the sender goes on only once it has run, however
+// TestStarter starts a vCPU as kernels do, INIT, its end, and two SIPIs: it
+// is started once, and the sender goes on only once it has begun, however
 // late that is.
 func TestStarter(t *testing.T) {
 	const initTo, endTo, sipiTo = icr(0xc500), icr(0x8500), icr(0x4610)
 	to := func(c icr, index int) icr { return c | icr(index)<<56 }
 	synctest.Test(t, func(t *testing.T) {
 		var sent []string
-		var ran [3]atomic.Bool
+		// What a vCPU did as it was made, 7 here, does not say that it has begun.
+		var did [3]atomic.Uint64
+		held := 0
 		s := newStarter(3, func(kind, index, vector uint32) error {
 			sent = append(sent, fmt.Sprintf("%d to %d, %#x", kind, index, vector))
 			return nil
-		}, func(index uint32) bool { return ran[index].Load() })
+		}, func(index uint32) (uint64, error) { return 7 + did[index].Load(), nil }, func() { held++ })
 		stop := make(chan struct{})
-		if !s.wait(0, stop) {
-			t.Error("the boot processor waits")
-		}
-		up := make(chan bool, 1)
 		go func() {
-			ok := s.wait(1, stop)
 			time.Sleep(20 * time.Second) // the host is busy
-			ran[1].Store(true)
-			up <- ok
+			did[1].Add(1)
 		}()
-		synctest.Wait()
 		began := time.Now()
 		for _, c := range []icr{to(initTo, 1), to(endTo, 1)} {
 			if err := s.interrupt(0, c, stop); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if len(up) != 0 || time.Since(began) != 0 {
-			t.Errorf("after INIT: started %v, after %s", len(up) != 0, time.Since(began))
+		if len(sent) != 0 || time.Since(began) != 0 {
+			t.Errorf("INIT to one never started: sent %q, after %s", sent, time.Since(began))
 		}
 		if err := s.interrupt(0, to(sipiTo, 1), stop); err != nil {
 			t.Fatal(err)
 		}
 		if waited := time.Since(began); waited < 20*time.Second || waited > 21*time.Second {
 			t.Errorf("the sender went on after %s", waited)
-		}
-		if !<-up {
-			t.Error("vCPU 1 may not run")
 		}
 		s.interrupt(0, to(sipiTo, 1), stop) // the second does nothing
 		if want := []string{"6 to 1, 0x10"}; !slices.Equal(sent, want) {
@@ -95,26 +87,36 @@ func TestStarter(t *testing.T) {
 		// Reset and started again, as a kernel does with a processor it had
 		// taken down, it gets both.
 		sent = nil
+		go func() { time.Sleep(time.Second); did[1].Add(1) }()
+		began = time.Now()
 		for _, c := range []icr{to(initTo, 1), to(endTo, 1), to(sipiTo, 1), to(sipiTo, 1)} {
 			s.interrupt(0, c, stop)
+		}
+		if waited := time.Since(began); waited < time.Second || waited > 2*time.Second {
+			t.Errorf("the sender of the second start went on after %s", waited)
+		}
+		if held != 2 {
+			t.Errorf("held %d times, for two starts", held)
 		}
 		if want := []string{"5 to 1, 0x0", "6 to 1, 0x10"}; !slices.Equal(sent, want) {
 			t.Errorf("sent %q, want %q", sent, want)
 		}
 
-		// The guest's end ends every wait.
-		done := make(chan bool, 2)
-		go func() { done <- s.wait(2, stop) }()
-		synctest.Wait()
-		close(stop)
-		if <-done {
-			t.Error("a vCPU never started may run")
+		// The guest's end ends the wait for one that never begins.
+		time.AfterFunc(time.Minute, func() { close(stop) })
+		began = time.Now()
+		if s.interrupt(0, to(sipiTo, 2), stop); time.Since(began) != time.Minute {
+			t.Errorf("the guest's end, after a minute, ended the wait after %s", time.Since(began))
 		}
-		s.interrupt(0, to(sipiTo, 2), stop)
 
-		s = newStarter(2, func(_, _, _ uint32) error { return errors.New("no") }, func(uint32) bool { return true })
+		s = newStarter(2, func(_, _, _ uint32) error { return errors.New("no") }, func(uint32) (uint64, error) { return 0, nil }, nil)
 		if err := s.interrupt(0, to(sipiTo, 1), make(chan struct{})); err == nil {
 			t.Error("a SIPI that failed was not told")
+		}
+		// Where Windows does not count, nobody waits.
+		s = newStarter(2, func(_, _, _ uint32) error { return nil }, func(uint32) (uint64, error) { return 0, errors.New("no") }, nil)
+		if err := s.interrupt(0, to(sipiTo, 1), make(chan struct{})); err != nil {
+			t.Error(err)
 		}
 	})
 }

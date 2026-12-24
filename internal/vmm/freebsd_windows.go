@@ -51,9 +51,10 @@ const (
 	// freebsdFlush is how soon what a FreeBSD guest wrote reaches the
 	// host's disk: the guest has no way to ask for it.
 	freebsdFlush = time.Second
-	// freebsdHoldStart is more than a processor runs before it has told the
-	// one that started it, after which it spins until all have.
-	freebsdHoldStart = 200 * time.Microsecond
+	// freebsdHoldStart is more than a processor that has begun takes until it
+	// has told the one that started it, which looks for that once, and then
+	// every millisecond.
+	freebsdHoldStart = 100 * time.Microsecond
 )
 
 // freebsdCmdline is the environment FreeBSD's kernel is started with. It has

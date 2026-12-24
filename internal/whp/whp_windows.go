@@ -481,6 +481,31 @@ func (p *Partition) VPRuntime(index uint32) (total, hypervisor time.Duration, er
 	return time.Duration(c.total) * 100, time.Duration(c.hypervisor) * 100, nil
 }
 
+// VPIntercepts counts the instructions and events of a virtual processor
+// that the hypervisor has seen to: what a running kernel does with control
+// registers, MSRs and ports, CPUID and HLT, and pages not there
+// (WHV_PROCESSOR_INTERCEPT_COUNTERS).
+func (p *Partition) VPIntercepts(index uint32) (uint64, error) {
+	if !p.enter() {
+		return 0, ErrClosed
+	}
+	defer p.leave()
+	// Counts and times in turn, {Count, Time100ns}; Windows may have more.
+	var c [64]uint64
+	var written uint32
+	const counterSetIntercepts = 1
+	r, _, _ := procGetVPCounters.Call(p.h, uintptr(index), counterSetIntercepts,
+		uintptr(unsafe.Pointer(&c)), unsafe.Sizeof(c), uintptr(unsafe.Pointer(&written)))
+	if err := check("WHvGetVirtualProcessorCounters", r); err != nil {
+		return 0, err
+	}
+	var sum uint64
+	for i := 0; i < min(int(written)/8, len(c)); i += 2 {
+		sum += c[i]
+	}
+	return sum, nil
+}
+
 const (
 	memCommit     = 0x1000
 	memReserve    = 0x2000
