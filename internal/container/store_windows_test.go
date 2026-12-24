@@ -428,30 +428,33 @@ func TestEndedWhileLocked(t *testing.T) {
 // TestListAfterKill lists a --rm container whose runwhp was killed while
 // its lock is still held a moment, as Windows closes a killed process's
 // handles after its end is signalled: List waits that out, as the runwhp
-// recorded is gone, and removes the container.
+// recorded is gone, and removes the container. So it does one whose runwhp
+// had not recorded yet that it runs.
 func TestListAfterKill(t *testing.T) {
 	s := Open(testRoot(t))
-	cfg := newConfig("")
-	cfg.AutoRemove = true
-	c, err := s.Create(cfg, "killed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, _ := s.Lock(c)
-	l.WriteState(State{Status: Running, Pid: 1}) // no process has pid 1
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		l.Close()
-	}()
-	list, err := s.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list) != 0 {
-		t.Errorf("listed %+v", list[0])
-	}
-	if _, err := s.Get(c.ID); err == nil {
-		t.Error("the container is still there")
+	for _, status := range []Status{Running, Creating} {
+		cfg := newConfig("")
+		cfg.AutoRemove = true
+		c, err := s.CreateWith(cfg, "killed", State{Pid: 1}) // no process has pid 1
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, _ := s.Lock(c)
+		l.WriteState(State{Status: status, Pid: 1})
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			l.Close()
+		}()
+		list, err := s.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 0 {
+			t.Errorf("%s: listed %+v", status, list[0])
+		}
+		if _, err := s.Get(c.ID); err == nil {
+			t.Errorf("%s: the container is still there", status)
+		}
 	}
 	if ended(os.Getpid()) || !ended(1) || ended(0) {
 		t.Errorf("ended: self %v, 1 %v, 0 %v", ended(os.Getpid()), ended(1), ended(0))

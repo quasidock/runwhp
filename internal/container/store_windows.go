@@ -29,7 +29,9 @@ var (
 
 // creatingGrace is how long a record may say it is being created without
 // its runwhp holding its lock: the time between making the record and
-// locking it, or else a runwhp that died meanwhile.
+// locking it, or else a runwhp that died meanwhile. One that names a runwhp
+// that has ended needs none: a container that has just started says so for
+// some milliseconds yet, as that is recorded in the background.
 const creatingGrace = time.Minute
 
 // removeRetry is how long Remove tries to move a container aside while
@@ -446,7 +448,7 @@ func ended(pid int) bool {
 // settle records how c ended, its runwhp gone, unless another process has;
 // it waits up to wait for the lock, as another may hold it a moment.
 func (s *Store) settle(c *Container, wait time.Duration) {
-	if c.State.Status == Creating && time.Since(c.Config.Created) < creatingGrace {
+	if c.State.Status == Creating && !ended(c.State.Pid) && time.Since(c.Config.Created) < creatingGrace {
 		return
 	}
 	l, err := s.lock(c, wait)
