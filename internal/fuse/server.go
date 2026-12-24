@@ -174,11 +174,16 @@ type Server struct {
 	// nanoseconds. Zero means 100, as NTFS and ReFS keep them.
 	TimeGran uint32
 	// FreeBSD says the guest's kernel is FreeBSD's, whose open flags are
-	// other numbers than Linux's: its O_CREAT is Linux's O_TRUNC.
+	// other numbers than Linux's: its O_CREAT is Linux's O_TRUNC. Nor does
+	// it drop a file's cached pages as it sees its time change, as Linux
+	// does with AUTO_INVAL_DATA, so an open says whether to: see unchanged.
 	FreeBSD bool
 	// Notes, when set, are notes ServeStream sends the guest unasked, each
 	// as a NoteRunwhp frame.
 	Notes <-chan []byte
+
+	openedMu sync.Mutex
+	opened   map[uint64]version // files as a FreeBSD guest last opened them
 
 	counts   [maxOpcode]atomic.Uint64
 	nanos    [maxOpcode]atomic.Int64 // time spent serving each opcode
@@ -263,6 +268,48 @@ func (s *Server) keepCacheFor(c Context, node uint64) uint32 {
 	return s.keepCache()
 }
 
+// version tells a file's contents from those it had before.
+type version struct {
+	size         uint64
+	mtime, ctime int64
+}
+
+// unchanged reports whether node, just opened as fh, is as it was when the
+// guest last opened it, so that what the guest has cached of it holds.
+func (s *Server) unchanged(c Context, node, fh uint64) bool {
+	var a Attr
+	var err error
+	if g, ok := s.FS.(HandleGetattrer); ok {
+		a, err = g.GetattrHandle(c, node, fh)
+	} else {
+		a, err = s.FS.Getattr(c, node)
+	}
+	s.openedMu.Lock()
+	defer s.openedMu.Unlock()
+	if err != nil {
+		delete(s.opened, node)
+		return false
+	}
+	v := version{a.Size, a.Mtime.UnixNano(), a.Ctime.UnixNano()}
+	was, ok := s.opened[node]
+	if s.opened == nil {
+		s.opened = map[uint64]version{}
+	}
+	s.opened[node] = v
+	return ok && was == v
+}
+
+// forget has the file system forget node, which the guest no longer caches
+// anything of.
+func (s *Server) forget(node, n uint64) {
+	if s.FreeBSD {
+		s.openedMu.Lock()
+		delete(s.opened, node)
+		s.openedMu.Unlock()
+	}
+	s.FS.Forget(node, n)
+}
+
 // openFlags are the flags of an OPEN or a CREATE as Linux has them. Of
 // FreeBSD's, its fusefs sends how the file is opened, reading and writing
 // numbered as on Linux, and O_CREAT with a CREATE, no more.
@@ -330,7 +377,7 @@ func (s *Server) Serve(req []byte, reply [][]byte) uint32 {
 	case opForget:
 		n := r.u64()
 		if !r.bad {
-			s.FS.Forget(node, n)
+			s.forget(node, n)
 		}
 		return 0
 	case opBatchForget:
@@ -341,7 +388,7 @@ func (s *Server) Serve(req []byte, reply [][]byte) uint32 {
 			if r.bad {
 				break
 			}
-			s.FS.Forget(id, n)
+			s.forget(id, n)
 		}
 		return 0
 	case opInterrupt:
@@ -527,7 +574,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 			// the SETATTR that follows tells the kernel the new times
 			// without it comparing them.
 			openFlags = s.keepCacheFor(c, node)
-			if c.Replay || c.Break {
+			if c.Replay || c.Break || s.FreeBSD && !s.unchanged(c, node, fh) {
 				openFlags = 0
 			}
 			if s.DirectIO {

@@ -43,7 +43,9 @@ const (
 //     with the file's attributes as they are, setting nothing.
 //
 // What the replayer writes, as FreeBSD's does for watchers to see a write,
-// the server takes without giving it to the file system.
+// the server takes without giving it to the file system. FreeBSD's kernel may
+// have other processes read and write through what the replayer opened: the
+// file system then opens the file.
 //
 // Other requests of the replayer's are served as anyone's.
 //

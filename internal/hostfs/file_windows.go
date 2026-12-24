@@ -102,12 +102,72 @@ func (fs *FS) file(fh uint64) (windows.Handle, error) {
 // openFile returns the open file fh.
 func (fs *FS) openFile(fh uint64) (*handle, error) {
 	fs.mu.Lock()
-	defer fs.mu.Unlock()
 	h := fs.handles[fh]
-	if h == nil || h.h == 0 {
+	standIn := h != nil && h.h == 0 && h.standIn
+	bad := h == nil || h.h == 0
+	fs.mu.Unlock()
+	switch {
+	case standIn:
+		return h, fs.openStandIn(fh, h)
+	case bad:
 		return nil, fuse.EBADF
 	}
 	return h, nil
+}
+
+// openStandIn opens h, a handle the replayer has. FreeBSD's kernel keeps a
+// handle for as long as the file is in use, and uses it for another process
+// that has none of its own, as one that inherited the open file: the
+// replayer's then reads and writes as any would.
+func (fs *FS) openStandIn(fh uint64, h *handle) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	fs.mu.Lock()
+	n := fs.byKey[nodeKey{h.share, h.key}]
+	open, gone := h.h != 0, n == nil || fs.handles[fh] != h
+	var p path
+	if !gone {
+		p = fs.pathLocked(n)
+	}
+	fs.mu.Unlock()
+	if open {
+		return nil // meanwhile
+	}
+	if gone {
+		return fuse.EBADF
+	}
+	modes := []uint32{fuse.ORdwr, fuse.ORdonly, fuse.OWronly}
+	if h.share.ReadOnly {
+		modes = modes[1:2]
+	}
+	var wh windows.Handle
+	var err error
+	for _, m := range modes {
+		if wh, err = openData(p, dataAccess(m)); err == nil {
+			h.write = writes(m)
+			break
+		}
+	}
+	if err != nil {
+		return errno(err)
+	}
+	if st, err := statHandle(wh); err != nil || st.key != h.key {
+		closeHandle(wh)
+		return fuse.EBADF // another file has its name now
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.handles[fh] != h {
+		closeHandle(wh)
+		return fuse.EBADF
+	}
+	h.h, h.lower = wh, strings.ToLower(string(p))
+	if fs.watching.Load() {
+		h.path = h.lower
+	}
+	fs.opens[h.key]++
+	delete(fs.fresh, h.key)
+	return nil
 }
 
 func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
@@ -119,7 +179,7 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 		return 0, fuse.EISDIR
 	}
 	if c.Replay {
-		return fs.replayOpen(), nil
+		return fs.replayOpen(n), nil
 	}
 	if writes(flags) && n.share.ReadOnly {
 		return 0, fuse.EROFS
@@ -157,7 +217,11 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 		if err != nil {
 			return fuse.Entry{}, 0, err
 		}
-		return e, fs.replayOpen(), nil
+		n, err := fs.get(e.Node)
+		if err != nil {
+			return fuse.Entry{}, 0, err
+		}
+		return e, fs.replayOpen(n), nil
 	}
 	p, target, err := fs.child(parent, name, true)
 	if err != nil {

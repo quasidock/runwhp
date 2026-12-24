@@ -332,13 +332,14 @@ func (fs *FS) replayAttr(id uint64) (fuse.Attr, error) {
 	return a, nil
 }
 
-// replayOpen opens a file for the replayer: a handle on nothing, as the
-// replayer reads and writes nothing.
-func (fs *FS) replayOpen() uint64 {
+// replayOpen opens n's file for the replayer: a handle on nothing, as the
+// replayer reads and writes nothing, that stands in for one on the file
+// should another process come to use it.
+func (fs *FS) replayOpen(n *node) uint64 {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fh := fs.nextFH
 	fs.nextFH++
-	fs.handles[fh] = &handle{}
+	fs.handles[fh] = &handle{standIn: n.key != fileID{}, key: n.key, share: n.share}
 	return fh
 }

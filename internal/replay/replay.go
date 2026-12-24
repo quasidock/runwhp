@@ -109,6 +109,18 @@ func (r *Root) Change(c guestspec.WatchChange, path, old string) error {
 	return ErrNotReplayed
 }
 
+// Refresh has the guest's kernel drop what it caches of the file at path,
+// which has changed: the server says so as the replayer opens it. It is
+// opened for writing, though nothing is written: FreeBSD's kernel may have
+// readers use a handle for reading that is not their own.
+func (r *Root) Refresh(path string) error {
+	f, err := unix.Openat(r.FD, path, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	return unix.Close(f)
+}
+
 // modify replays a write to a file: an open for writing, what the kernel
 // takes for a write, and a close, which raise IN_OPEN, IN_MODIFY and
 // IN_CLOSE_WRITE. The server answers the open without the page cache, so

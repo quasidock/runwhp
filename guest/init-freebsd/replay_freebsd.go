@@ -135,12 +135,17 @@ func replayHelper() {
 		ack := guestspec.WatchAck{Seq: b.Seq}
 		watched := c.watched()
 		for _, ch := range b.Changes {
+			share := strconv.Itoa(ch.Share)
+			old := path.Join(share, ch.Old)
 			if !watched {
+				if ch.Op == guestspec.WatchModify && ch.Ino != 0 {
+					// A process may have it open, or mapped: FreeBSD keeps
+					// its pages whatever its time.
+					r.Refresh(path.Join(share, ch.Path))
+				}
 				ack.Skipped++
 				continue
 			}
-			share := strconv.Itoa(ch.Share)
-			old := path.Join(share, ch.Old)
 			switch err := r.Change(ch, path.Join(share, ch.Path), old); {
 			case err == nil:
 				ack.Replayed++

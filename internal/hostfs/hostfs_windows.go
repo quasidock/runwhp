@@ -86,14 +86,17 @@ type nodeKey struct {
 }
 
 type handle struct {
-	h     windows.Handle // 0 for a directory
-	dir   *dirHandle
-	key   fileID // the file's
-	path  string // the lower-cased host path it was opened at, while a watcher runs
-	write bool   // opened for writing
-	lower string // the lower-cased host path it was opened at
-	share *share
-	pend  *pending // what is pending of the file, if anything; see pending
+	h windows.Handle // 0 for a directory, or a stand-in not opened yet
+	// standIn says the replayer opened the file, and h is opened once
+	// another uses the handle; see openStandIn.
+	standIn bool
+	dir     *dirHandle
+	key     fileID // the file's
+	path    string // the lower-cased host path it was opened at, while a watcher runs
+	write   bool   // opened for writing
+	lower   string // the lower-cased host path it was opened at
+	share   *share
+	pend    *pending // what is pending of the file, if anything; see pending
 	// mu is held, shared, while h is used outside the guest's requests on
 	// it, and closed is set once a closer has closed h; see closeLater.
 	mu     sync.RWMutex

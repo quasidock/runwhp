@@ -1,6 +1,9 @@
 package fuse
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // FreeBSD's open flags are not Linux's: what its fusefs sends must not be
 // taken for O_TRUNC, which would empty a file it means to open.
@@ -36,6 +39,45 @@ func TestFreeBSDOpenFlags(t *testing.T) {
 			t.Errorf("%s has the flags %#x, want %#x", c.whatItIsOf, got, c.want)
 		}
 	}
+}
+
+// attrFS gives its file the attributes a.
+type attrFS struct {
+	fakeFS
+	a Attr
+}
+
+func (f *attrFS) Getattr(Context, uint64) (Attr, error) { return f.a, nil }
+
+// A FreeBSD guest keeps a file's pages from one open to the next only if the
+// file is as it was: a change of the same size counts.
+func TestFreeBSDKeepsUnchanged(t *testing.T) {
+	at := time.Unix(100, 0)
+	fs := &attrFS{a: Attr{Size: 5, Mtime: at, Ctime: at}}
+	s := &Server{FS: fs, FreeBSD: true}
+	reply := make([]byte, 4096)
+	open := func(what string, want uint32) {
+		t.Helper()
+		s.Serve(request(opOpen, 2, uint32(0), uint32(0)), [][]byte{reply})
+		if got := le.Uint32(reply[outHeaderLen+8:]); got != want {
+			t.Errorf("%s: the open's flags are %#x, want %#x", what, got, want)
+		}
+	}
+	open("the first open", 0)
+	open("the same file", fopenKeepCache)
+	fs.a.Mtime = at.Add(time.Microsecond)
+	open("written to, of the same size", 0)
+	open("the same file again", fopenKeepCache)
+	fs.a.Ctime = at.Add(time.Second)
+	open("written to, its time put back", 0)
+	fs.a.Size = 6
+	open("longer", 0)
+	open("as it was", fopenKeepCache)
+	s.Serve(request(opForget, 2, uint64(1)), [][]byte{reply})
+	open("forgotten", 0)
+	s.FreeBSD = false
+	fs.a.Size = 7
+	open("Linux's, which looks for itself", fopenKeepCache)
 }
 
 // What the replayer writes reaches no file.
