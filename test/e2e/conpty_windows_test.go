@@ -96,7 +96,14 @@ func (p *pty) text() string { return ansi.ReplaceAllString(p.output.String(), ""
 
 func (p *pty) waitFor(s string) {
 	p.t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(p.text(), s); time.Sleep(20 * time.Millisecond) {
+	p.waitWithin(20*time.Second, s)
+}
+
+// waitWithin is waitFor for so long, as for what comes once a container has
+// started.
+func (p *pty) waitWithin(limit time.Duration, s string) {
+	p.t.Helper()
+	for deadline := time.Now().Add(limit); !strings.Contains(p.text(), s); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			p.t.Fatalf("no %q in the terminal; it shows %q", s, p.text())
 		}

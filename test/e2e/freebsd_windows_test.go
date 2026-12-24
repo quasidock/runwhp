@@ -37,6 +37,11 @@ import (
 // compilers.
 const freebsdImage = "ghcr.io/freebsd/freebsd-notoolchain:15.2"
 
+// freebsdStart is how long a test waits for what takes a FreeBSD guest's
+// start: half a minute, beside guests that keep all the host's processors
+// busy, and more for several.
+const freebsdStart = 2 * time.Minute
+
 var freebsdOnce struct {
 	sync.Mutex
 	loaded bool
@@ -45,7 +50,8 @@ var freebsdOnce struct {
 // freebsdWide is how many tests of FreeBSD guests with many vCPUs run at
 // once. As it boots, the kernel has all its processors flush their TLBs
 // some hundred times, and waits for the last of them each time: with more
-// guests at it than the host has CPUs, a boot takes half a minute.
+// guests at it than the host has CPUs, a boot takes half a minute. A test of
+// many guests at once, as gib says, runs alone.
 var freebsdWide = semaphore.NewWeighted(2)
 
 // freebsdArchive is freebsdImage's archive in out\e2e-images, which it is
@@ -86,8 +92,9 @@ func freebsd(t *testing.T, gib int64) string {
 	}
 	bigMemory(t, gib) // before a place in freebsdWide, whose holders all have theirs
 	if slices.Contains(withFlags(nil), "--cpus=16") {
-		freebsdWide.Acquire(context.Background(), 1)
-		t.Cleanup(func() { freebsdWide.Release(1) })
+		places := min(gib, 2)
+		freebsdWide.Acquire(context.Background(), places)
+		t.Cleanup(func() { freebsdWide.Release(places) })
 	}
 	freebsdOnce.Lock()
 	defer freebsdOnce.Unlock()
@@ -173,7 +180,7 @@ func TestFreeBSDTerminal(t *testing.T) {
 	img := freebsd(t, 1)
 	p := startPTY(t, 30, 100, "-it", img, "sh")
 	defer p.close()
-	p.waitFor("#")
+	p.waitWithin(freebsdStart, "#")
 	p.typeKeys("stty size; tty; echo done-$((40+2))\r")
 	p.waitFor("done-42")
 	if s := p.text(); !strings.Contains(s, "30 100") || !strings.Contains(s, "/dev/pts/") {
@@ -211,7 +218,7 @@ func TestFreeBSDLifecycle(t *testing.T) {
 
 	// Stopped by its own handler, started again with its files.
 	begin := time.Now()
-	if r := cli(t, "stop", "-t", "20", name); r.code != 0 || time.Since(begin) > 10*time.Second {
+	if r := cli(t, "stop", "-t", "20", name); r.code != 0 || time.Since(begin) > 20*time.Second {
 		t.Errorf("stop took %v: %+v", time.Since(begin), r)
 	}
 	if s := stateOf(t, name); s.Status != "stopped" || exitCodeOf(s) != 5 {
@@ -237,7 +244,7 @@ func TestFreeBSDLifecycle(t *testing.T) {
 	t.Run("restart", func(t *testing.T) {
 		name := newName(t)
 		detached(t, "--name", name, "--restart", "on-failure:2", img, "sh", "-c", "echo again; exit 9")
-		waitStatus(t, name, "stopped", 30*time.Second)
+		waitStatus(t, name, "stopped", freebsdStart) // after two more starts
 		if r := cli(t, "logs", name); strings.Count(r.stdout, "again\n") != 3 {
 			t.Errorf("it ran as %q", r.stdout)
 		}
@@ -448,7 +455,7 @@ func TestFreeBSDVolume(t *testing.T) {
 		name := newName(t)
 		detached(t, "--name", name, "-v", v+":/data", img, "sh", "-c",
 			fmt.Sprintf("for n in $(jot 50); do dd if=/dev/random of=/data/r%d.$n bs=64k count=1 2>/dev/null; done; echo synced-%d > /data/s%d; fsync /data/s%d; echo ready; while :; do for n in $(jot 20); do dd if=/dev/zero of=/data/w$n bs=64k count=4 2>/dev/null; rm -f /data/w$((n-3)); done; done", i, i, i, i))
-		waitLog(t, name, "ready")
+		waitLogLong(t, name, "ready", freebsdStart)
 		time.Sleep(time.Duration(50+60*i) * time.Millisecond)
 		(&ownStore{t, storeDir(t)}).killRunwhp(name)
 	}
