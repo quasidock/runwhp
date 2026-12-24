@@ -501,12 +501,9 @@ func TestFreeBSDRefused(t *testing.T) {
 	} {
 		tests = append(tests, refused(flags[0], "FreeBSD containers do not take", append(append([]string{"run", "--rm"}, flags...), img, "true")...))
 	}
-	on, nw := newNetwork(t), newNetwork(t)
+	nw := newNetwork(t)
 	name, linux := newName(t), newName(t)
-	detached(t, "--name", name, "--network", on, img, "sleep", "600")
-	for _, c := range [][]string{{"network", "connect", nw, name}} {
-		tests = append(tests, refused(c[0], "FreeBSD containers", c...))
-	}
+	detached(t, "--name", name, "--network", nw, img, "sleep", "600")
 	tests = append(tests,
 		refused("sharing its network", "FreeBSD containers", "run", "--name", linux, "--network", "container:"+name, alpine, "true"),
 		refused("arm64", "", "pull", "--platform", "freebsd/riscv64", freebsdImage))

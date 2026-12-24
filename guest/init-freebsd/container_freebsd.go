@@ -511,7 +511,11 @@ func makeJail(spec *guestspec.Spec) (int, error) {
 		h.Interfaces = append(h.Interfaces, name)
 	}
 	h.Hostname, h.Domainname = spec.Hostname, spec.Domainname
-	return runNetHelper(h, netJail)
+	jid, err := runNetHelper(h, netJail)
+	if err == nil {
+		netJailOf(spec, netJail)
+	}
+	return jid, err
 }
 
 // The helper runs in the network's jail: only a process in it reaches its

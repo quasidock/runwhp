@@ -354,34 +354,57 @@ func renameInterface(from, to string) error {
 	return nil
 }
 
-// defaultRoute makes gateway the way to every address of its family.
+// defaultRoute makes gateway the way to every address of its family, which
+// has none.
 func defaultRoute(gateway netip.Addr) error {
+	if err := routeMessage(unix.RTM_ADD, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_STATIC, gateway); err != nil {
+		return fmt.Errorf("the default route through %s: %w", gateway, err)
+	}
+	return nil
+}
+
+// noDefaultRoute takes away the default route of family's family, if there
+// is one.
+func noDefaultRoute(family netip.Addr) error {
+	if err := routeMessage(unix.RTM_DELETE, 0, family); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("removing the default route: %w", err)
+	}
+	return nil
+}
+
+// routeMessage asks the kernel for a change to the default route of
+// gateway's family, through gateway, or if that is no address, whichever.
+func routeMessage(kind uint8, flags int32, gateway netip.Addr) error {
 	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
-	h := unix.RtMsghdr{Version: unix.RTM_VERSION, Type: unix.RTM_ADD, Flags: unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_STATIC,
-		Addrs: unix.RTA_DST | unix.RTA_GATEWAY | unix.RTA_NETMASK, Seq: 1}
+	h := unix.RtMsghdr{Version: unix.RTM_VERSION, Type: kind, Flags: flags, Addrs: unix.RTA_DST | unix.RTA_NETMASK, Seq: 1}
 	const n = int(unsafe.Sizeof(h))
+	all := netip.IPv4Unspecified()
+	if gateway.Is6() {
+		all = netip.IPv6Unspecified()
+	}
+	list := []netip.Addr{all, all}
+	if !gateway.IsUnspecified() { // else whichever it goes through
+		h.Addrs |= unix.RTA_GATEWAY
+		list = []netip.Addr{all, gateway, all}
+	}
 	var addrs []byte
-	if gateway.Is4() {
-		for _, a := range []netip.Addr{netip.IPv4Unspecified(), gateway, netip.IPv4Unspecified()} {
+	for _, a := range list {
+		if a.Is4() {
 			s := sockaddrIn(a)
 			addrs = append(addrs, s[:]...)
-		}
-	} else {
-		for _, a := range []netip.Addr{netip.IPv6Unspecified(), gateway, netip.IPv6Unspecified()} {
+		} else {
 			s := sockaddrIn6(a)
 			addrs = append(append(addrs, s[:]...), 0, 0, 0, 0) // aligned to 8
 		}
 	}
 	h.Msglen = uint16(n + len(addrs))
 	msg := append(append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(&h)), n)...), addrs...)
-	if _, err := unix.Write(fd, msg); err != nil {
-		return fmt.Errorf("the default route through %s: %w", gateway, err)
-	}
-	return nil
+	_, err = unix.Write(fd, msg)
+	return err
 }
 
 // moveToJail moves interface name into the network stack of jail jid.

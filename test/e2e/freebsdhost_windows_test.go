@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,6 +243,93 @@ func address(t *testing.T, network string, n int) string {
 	}
 	t.Fatalf("no IPv4 subnet: %+v", r)
 	return ""
+}
+
+// TestFreeBSDNetworkLive has a running FreeBSD container join networks and
+// leave them: its names, addresses, default route, DNS and published port
+// follow.
+func TestFreeBSDNetworkLive(t *testing.T) {
+	parallel(t)
+	img := freebsd(t, 1)
+	first, second := newNetwork(t), newNetworkWith(t, "--ipv6")
+	bsd, linux := newName(t), newName(t)
+	onHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "host\n") }))
+	defer onHost.Close()
+	_, port, _ := strings.Cut(strings.TrimPrefix(onHost.URL, "http://"), ":")
+	detached(t, "--name", bsd, "--hostname", "bsd", "--network", first, "--add-host", "h:host-gateway", "-p", "127.0.0.1::80", img, "sh", "-c",
+		`echo up; while :; do printf 'HTTP/1.0 200 OK\r\n\r\npage\nconf\nkey\nn\n' | nc -N -l 80 >/dev/null; done`)
+	detached(t, "--name", linux, "--network", second, alpine, "sleep", "600")
+	waitLogLong(t, bsd, "up", freebsdStart)
+	addr := strings.TrimSpace(cli(t, "port", bsd, "80").stdout)
+	freebsdServes(t, "on one network", addr)
+	nets := func() []string {
+		t.Helper()
+		var up []string
+		for _, i := range strings.Fields(execIn(t, bsd, "ifconfig", "-l").stdout) {
+			if i != "lo0" {
+				up = append(up, i)
+			}
+		}
+		return up
+	}
+	ok := func(args ...string) {
+		t.Helper()
+		if r := cli(t, args...); r.code != 0 {
+			t.Fatalf("runwhp %s: %+v", strings.Join(args, " "), r)
+		}
+	}
+	// DNS, and the way out, whichever network they go through.
+	reaches := func(what string) {
+		t.Helper()
+		if r := execIn(t, bsd, "sh", "-c", "fetch -T 10 -qo - http://h:"+port+"/; ping -c 3 -i 0.3 -t 5 "+linux+" >/dev/null && echo reached"); r.stdout != "host\nreached\n" {
+			t.Errorf("%s: %+v\n%s", what, r, execIn(t, bsd, "sh", "-c", "cat /etc/resolv.conf; ifconfig").stdout)
+		}
+	}
+	ok("network", "connect", "--alias", "bee", second, bsd)
+	if up := nets(); len(up) != 2 {
+		t.Errorf("on two networks, its interfaces are %v", up)
+	}
+	reaches("on two networks")
+	if r := execIn(t, linux, "sh", "-c", "ping -c 1 -W 5 bee >/dev/null && ping -6 -c 1 -W 5 "+bsd+" >/dev/null && echo reached"); r.stdout != "reached\n" {
+		t.Errorf("from the Linux container: %+v", r)
+	}
+	if out := execIn(t, bsd, "grep", "-c", "bsd$", "/etc/hosts").stdout; out != "3\n" {
+		t.Errorf("/etc/hosts names it %s times, want 3", out)
+	}
+	freebsdServes(t, "on two networks", addr)
+
+	// The one that had its default route, DNS and port goes.
+	ok("network", "disconnect", first, bsd)
+	reaches("without its first network")
+	freebsdServes(t, "without its first network", addr)
+	if up := nets(); len(up) != 1 {
+		t.Errorf("without its first network, its interfaces are %v", up)
+	}
+	// What the container writes in resolv.conf stays.
+	execIn(t, bsd, "sh", "-c", "echo '# mine' >> /etc/resolv.conf")
+	ok("network", "connect", first, bsd)
+	expect(t, execIn(t, bsd, "tail", "-1", "/etc/resolv.conf"), "# mine\n", 0)
+
+	for i := range 20 {
+		ok("network", "disconnect", first, bsd)
+		ok("network", "connect", first, bsd)
+		if up := nets(); len(up) != 2 {
+			t.Fatalf("round %d: its interfaces are %v", i, up)
+		}
+	}
+	reaches("after 20 rounds")
+	freebsdServes(t, "after 20 rounds", addr)
+	ok("network", "disconnect", first, bsd)
+	ok("network", "disconnect", second, bsd)
+	if up := nets(); len(up) != 0 {
+		t.Errorf("on no network, its interfaces are %v", up)
+	}
+	ok("network", "connect", second, bsd)
+	reaches("on a network again")
+	// And as it is started again, it is on those it was last on.
+	ok("restart", "-t", "0", bsd)
+	waitStatus(t, bsd, "running", freebsdStart)
+	reaches("started again")
 }
 
 // TestFreeBSDFiles copies files in and out of a container, running and

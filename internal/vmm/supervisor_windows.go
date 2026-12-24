@@ -1150,8 +1150,6 @@ func (s *Supervisor) freebsdRefuses(req *container.Request) error {
 	}
 	what := ""
 	switch {
-	case req.Op == container.OpNetworks:
-		what = "changing networks"
 	case req.Op == container.OpJoin, req.Op == container.OpMember:
 		what = "sharing its network"
 	case req.Op == container.OpUpdate && req.Resources != nil:

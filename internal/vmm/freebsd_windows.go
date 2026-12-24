@@ -962,9 +962,11 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	}()
 
 	guest, top := newGuestStats(proxy), newGuestTop(proxy)
-	freezer, limiter := newGuestFreezer(proxy), newGuestLimiter(proxy)
+	freezer, limiter, networker := newGuestFreezer(proxy), newGuestLimiter(proxy), newGuestNetworker(proxy)
+	// Init rescans the bus only once what its kernel let go of has left it.
+	g.probe.OnRemoved(func(a vm.PCIAddress) { proxy.queue.send(guestspec.Control{Unplugged: []string{a.String()}}) })
 	g.status = &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded,
-		onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
+		onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver, onNetwork: networker.deliver}
 	if spec.Watch {
 		w := newGuestWatch(func(ctx context.Context, port uint32) (GuestConn, error) { return g.link.Dial(ctx, port) }, logf)
 		w.seen = shares.server.DropListed
@@ -972,7 +974,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	}
 	g.opened = func() { proxy.remote.Store(true) }
 	defer proxy.remote.Store(false)
-	handles := &vmHandles{link: g.link, network: network, blks: blks, probe: g.probe, guest: guest, top: top, freezer: freezer, limiter: limiter,
+	handles := &vmHandles{link: g.link, network: network, blks: blks, probe: g.probe, guest: guest, top: top, freezer: freezer, limiter: limiter, networker: networker,
 		logf: logf, cpus: g.cpus, directVolumes: direct, freshVolumes: fresh}
 	if hooks.attached != nil {
 		hooks.attached(handles)

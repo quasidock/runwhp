@@ -54,6 +54,9 @@ func main() {
 		case netHelperArg:
 			netHelper()
 			return
+		case netChangeHelperArg:
+			netChangeHelper()
+			return
 		case replayHelperArg:
 			replayHelper()
 			return

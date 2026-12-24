@@ -141,6 +141,15 @@ func (c *controller) listen(conn *os.File) {
 				c.send(guestspec.Event{Limits: reply})
 			}()
 		}
+		if n := m.Network; n != nil {
+			go func() {
+				reply := changeNetwork(n)
+				c.send(guestspec.Event{Network: &reply})
+			}()
+		}
+		if len(m.Unplugged) > 0 {
+			unplugged(m.Unplugged)
+		}
 		if m.Shutdown {
 			c.shutdownOnce.Do(func() { close(c.shutdown) })
 		}
