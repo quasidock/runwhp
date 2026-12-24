@@ -207,14 +207,17 @@ func (l *dirList) list() []string {
 
 // buildLinux builds the package in ./name for Linux into a directory of its
 // own, and gives the directory, to bind into containers.
-func buildLinux(name string) (string, error) {
+func buildLinux(name string) (string, error) { return buildFor("linux", name) }
+
+// buildFor is buildLinux for the system goos.
+func buildFor(goos, name string) (string, error) {
 	dir, err := os.MkdirTemp("", "runwhp-"+name+"-")
 	if err != nil {
 		return "", err
 	}
 	helperDirs.add(dir)
 	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go.exe"), "build", "-o", filepath.Join(dir, name), "./"+name)
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("building %s: %v\n%s", name, err, out)
 	}

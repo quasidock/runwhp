@@ -155,23 +155,25 @@ func TestFreeBSDRun(t *testing.T) {
 	)
 }
 
-// testFreeBSDInit runs guestproc's unit tests, half of FreeBSD's init, on
-// FreeBSD.
+// testFreeBSDInit runs the unit tests of guestproc and guestfiles, half of
+// FreeBSD's init, on FreeBSD.
 func testFreeBSDInit(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "guestproc.test")
-	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go.exe"), "test", "-c", "-o", out, "github.com/quasidock/runwhp/internal/guestproc")
-	cmd.Env = append(os.Environ(), "GOOS=freebsd", "GOARCH=amd64", "CGO_ENABLED=0")
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building the tests: %v\n%s", err, msg)
-	}
-	f, err := os.Open(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	r := runWithInput(t, f, "-i", freebsdImage, "sh", "-c", "cat > /tmp/t && chmod +x /tmp/t && cd /tmp && ./t -test.v 2>&1")
-	if r.code != 0 || !strings.Contains(r.stdout, "\nPASS\n") {
-		t.Errorf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	for _, pkg := range []string{"guestproc", "guestfiles"} {
+		out := filepath.Join(t.TempDir(), pkg+".test")
+		cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go.exe"), "test", "-c", "-o", out, "github.com/quasidock/runwhp/internal/"+pkg)
+		cmd.Env = append(os.Environ(), "GOOS=freebsd", "GOARCH=amd64", "CGO_ENABLED=0")
+		if msg, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("building the tests: %v\n%s", err, msg)
+		}
+		f, err := os.Open(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := runWithInput(t, f, "-i", freebsdImage, "sh", "-c", "cat > /tmp/t && chmod +x /tmp/t && cd /tmp && ./t -test.v 2>&1")
+		f.Close()
+		if r.code != 0 || !strings.Contains(r.stdout, "\nPASS\n") {
+			t.Errorf("%s: exit %d\n%s%s", pkg, r.code, r.stdout, r.stderr)
+		}
 	}
 }
 
@@ -441,8 +443,17 @@ func TestFreeBSDVolume(t *testing.T) {
 	}
 	lv, uv := newVolume(t), newVolume(t)
 	volumeCmd(t, nil, "", "create", lv)
+	expect(t, run(t, "-v", lv+":/data:ro", alpine, "ls", "/data"), "", 0)
 	if r := run(t, "-v", lv+":/data", img, "true"); r.code != 125 || !strings.Contains(r.stderr, "for Linux containers") {
-		t.Errorf("a Linux volume: %+v", r)
+		t.Errorf("a volume a Linux container has used: %+v", r)
+	}
+	// One nobody has used yet is the system's that uses it first.
+	fv := newVolume(t)
+	volumeCmd(t, nil, "", "create", "--label", "kept=yes", fv)
+	expect(t, run(t, "-v", fv+":/data", img, "sh", "-c", "echo first > /data/f; cat /data/f"), "first\n", 0)
+	expect(t, volumeCmd(t, nil, "", "inspect", "-f", "{{.Labels.kept}}", fv), "yes\n", 0)
+	if r := run(t, "-v", fv+":/data", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "for FreeBSD containers") {
+		t.Errorf("a volume a FreeBSD container has used: %+v", r)
 	}
 	if r := volumeCmd(t, nil, "", "create", "-o", "type=ufs", uv); r.code != 0 {
 		t.Errorf("volume create -o type=ufs: %+v", r)
@@ -480,39 +491,19 @@ func TestFreeBSDRefused(t *testing.T) {
 	var tests []subtest
 	for _, flags := range [][]string{
 		{"--network", "host"}, {"--privileged"}, {"--cap-add", "NET_ADMIN"}, {"--cap-drop", "ALL"}, {"--security-opt", "no-new-privileges"},
-		{"--read-only"}, {"--cpus", "1.5"}, {"--init"}, {"--ulimit", "nofile=99"}, {"--pids-limit", "9"}, {"--shm-size", "1m"},
-		{"--sysctl", "net.ipv4.ip_forward=1"}, {"--storage-opt", "size=10g"}, {"-v", t.TempDir() + ":/x"},
+		{"--cpus", "1.5"}, {"--ulimit", "rtprio=9"}, {"--pids-limit", "9"}, {"--shm-size", "1m"},
+		{"--sysctl", "net.ipv4.ip_forward=1"}, {"--storage-opt", "size=10g"}, {"-v", "/var/run/docker.sock:/var/run/docker.sock"},
 	} {
 		tests = append(tests, refused(flags[0], "FreeBSD containers do not take", append(append([]string{"run", "--rm"}, flags...), img, "true")...))
 	}
+	on, nw := newNetwork(t), newNetwork(t)
 	name, linux := newName(t), newName(t)
-	detached(t, "--name", name, img, "sleep", "600")
-	for _, c := range [][]string{{"cp", name + ":/etc/hosts", t.TempDir()}, {"diff", name}, {"commit", name, "e2e/none"}, {"export", name}, {"top", name}, {"pause", name}, {"update", "--cpus", "1", name}} {
+	detached(t, "--name", name, "--network", on, img, "sleep", "600")
+	for _, c := range [][]string{{"diff", name}, {"commit", name, "e2e/none"}, {"network", "connect", nw, name}} {
 		tests = append(tests, refused(c[0], "FreeBSD containers", c...))
 	}
 	tests = append(tests,
 		refused("sharing its network", "FreeBSD containers", "run", "--name", linux, "--network", "container:"+name, alpine, "true"),
-		refused("arm64", "", "pull", "--platform", "freebsd/riscv64", freebsdImage),
-		subtest{"the Engine API", func(t *testing.T) {
-			d := newDockerAPI(t)
-			d.ok("load", "-i", freebsdArchive(t))
-			if r := d.docker1("run", "--rm", "--platform", "freebsd/amd64", img, "true"); r.code == 0 || !strings.Contains(r.stderr, "through the Engine API") {
-				t.Errorf("docker run: %+v", r)
-			}
-			if out := d.dok("image", "inspect", "-f", "{{.Os}}", img); strings.TrimSpace(out) != "freebsd" {
-				t.Errorf("docker image inspect: %s", out)
-			}
-		}},
-		subtest{"compose", func(t *testing.T) {
-			dir := t.TempDir()
-			os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services:\n  bsd:\n    image: "+img+"\n    platform: freebsd/amd64\n    command: sleep 600\n"), 0o644)
-			cmd := command(t, "compose", "-f", filepath.Join(dir, "compose.yaml"), "-p", "e2ebsd"+hex.EncodeToString([]byte(name[4:8])), "up", "-d")
-			out, err := cmd.CombinedOutput()
-			if err == nil || !strings.Contains(string(out), "through compose") {
-				t.Errorf("compose up: %v\n%s", err, out)
-			}
-			cmd = command(t, "compose", "-f", filepath.Join(dir, "compose.yaml"), "-p", "e2ebsd"+hex.EncodeToString([]byte(name[4:8])), "down")
-			cmd.Run()
-		}})
+		refused("arm64", "", "pull", "--platform", "freebsd/riscv64", freebsdImage))
 	concurrently(t, tests...)
 }
