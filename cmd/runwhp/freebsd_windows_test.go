@@ -37,7 +37,7 @@ func TestFreeBSDRefusal(t *testing.T) {
 		{"through compose", func(s *runSpec, _ *networkOptions) { s.via = "compose" }},
 		{"--kernel", func(s *runSpec, _ *networkOptions) { s.kernel = "bzImage" }},
 		{"--kernel", func(s *runSpec, _ *networkOptions) { s.layers = []string{"a.ext4"} }},
-		{"a user-defined network", func(_ *runSpec, n *networkOptions) { n.networks = []container.Attachment{{}} }},
+		{"", func(_ *runSpec, n *networkOptions) { n.networks = []container.Attachment{{}} }},
 		{"--network host", func(_ *runSpec, n *networkOptions) { n.mode = container.NetworkHost }},
 		{"--network container:NAME", func(_ *runSpec, n *networkOptions) { n.mode = "container:" + strings.Repeat("a", 64) }},
 		{"--privileged", func(s *runSpec, _ *networkOptions) { s.privileged = true }},

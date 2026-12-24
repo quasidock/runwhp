@@ -35,9 +35,13 @@ const (
 	jailNew    = 1 // JAIL_SYS_NEW
 	jailShare  = 2 // JAIL_SYS_INHERIT
 
-	siocAIFADDR = 0x8044692b // with an in_aliasreq
-	diocGIDENT  = 0x41006489
-	devfsRAdd   = 0xc0ec4400
+	siocAIFADDR     = 0x8044692b // with an in_aliasreq
+	siocAIFADDR6    = 0x8088691b // with an in6_aliasreq
+	siocGIFINFO6    = 0xc048696c // with an in6_ndireq
+	siocSIFINFOFLAG = 0xc0486957 // likewise
+
+	diocGIDENT = 0x41006489
+	devfsRAdd  = 0xc0ec4400
 )
 
 func sysctlSet(name string, value []byte) error {
@@ -260,7 +264,96 @@ func configure(name string, a netip.Prefix, mtu int) error {
 	return nil
 }
 
-// defaultRoute makes gateway the way to every address.
+// sockaddrIn6 is a as a struct sockaddr_in6.
+func sockaddrIn6(a netip.Addr) (b [28]byte) {
+	b[0], b[1] = 28, unix.AF_INET6
+	v := a.As16()
+	copy(b[8:], v[:])
+	return b
+}
+
+// inet6 runs request req, with what arg points to, on a socket of IPv6.
+func inet6(req uintptr, arg unsafe.Pointer) error {
+	fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	return ioctl(fd, req, arg)
+}
+
+// setIPv6 turns IPv6 on or off for interface name, before it is brought up.
+// With it on, the interface gets a link-local address, and uses its addresses
+// at once: the network gives each to one guest alone.
+func setIPv6(name string, on bool) error {
+	const disabled, autoLinkLocal, noDAD = 0x8, 0x20, 0x100 // ND6_IFF_
+	var r struct {                                          // in6_ndireq
+		name   [16]byte
+		limits [5]uint32
+		flags  uint32
+		_      [32]byte
+	}
+	copy(r.name[:15], name)
+	err := inet6(siocGIFINFO6, unsafe.Pointer(&r))
+	if err == nil {
+		r.flags &^= disabled | autoLinkLocal
+		if on {
+			r.flags |= autoLinkLocal | noDAD
+		} else {
+			r.flags |= disabled
+		}
+		err = inet6(siocSIFINFOFLAG, unsafe.Pointer(&r))
+	}
+	if err != nil {
+		return fmt.Errorf("IPv6 for %s: %w", name, err)
+	}
+	return nil
+}
+
+// addIPv6 gives interface name the address a.
+func addIPv6(name string, a netip.Prefix) error {
+	const noDAD, forever = 0x20, 0xffffffff // IN6_IFF_NODAD, ND6_INFINITE_LIFETIME
+	var r struct {                          // in6_aliasreq
+		name                          [16]byte
+		addr, dst, mask               [28]byte
+		flags                         int32
+		expire, preferred             int64
+		validLifetime, prefixLifetime uint32
+		vhid                          int32
+		_                             [4]byte
+	}
+	copy(r.name[:15], name)
+	r.addr = sockaddrIn6(a.Addr())
+	r.mask = sockaddrIn6(netip.AddrFrom16([16]byte(net.CIDRMask(a.Bits(), 128))))
+	r.flags, r.validLifetime, r.prefixLifetime = noDAD, forever, forever
+	if err := inet6(siocAIFADDR6, unsafe.Pointer(&r)); err != nil {
+		return fmt.Errorf("address %s for %s: %w", a, name, err)
+	}
+	return nil
+}
+
+// renameInterface names interface from to.
+func renameInterface(from, to string) error {
+	fd, err := inetSocket()
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	name := make([]byte, 16)
+	copy(name[:15], to)
+	r := struct { // a struct ifreq whose data is a pointer
+		name [16]byte
+		data *byte
+		_    [8]byte
+	}{data: &name[0]}
+	copy(r.name[:15], from)
+	if err := ioctl(fd, unix.SIOCSIFNAME, unsafe.Pointer(&r)); err != nil {
+		return fmt.Errorf("naming %s %s: %w", from, to, err)
+	}
+	return nil
+}
+
+// defaultRoute makes gateway the way to every address of its family.
 func defaultRoute(gateway netip.Addr) error {
 	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -270,12 +363,20 @@ func defaultRoute(gateway netip.Addr) error {
 	h := unix.RtMsghdr{Version: unix.RTM_VERSION, Type: unix.RTM_ADD, Flags: unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_STATIC,
 		Addrs: unix.RTA_DST | unix.RTA_GATEWAY | unix.RTA_NETMASK, Seq: 1}
 	const n = int(unsafe.Sizeof(h))
-	h.Msglen = uint16(n + 48)
-	msg := append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(&h)), n)...)
-	for _, a := range []netip.Addr{netip.IPv4Unspecified(), gateway, netip.IPv4Unspecified()} {
-		s := sockaddrIn(a)
-		msg = append(msg, s[:]...)
+	var addrs []byte
+	if gateway.Is4() {
+		for _, a := range []netip.Addr{netip.IPv4Unspecified(), gateway, netip.IPv4Unspecified()} {
+			s := sockaddrIn(a)
+			addrs = append(addrs, s[:]...)
+		}
+	} else {
+		for _, a := range []netip.Addr{netip.IPv6Unspecified(), gateway, netip.IPv6Unspecified()} {
+			s := sockaddrIn6(a)
+			addrs = append(append(addrs, s[:]...), 0, 0, 0, 0) // aligned to 8
+		}
 	}
+	h.Msglen = uint16(n + len(addrs))
+	msg := append(append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(&h)), n)...), addrs...)
 	if _, err := unix.Write(fd, msg); err != nil {
 		return fmt.Errorf("the default route through %s: %w", gateway, err)
 	}

@@ -381,16 +381,16 @@ func makeJail(spec *guestspec.Spec) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("making the network's jail: %w", err)
 	}
-	var h netHelperSpec
-	if len(spec.Networks) > 0 {
-		n := spec.Networks[0]
-		if h.Interface, err = interfaceWith(n.MAC); err != nil {
+	h := netHelperSpec{Networks: spec.Networks}
+	for _, n := range spec.Networks {
+		name, err := interfaceWith(n.MAC)
+		if err != nil {
 			return 0, err
 		}
-		if err := moveToJail(h.Interface, netJail); err != nil {
+		if err := moveToJail(name, netJail); err != nil {
 			return 0, err
 		}
-		h.Address, h.Gateway, h.MTU = n.Address, n.Gateway, n.MTU
+		h.Interfaces = append(h.Interfaces, name)
 	}
 	h.Hostname, h.Domainname = spec.Hostname, spec.Domainname
 	return runNetHelper(h, netJail)
@@ -402,9 +402,9 @@ func makeJail(spec *guestspec.Spec) (int, error) {
 const netHelperArg = "net-helper"
 
 type netHelperSpec struct {
-	Interface, Address, Gateway string
-	MTU                         int
-	Hostname, Domainname        string
+	Networks             []guestspec.Network
+	Interfaces           []string // the networks', as the kernel names them
+	Hostname, Domainname string
 }
 
 type netHelperReply struct {
@@ -459,22 +459,9 @@ func setUpNetwork(arg string) (int, error) {
 	if err := widenTCP(); err != nil {
 		return 0, err
 	}
-	if h.Interface != "" {
-		a, err := netip.ParsePrefix(h.Address)
-		if err != nil {
+	for i, n := range h.Networks {
+		if err := joinNetwork(h.Interfaces[i], n); err != nil {
 			return 0, err
-		}
-		if err := configure(h.Interface, a, h.MTU); err != nil {
-			return 0, err
-		}
-		if h.Gateway != "" {
-			gw, err := netip.ParseAddr(h.Gateway)
-			if err != nil {
-				return 0, err
-			}
-			if err := defaultRoute(gw); err != nil {
-				return 0, err
-			}
 		}
 	}
 	params := []param{text("name", "container"), text("path", root), flag("persist"), text("host.hostname", h.Hostname),
@@ -489,6 +476,53 @@ func setUpNetwork(arg string) (int, error) {
 		return 0, fmt.Errorf("making the container's jail: %w", err)
 	}
 	return jid, nil
+}
+
+// joinNetwork sets up interface name for network n: its addresses, and the
+// default routes n has gateways for. One without an IPv6 address has IPv6
+// turned off, as Docker turns it off on a network without.
+func joinNetwork(name string, n guestspec.Network) error {
+	if n.Name != "" && n.Name != name {
+		if err := renameInterface(name, n.Name); err != nil {
+			return err
+		}
+		name = n.Name
+	}
+	if err := setIPv6(name, n.Address6 != ""); err != nil {
+		return err
+	}
+	var a netip.Prefix // none on a network of IPv6 alone
+	var err error
+	if n.Address != "" {
+		if a, err = netip.ParsePrefix(n.Address); err != nil {
+			return err
+		}
+	}
+	if err := configure(name, a, n.MTU); err != nil {
+		return err
+	}
+	if n.Address6 != "" {
+		a, err := netip.ParsePrefix(n.Address6)
+		if err == nil {
+			err = addIPv6(name, a)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, g := range []string{n.Gateway, n.Gateway6} {
+		if g == "" {
+			continue
+		}
+		gw, err := netip.ParseAddr(g)
+		if err == nil {
+			err = defaultRoute(gw)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // runProcess starts the container's process in jail jid, waits for it,

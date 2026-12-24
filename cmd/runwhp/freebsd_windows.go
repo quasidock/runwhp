@@ -30,7 +30,6 @@ func freebsdRefusal(s *runSpec, network networkOptions) error {
 		what  string
 	}{
 		{s.kernel != "" || len(s.modules) > 0 || s.guestInit != "" || len(s.layers) > 0, "--kernel, --module, --guest-init or --layer"},
-		{len(network.networks) > 0, "a user-defined network"},
 		{network.mode == container.NetworkHost, "--network host"},
 		{member, "--network container:NAME"},
 		{s.privileged, "--privileged"},
