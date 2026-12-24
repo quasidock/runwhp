@@ -13,7 +13,6 @@ import (
 
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/hostfs"
-	"github.com/quasidock/runwhp/internal/virtio"
 )
 
 // watchEnabled reports whether a container is told of the changes made
@@ -28,7 +27,7 @@ const watchPendingMax = 1 << 17
 // guestWatch carries the changes made elsewhere to a container's files to
 // its init, a batch at a time, once init listens on guestspec.WatchPort.
 type guestWatch struct {
-	vsock guestVsock
+	port  func(ctx context.Context, port uint32) (GuestConn, error) // connects to init's port
 	logf  func(string, ...any)
 	ready chan struct{} // closed once init listens, as the guest has said it is ready or started
 	once  sync.Once
@@ -42,8 +41,36 @@ type guestWatch struct {
 	skipped  int
 }
 
-func newGuestWatch(vsock guestVsock, logf func(string, ...any)) *guestWatch {
-	return &guestWatch{vsock: vsock, logf: logf, ready: make(chan struct{}), wake: make(chan struct{}, 1)}
+func newGuestWatch(port func(ctx context.Context, port uint32) (GuestConn, error), logf func(string, ...any)) *guestWatch {
+	return &guestWatch{port: port, logf: logf, ready: make(chan struct{}), wake: make(chan struct{}, 1)}
+}
+
+// follow has the watch start as init says it is ready or has started the
+// container's process, runs it on fss, and returns what ends it.
+func (w *guestWatch) follow(ctx context.Context, status *eventWriter, fss []*hostfs.FS) (stop func()) {
+	ready, started := status.onReady, status.onStarted
+	status.onReady = func() {
+		w.listening()
+		if ready != nil {
+			ready()
+		}
+	}
+	status.onStarted = func(pid int) {
+		w.listening()
+		if started != nil {
+			started(pid)
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.run(ctx, fss)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // listening is called when init says it is ready or has started the
@@ -125,7 +152,7 @@ func (w *guestWatch) send(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
-	var conn *virtio.VsockConn
+	var conn GuestConn
 	var r *bufio.Reader
 	var seq uint64
 	for {
@@ -172,7 +199,7 @@ func (w *guestWatch) send(ctx context.Context) {
 	}
 }
 
-func (w *guestWatch) batch(conn *virtio.VsockConn, r *bufio.Reader, seq uint64, cs []guestspec.WatchChange) (guestspec.WatchAck, error) {
+func (w *guestWatch) batch(conn GuestConn, r *bufio.Reader, seq uint64, cs []guestspec.WatchChange) (guestspec.WatchAck, error) {
 	var ack guestspec.WatchAck
 	b, err := json.Marshal(guestspec.WatchBatch{Seq: seq, Changes: cs})
 	if err != nil {
@@ -208,11 +235,11 @@ func (w *guestWatch) drop(ctx context.Context) {
 // dial connects to init, which may take a moment to listen once it has
 // said it is ready. The connection is closed as ctx ends, so that a batch
 // waiting for init's answer then returns.
-func (w *guestWatch) dial(ctx context.Context) (*virtio.VsockConn, error) {
+func (w *guestWatch) dial(ctx context.Context) (GuestConn, error) {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for {
-		c, err := w.vsock.Dial(dctx, guestspec.WatchPort)
+		c, err := w.port(dctx, guestspec.WatchPort)
 		if err == nil {
 			context.AfterFunc(ctx, func() { c.Close() })
 			return c, nil

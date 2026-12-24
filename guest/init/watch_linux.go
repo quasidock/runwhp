@@ -17,6 +17,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/replay"
 )
 
 // The host tells init, on guestspec.WatchPort, of the changes it makes to
@@ -291,120 +292,12 @@ func (s *watchServer) replay(c guestspec.WatchChange) (bool, error) {
 	return true, nil
 }
 
-var errNotReplayed = errors.New("not a change to replay")
+var errNotReplayed = replay.ErrNotReplayed
 
 // replayChange makes c again under the root fd, path being where it was
 // made and old a rename's old name, both relative to fd. It runs on the
 // replayer's thread.
 func replayChange(fd int, c guestspec.WatchChange, path, old string) error {
-	intend := func(op fuse.IntentOp, mode uint32, p, o string) error {
-		in := fuse.Intent{Op: op, Mode: mode, Path: p, Old: o, Inos: c.Inos, OldInos: c.OldInos}
-		return unix.Fsetxattr(fd, fuse.ReplayXattr, in.Encode(), 0)
-	}
-	drop := func() { unix.Fsetxattr(fd, fuse.ReplayXattr, []byte(fuse.ReplayClear), 0) }
-	// A file written to and renamed or removed since is to be shown to the
-	// replayer as the guest knew it.
-	modifyIntent := func() (func(), error) {
-		if err := intend(fuse.IntentModify, unix.S_IFREG, path, ""); err != nil {
-			return nil, err
-		}
-		return drop, nil
-	}
-	mode := c.Mode & unix.S_IFMT
-	switch c.Op {
-	case guestspec.WatchCreate:
-		if mode == 0 {
-			mode = unix.S_IFREG
-		}
-		if err := intend(fuse.IntentCreate, mode, path, ""); err != nil {
-			return err
-		}
-		var err error
-		switch mode {
-		case unix.S_IFDIR:
-			err = unix.Mkdirat(fd, path, 0o755)
-		case unix.S_IFLNK:
-			err = unix.Symlinkat(".", fd, path)
-		default:
-			err = unix.Mknodat(fd, path, mode|0o644, 0)
-		}
-		if err != nil {
-			drop()
-			if errors.Is(err, unix.EEXIST) && mode == unix.S_IFREG {
-				// The guest knew the name already: the file changed.
-				return modifyAt(fd, path, c.Size, modifyIntent)
-			}
-		}
-		return err
-	case guestspec.WatchRemove:
-		if mode == 0 {
-			mode = unix.S_IFREG
-		}
-		if err := intend(fuse.IntentRemove, mode, path, ""); err != nil {
-			return err
-		}
-		flags := 0
-		if mode == unix.S_IFDIR {
-			flags = unix.AT_REMOVEDIR
-		}
-		err := unix.Unlinkat(fd, path, flags)
-		if errors.Is(err, unix.EISDIR) && c.Mode == 0 {
-			// The host no longer knew it was a directory; the guest did.
-			if err = intend(fuse.IntentRemove, unix.S_IFDIR, path, ""); err == nil {
-				err = unix.Unlinkat(fd, path, unix.AT_REMOVEDIR)
-			}
-		}
-		if err != nil {
-			drop()
-		}
-		if errors.Is(err, unix.ENOENT) {
-			return errNotReplayed // removed already, as told twice
-		}
-		return err
-	case guestspec.WatchRename:
-		if mode == 0 {
-			mode = unix.S_IFREG
-		}
-		if err := intend(fuse.IntentRename, mode, path, old); err != nil {
-			return err
-		}
-		err := unix.Renameat(fd, old, fd, path)
-		if err != nil {
-			drop()
-		}
-		return err
-	case guestspec.WatchModify:
-		if mode != 0 && mode != unix.S_IFREG {
-			return errNotReplayed // only a file's content is written to
-		}
-		return modifyAt(fd, path, c.Size, modifyIntent)
-	}
-	return errNotReplayed
-}
-
-// modifyAt replays a write to a file: an open for writing, a truncate to the
-// size it has, and a close, which raise IN_OPEN, IN_MODIFY and
-// IN_CLOSE_WRITE. The server answers the open without the page cache, so
-// the guest reads what the host wrote.
-// If the file is gone from path, renamed or removed since, intend says so to
-// the server first, and the open is tried again.
-func modifyAt(fd int, path string, size int64, intend func() (func(), error)) error {
-	const flags = unix.O_WRONLY | unix.O_NONBLOCK | unix.O_NOFOLLOW | unix.O_NOCTTY | unix.O_CLOEXEC
-	f, err := unix.Openat(fd, path, flags, 0)
-	if errors.Is(err, unix.ENOENT) {
-		done, ierr := intend()
-		if ierr != nil {
-			return err
-		}
-		defer done()
-		f, err = unix.Openat(fd, path, flags, 0)
-	}
-	if err != nil {
-		return err
-	}
-	defer unix.Close(f)
-	if err := unix.Ftruncate(f, max(size, 0)); err != nil {
-		return fmt.Errorf("truncating: %w", err)
-	}
-	return nil
+	r := replay.Root{FD: fd, Tell: func(value []byte) error { return unix.Fsetxattr(fd, fuse.ReplayXattr, value, 0) }}
+	return r.Change(c, path, old)
 }

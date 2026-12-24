@@ -643,33 +643,11 @@ func startServices(ctx context.Context, gv guestVsock, spec *guestspec.Spec, sto
 		// Host changes to the shares, and other containers' to the shared
 		// volumes, reach init once it listens, which it does before it
 		// says it is ready or started.
-		w := newGuestWatch(gv, logf)
+		w := newGuestWatch(func(ctx context.Context, port uint32) (GuestConn, error) { return gv.Dial(ctx, port) }, logf)
 		for i, f := range storage.forwarders {
 			f.SetNotify(func(note []byte) { w.postVolume(i, note) })
 		}
-		ready, started := status.onReady, status.onStarted
-		status.onReady = func() {
-			w.listening()
-			if ready != nil {
-				ready()
-			}
-		}
-		status.onStarted = func(pid int) {
-			w.listening()
-			if started != nil {
-				started(pid)
-			}
-		}
-		wctx, wcancel := context.WithCancel(ctx)
-		wdone := make(chan struct{})
-		go func() {
-			defer close(wdone)
-			w.run(wctx, storage.watched)
-		}()
-		stops = append(stops, func() {
-			wcancel()
-			<-wdone
-		})
+		stops = append(stops, w.follow(ctx, status, storage.watched))
 	}
 	if spec.VolumeCache {
 		// The shared volumes' servers' recalls reach init once it
