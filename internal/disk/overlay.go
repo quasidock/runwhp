@@ -2,6 +2,7 @@ package disk
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -141,6 +142,75 @@ func OpenOverlay(base io.ReaderAt, size int64, f Backing, id [32]byte, boot int6
 		return nil, err
 	}
 	return o, o.writeHeader(id, boot)
+}
+
+// OverlayBase reads the name of the base that the overlay in f was made over.
+func OverlayBase(f io.ReaderAt) (id [32]byte, err error) {
+	head := make([]byte, 4096)
+	if _, err := f.ReadAt(head, 0); err != nil {
+		return id, fmt.Errorf("%w: %v", ErrOverlay, err)
+	}
+	if string(head[:8]) != overlayMagic {
+		return id, ErrOverlay
+	}
+	copy(id[:], head[overlayID:])
+	return id, nil
+}
+
+// ReadOverlay opens an overlay that nothing writes to any more, whose last
+// Sync came after its last write, to be read by any number at once.
+func ReadOverlay(base io.ReaderAt, size int64, f io.ReaderAt, id [32]byte) (*Overlay, error) {
+	if got, err := OverlayBase(f); err != nil || got != id {
+		return nil, cmp.Or(err, ErrOverlay)
+	}
+	o, err := newOverlay(base, size, readOnly{f}, true)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 8*len(o.synced))
+	if _, err := f.ReadAt(buf, overlayHeader+o.mapSize); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrOverlay, err)
+	}
+	for i := range o.present {
+		o.present[i].Store(binary.LittleEndian.Uint64(buf[8*i:]))
+	}
+	return o, nil
+}
+
+type readOnly struct{ io.ReaderAt }
+
+var errReadOnly = errors.New("the overlay is only read")
+
+func (readOnly) WriteAt([]byte, int64) (int, error) { return 0, errReadOnly }
+func (readOnly) Sync() error                        { return nil }
+
+// Merge writes to dst every cluster that any of the overlays parts has, as
+// top, which lies over them all, reads: over their lowest base, dst then
+// reads as top does.
+func Merge(dst *Overlay, top io.ReaderAt, parts []*Overlay) error {
+	buf := make([]byte, overlayRun*overlayCluster)
+	count := dst.size / overlayCluster
+	has := func(c int64) bool {
+		return c < count && slices.ContainsFunc(parts, func(o *Overlay) bool { return o.has(c) })
+	}
+	for c := int64(0); c < count; c++ {
+		n := int64(0)
+		for n < overlayRun && has(c+n) {
+			n++
+		}
+		if n == 0 {
+			continue
+		}
+		p := buf[:n*overlayCluster]
+		if _, err := top.ReadAt(p, c*overlayCluster); err != nil && err != io.EOF {
+			return err
+		}
+		if _, err := dst.WriteAt(p, c*overlayCluster); err != nil {
+			return err
+		}
+		c += n - 1
+	}
+	return nil
 }
 
 func (o *Overlay) writeHeader(id [32]byte, boot int64) error {

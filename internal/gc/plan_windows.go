@@ -429,24 +429,33 @@ func (u *Usage) Apply(p *Plan) *Report {
 }
 
 // LooseRoots are the roots of FreeBSD images that no image has once the
-// removed records are gone, nor any container.
+// removed records are gone, nor any container, nor such a root lies over.
 func (u *Usage) LooseRoots(removed []*image.Record) []*Root {
 	if len(u.Roots) == 0 {
 		return nil
 	}
 	kept := map[string]bool{}
-	keep := func(layers []string) {
-		p, _ := bsdroot.Path(u.Root, layers)
-		kept[strings.ToLower(p)] = true
+	keep := func(id bsdroot.ID) {
+		paths, _ := bsdroot.Chain(u.Root, id)
+		for _, p := range paths {
+			kept[strings.ToLower(p)] = true
+		}
 	}
 	for _, img := range u.Images {
 		if !slices.ContainsFunc(removed, func(r *image.Record) bool { return strings.EqualFold(r.Path, img.Path) }) {
 			layers, _ := img.Layers()
-			keep(layers)
+			keep(bsdroot.Name(layers))
 		}
 	}
 	for _, c := range u.Containers {
-		keep(c.Config.Layers)
+		keep(bsdroot.Name(c.Config.Layers))
+		// One made by an older runwhp may lie over another. That of one that
+		// runs is held, and cannot be removed.
+		if c.Config.FreeBSD() {
+			if id, err := bsdroot.Below(c.RW()); err == nil {
+				keep(id)
+			}
+		}
 	}
 	return slices.DeleteFunc(slices.Clone(u.Roots), func(r *Root) bool { return kept[strings.ToLower(r.Path)] })
 }

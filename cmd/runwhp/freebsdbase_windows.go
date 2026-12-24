@@ -38,8 +38,7 @@ type freebsdBaseJob struct {
 // makeFreeBSDBase makes the root of the image with layers, unless the store
 // at root has it. progress, if not nil, takes what is said meanwhile.
 func makeFreeBSDBase(ctx context.Context, root string, layers []string, policy image.Policy, debug bool, progress io.Writer) error {
-	path, _ := bsdroot.Path(root, layers)
-	if _, err := os.Stat(path); err == nil {
+	if bsdroot.Has(root, bsdroot.Name(layers)) {
 		return nil
 	}
 	exe, err := os.Executable()

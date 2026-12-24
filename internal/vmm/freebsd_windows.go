@@ -513,42 +513,53 @@ func (g *freebsdGuest) stream(c ctrllink.Conn, seen map[string]bool, outputs *sy
 
 // EnsureFreeBSDBase makes the root file system of the image with layers
 // diffIDs, bottom first, unless the store has it: a guest unpacks them, one
-// over the other. It takes this process's machine meanwhile. progress takes
-// a line about it.
-func EnsureFreeBSDBase(ctx context.Context, root string, diffIDs []string, policy image.Policy, debug bool, progress io.Writer) (string, error) {
-	path, _ := bsdroot.Path(root, diffIDs)
-	if _, err := os.Stat(path); err == nil {
-		return path, nil
+// over the other, over the root of as many of the lowest as there is one of.
+// It takes this process's machine meanwhile. progress takes a line about it.
+func EnsureFreeBSDBase(ctx context.Context, root string, diffIDs []string, policy image.Policy, debug bool, progress io.Writer) (bsdroot.ID, error) {
+	id := bsdroot.Name(diffIDs)
+	if bsdroot.Has(root, id) {
+		return id, nil
 	}
 	defer boottrace.Span("make FreeBSD root")()
-	unlock, err := bsdroot.Lock(ctx, path)
+	unlock, err := bsdroot.Lock(ctx, bsdroot.Path(root, id))
 	if err != nil {
-		return "", err
+		return id, err
 	}
 	defer unlock()
-	if _, err := os.Stat(path); err == nil {
-		return path, nil // another runwhp made it meanwhile
+	if bsdroot.Has(root, id) {
+		return id, nil // another runwhp made it meanwhile
 	}
 	files, err := ResolveFreeBSD(ctx, root, policy)
 	if err != nil {
-		return "", err
+		return id, err
+	}
+	var below *bsdroot.Root
+	for n := len(diffIDs) - 1; n > 0 && below == nil; n-- {
+		if r, err := bsdroot.Open(root, bsdroot.Name(diffIDs[:n])); err == nil {
+			defer r.Close()
+			below, diffIDs = r, diffIDs[n:]
+		}
 	}
 	if progress != nil {
 		fmt.Fprintf(progress, "preparing the image's FreeBSD root, once\n")
 	}
-	fail := func(err error) (string, error) { return "", fmt.Errorf("preparing the image's FreeBSD root: %w", err) }
-	tmp := filepath.Join(root, "tmp")
-	for _, dir := range []string{tmp, filepath.Dir(path)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fail(err)
-		}
+	fail := func(err error) (bsdroot.ID, error) {
+		return id, fmt.Errorf("preparing the image's FreeBSD root: %w", err)
 	}
+	aside, err := bsdroot.Aside(root) // in the store's tmp, made if need be
+	if err != nil {
+		return fail(err)
+	}
+	tmp := filepath.Dir(aside)
 	// The layers' tars, rebuilt from the store by a Linux guest, which ends
 	// before FreeBSD's boots: a process has one at a time.
 	store := image.Open(root)
 	servers := NewLayerServers(ctx, root, store.Layers, diffIDs, debug)
 	defer servers.Close()
-	spec := &guestspec.Spec{Serve: guestspec.ServeBase, Layers: len(diffIDs), Debug: debug, FreeBSD: &guestspec.FreeBSD{Format: []string{guestspec.RootSerial}}}
+	spec := &guestspec.Spec{Serve: guestspec.ServeBase, Layers: len(diffIDs), Debug: debug, FreeBSD: &guestspec.FreeBSD{}}
+	if below == nil {
+		spec.FreeBSD.Format = []string{guestspec.RootSerial}
+	}
 	g := &freebsdGuest{files: files, spec: spec, memory: freebsdBuilderMemory, cpus: freebsdBuilderCPUs, probe: &vm.Probe{}, status: &eventWriter{}}
 	for i, d := range diffIDs {
 		f, err := os.CreateTemp(tmp, "freebsd-layer-*.tar")
@@ -576,18 +587,12 @@ func EnsureFreeBSDBase(ctx context.Context, root string, diffIDs []string, polic
 	}
 	servers.Close()
 
-	aside, err := os.CreateTemp(tmp, "freebsd-*.ufs")
+	made, base, err := bsdroot.New(aside, below)
 	if err != nil {
 		return fail(err)
 	}
-	aside.Close()
-	os.Remove(aside.Name())
-	base, err := disk.Create(aside.Name(), bsdroot.Size, disk.Exclusive)
-	if err != nil {
-		return fail(err)
-	}
-	defer os.Remove(aside.Name())
-	defer base.Close()
+	defer os.Remove(aside)
+	defer made.Close()
 	g.disks = append(g.disks, &virtio.Blk{File: base, Sectors: bsdroot.Size / 512, Serial: guestspec.RootSerial})
 	if g.link, err = ctrllink.New(); err != nil {
 		return fail(err)
@@ -618,30 +623,31 @@ func EnsureFreeBSDBase(ctx context.Context, root string, diffIDs []string, polic
 	if err := base.Sync(); err != nil {
 		return fail(err)
 	}
-	base.Close()
-	if err := storefile.RenameNew(aside.Name(), path); err != nil {
-		// Another runwhp may have made the same meanwhile.
-		if _, serr := os.Stat(path); serr != nil {
-			return fail(err)
-		}
+	made.Close()
+	if err := bsdroot.Keep(root, aside, below, id); err != nil {
+		return fail(err)
 	}
-	return path, nil
+	return id, nil
 }
 
-// openFreeBSDLayer opens a container's writable layer over its image's
-// root, made the first time, or for a scratch one at each boot, and reports
-// whether its file system has to be checked before it is mounted.
-func openFreeBSDLayer(root string, diffIDs []string, layer *PendingLayer, closers *[]func()) (o *disk.Overlay, keep, unclean bool, err error) {
-	path, id := bsdroot.Path(root, diffIDs)
-	base, err := disk.Open(path, disk.ReadOnly)
-	if err != nil {
-		return nil, false, false, err
+// ensureRootOf returns the root that a container of the image with layers
+// diffIDs lies over, made if need be. One with a writable layer has the
+// root that was made over, though runwhp has made other roots since.
+func ensureRootOf(ctx context.Context, root string, diffIDs []string, layer *PendingLayer, policy image.Policy, debug bool, progress io.Writer) (bsdroot.ID, error) {
+	if layer != nil && layer.path != "" && !layer.scratch {
+		if id, err := bsdroot.Below(layer.path); err == nil && bsdroot.Has(root, id) {
+			return id, nil
+		}
 	}
-	*closers = append(*closers, func() { base.Close() })
-	size, err := base.Size()
-	if err != nil {
-		return nil, false, false, err
-	}
+	return EnsureFreeBSDBase(ctx, root, diffIDs, policy, debug, progress)
+}
+
+// openFreeBSDLayer opens a container's writable layer over base, made the
+// first time, or for a scratch one at each boot, and reports whether its file
+// system has to be checked before it is mounted.
+func openFreeBSDLayer(root string, base *bsdroot.Root, layer *PendingLayer, closers *[]func()) (o *disk.Overlay, keep, unclean bool, err error) {
+	const size = bsdroot.Size
+	id := base.ID
 	boot := disk.BootTime()
 	if layer == nil || layer.path == "" || layer.scratch {
 		p := ScratchPath(root)
@@ -716,10 +722,16 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	if err != nil {
 		return fail, err
 	}
-	if _, err := EnsureFreeBSDBase(ctx, root, cfg.Layers, policy, cfg.Debug, bio.Diag); err != nil {
+	id, err := ensureRootOf(ctx, root, cfg.Layers, layer, policy, cfg.Debug, bio.Diag)
+	if err != nil {
 		return fail, err
 	}
-	overlay, keep, unclean, err := openFreeBSDLayer(root, cfg.Layers, layer, &closers)
+	base, err := bsdroot.Open(root, id)
+	if err != nil {
+		return fail, err
+	}
+	closers = append(closers, base.Close)
+	overlay, keep, unclean, err := openFreeBSDLayer(root, base, layer, &closers)
 	if err != nil {
 		return fail, fmt.Errorf("the container's writable layer: %w", err)
 	}

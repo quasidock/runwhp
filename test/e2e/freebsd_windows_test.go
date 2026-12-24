@@ -396,8 +396,15 @@ func TestFreeBSDLayers(t *testing.T) {
 	for _, d := range cf.RootFS.DiffIDs {
 		diffIDs = append(diffIDs, d.String())
 	}
-	root, _ := bsdroot.Path(storeDir(t), diffIDs)
-	if _, err := os.Stat(root); err != nil {
+	// The image's root has only what its own layers changed, over the root
+	// of the image it was made from.
+	lower, err := base.Layers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	below := len(lower)
+	root := bsdroot.OverPath(storeDir(t), bsdroot.Name(diffIDs))
+	if id, err := bsdroot.Below(root); err != nil || id != bsdroot.Name(diffIDs[:below]) {
 		t.Errorf("the image's root: %v", err)
 	}
 	if r := cli(t, "rmi", ref); r.code != 0 {
@@ -405,6 +412,9 @@ func TestFreeBSDLayers(t *testing.T) {
 	}
 	if _, err := os.Stat(root); err == nil {
 		t.Error("the image's root is still there after the image")
+	}
+	if !bsdroot.Has(storeDir(t), bsdroot.Name(diffIDs[:below])) {
+		t.Error("the root it lay over is gone with it")
 	}
 }
 

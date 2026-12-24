@@ -752,7 +752,7 @@ func TestRoots(t *testing.T) {
 	f := &fixture{t, testRoot(t)}
 	a, b := f.layer("A", 64<<10), f.layer("B", 64<<10)
 	root := func(layers ...string) string {
-		p, _ := bsdroot.Path(f.root, layers)
+		p := bsdroot.Path(f.root, bsdroot.Name(layers))
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		if err := os.WriteFile(p, make([]byte, 128<<10), 0o644); err != nil {
 			t.Fatal(err)
@@ -794,5 +794,68 @@ func TestRoots(t *testing.T) {
 	}
 	if left, err := bsdroot.List(f.root); err != nil || !slices.Equal(left, []string{two}) {
 		t.Errorf("left: %v, %v", left, err)
+	}
+}
+
+// TestRootsOver: the roots that a root in use lies over are in use too, and
+// so is the root a container's own layer was made over, whatever runwhp
+// calls the one of its image now.
+func TestRootsOver(t *testing.T) {
+	f := &fixture{t, testRoot(t)}
+	a, b, c := f.layer("A", 64<<10), f.layer("B", 64<<10), f.layer("C", 64<<10)
+	over := func(path string, below *bsdroot.Root) {
+		file, d, err := bsdroot.New(path, below)
+		if err == nil {
+			err = d.Sync()
+			file.Close()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := func(below bsdroot.ID, id bsdroot.ID) string {
+		aside, err := bsdroot.Aside(f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := bsdroot.Open(f.root, below)
+		if err == nil {
+			defer r.Close()
+		}
+		over(aside, r)
+		if err := bsdroot.Keep(f.root, aside, r, id); err != nil {
+			t.Fatal(err)
+		}
+		paths, _ := bsdroot.Chain(f.root, id)
+		return paths[0]
+	}
+	one, two, three := bsdroot.Name([]string{a}), bsdroot.Name([]string{a, b}), bsdroot.Name([]string{a, b, c})
+	old, older := bsdroot.ID{1}, bsdroot.ID{2}
+	made(bsdroot.ID{}, one)
+	made(one, two)
+	made(two, three)
+	made(one, bsdroot.Name([]string{a, c}))
+	made(bsdroot.ID{}, older)
+	made(older, old)
+	made(bsdroot.ID{}, bsdroot.ID{3})
+	f.image("bsd:3", "three", a, b, c)
+	img := f.image("bsd:x", "x", b)
+	kept := f.container("c1", container.Stopped, func(c *container.Config) { from(img)(c); c.Platform = "freebsd/amd64" })
+	r, err := bsdroot.Open(f.root, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	over(kept.RW(), r)
+	r.Close()
+
+	want := []string{bsdroot.OverPath(f.root, bsdroot.Name([]string{a, c})), bsdroot.Path(f.root, bsdroot.ID{3})}
+	var got []string
+	for _, r := range load(t, f.root).LooseRoots(nil) {
+		got = append(got, r.Path)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("loose: %v, want %v", got, want)
 	}
 }
