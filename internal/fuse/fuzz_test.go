@@ -139,6 +139,18 @@ func FuzzStream(f *testing.F) {
 		s := &Server{FS: fs, Logf: func(string, ...any) {}, OnNote: func([]byte) {}}
 		ends(t, "serving", func() { ServeStream(newFuzzConn(in), s, fs.abort) })
 
+		// The same as a FreeBSD guest's requests, passed on to a server that
+		// answers with the same.
+		relayed := NewForwarder(newFuzzConn(in))
+		r := NewRelay(newFuzzConn(in), relayed)
+		ends(t, "relaying", func() {
+			r.Run()
+			for _, req := range seedRequests() {
+				r.ServeSlot(req, make([]byte, MaxFrame))
+			}
+			relayed.Close()
+		})
+
 		fw := NewForwarder(newFuzzConn(in))
 		fw.SetNotify(func([]byte) {})
 		fw.SetBreaks(func([]byte) {})

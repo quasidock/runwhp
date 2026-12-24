@@ -75,9 +75,14 @@ const (
 // once, or the request that would release the lock may never be served.
 const OpSetlkw = opSetlkw
 
-// OpSetxattr is SETXATTR's, for a guest's side that sends one of its own,
-// such as ReplayXattr's.
-const OpSetxattr = opSetxattr
+// Opcodes for a guest's side that sends requests of its own: SETXATTR, such
+// as ReplayXattr's, and those that lock a directory, as flock(2) does.
+const (
+	OpSetxattr   = opSetxattr
+	OpOpendir    = opOpendir
+	OpReleasedir = opReleasedir
+	OpSetlk      = opSetlk
+)
 
 // Opcode returns a FUSE request's opcode, or 0 if req is too short.
 func Opcode(req []byte) uint32 {
