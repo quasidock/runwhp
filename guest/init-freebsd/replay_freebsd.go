@@ -195,9 +195,8 @@ const (
 )
 
 // hasQueue reports whether process pid has a kqueue or an inotify
-// descriptor open. A server's kqueue may be for its connections alone, which
-// cannot be told from here: its container's changes are then replayed for
-// nobody.
+// descriptor open. What a kqueue is for, connections alone in many a server,
+// is not looked at: its container's changes are then replayed for nobody.
 func hasQueue(pid int) bool {
 	b, err := unix.SysctlRaw("kern.proc.filedesc", pid)
 	if err != nil {

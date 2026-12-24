@@ -208,9 +208,11 @@ func TestFreeBSDUserNetwork(t *testing.T) {
 	waitLogLong(t, bsd, "up", freebsdStart)
 	waitLogLong(t, linux, "up", freebsdStart)
 
-	expect(t, execIn(t, linux, "sh", "-c", fmt.Sprintf("nc web 80 </dev/null; ping -c1 -W5 %s >/dev/null && echo 4; ping6 -c1 -W5 %s >/dev/null && echo 6", bsd, bsd)), "hi\n4\n6\n", 0)
-	expect(t, execIn(t, bsd, "sh", "-c", fmt.Sprintf("nc -N %s 80 </dev/null; ping -4 -c1 -t5 %s >/dev/null && echo 4; ping -6 -c1 -t5 %s >/dev/null && echo 6; ifconfig -l; grep -c %s /etc/hosts",
-		linux, linux, linux, "$(hostname)")), "hi\n4\n6\nlo0 vtnet0 vtnet1\n3\n", 0)
+	// The first network to know a name answers, and b has no IPv6: so that is
+	// asked for on a by name.
+	expect(t, execIn(t, linux, "sh", "-c", fmt.Sprintf("nc web 80 </dev/null; ping -c1 -W5 %s >/dev/null && echo 4; ping6 -c1 -W5 %s.%s >/dev/null && echo 6", bsd, bsd, a)), "hi\n4\n6\n", 0)
+	expect(t, execIn(t, bsd, "sh", "-c", fmt.Sprintf("nc -N %s 80 </dev/null; ping -4 -c1 -t5 %s >/dev/null && echo 4; ping -6 -c1 -t5 %s.%s >/dev/null && echo 6; ifconfig -l; grep -c %s /etc/hosts",
+		linux, linux, linux, a, "$(hostname)")), "hi\n4\n6\nlo0 vtnet0 vtnet1\n3\n", 0)
 	// 200 MB by name, with their checksum.
 	recv := newName(t)
 	detached(t, "--name", recv, "--network", a, img, "sh", "-c", "echo up; nc -l 9 | sha256")
