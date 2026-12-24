@@ -196,6 +196,8 @@ func realMain(args []string) int {
 		return cmdVolumeServer(args[1:])
 	case "__build-worker":
 		return cmdBuildWorker(args[1:])
+	case "__freebsd-base":
+		return cmdFreeBSDBase()
 	case "daemon":
 		return cmdDaemon(args[1:])
 	case "docker-api":

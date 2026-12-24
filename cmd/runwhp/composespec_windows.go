@@ -25,7 +25,6 @@ import (
 // run would make of the same flags, with the same checks.
 func specOf(c compose.Container, labels map[string]string) (runSpec, error) {
 	s := runSpec{
-		via:   "compose",
 		image: c.Image, command: c.Command, entrypoint: c.Entrypoint, entrypointSet: c.EntrypointSet,
 		env: c.Env, workdir: c.WorkingDir, user: c.User, hostname: c.Hostname, domainname: c.Domainname, interactive: c.StdinOpen, tty: c.TTY,
 		labels:    withLabels(c.Labels, labels),

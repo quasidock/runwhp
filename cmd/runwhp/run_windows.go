@@ -565,9 +565,6 @@ type runSpec struct {
 	// init is --init.
 	init bool
 
-	// via names what the container is made through, if not run or create:
-	// the Engine API, or compose.
-	via string
 	// foreground is set for a container this process boots: what else needs
 	// a guest waits until its boot.
 	foreground bool
@@ -866,8 +863,12 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 		if err != nil {
 			return nil, err
 		}
-		if (v.Kind() == volume.KindUFS) != cfg.FreeBSD() {
-			return nil, volume.WrongSystem(v, cfg.FreeBSD())
+		if cfg.FreeBSD() {
+			if v, err = volumes.ForFreeBSD(v.Name); err != nil {
+				return nil, err
+			}
+		} else if v.Kind() == volume.KindUFS {
+			return nil, volume.WrongSystem(v, false)
 		}
 		if created {
 			logf("created volume %s", v.Name)
@@ -882,7 +883,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 			return nil, err
 		}
 		if !s.foreground {
-			if _, err := vmm.EnsureFreeBSDBase(ctx, root, cfg.Layers, policy, s.debug, out); err != nil {
+			if err := makeFreeBSDBase(ctx, root, cfg.Layers, policy, s.debug, out); err != nil {
 				return nil, err
 			}
 		}

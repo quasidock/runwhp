@@ -34,7 +34,6 @@ func TestFreeBSDRefusal(t *testing.T) {
 		{"", mount(guestspec.MountVolume)},
 		{"", mount(guestspec.MountTmpfs)},
 		{"", mount(guestspec.MountBind)},
-		{"through compose", func(s *runSpec, _ *networkOptions) { s.via = "compose" }},
 		{"--kernel", func(s *runSpec, _ *networkOptions) { s.kernel = "bzImage" }},
 		{"--kernel", func(s *runSpec, _ *networkOptions) { s.layers = []string{"a.ext4"} }},
 		{"", func(_ *runSpec, n *networkOptions) { n.networks = []container.Attachment{{}} }},

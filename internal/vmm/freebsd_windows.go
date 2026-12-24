@@ -449,6 +449,14 @@ func EnsureFreeBSDBase(ctx context.Context, root string, diffIDs []string, polic
 		return path, nil
 	}
 	defer boottrace.Span("make FreeBSD root")()
+	unlock, err := bsdroot.Lock(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if _, err := os.Stat(path); err == nil {
+		return path, nil // another runwhp made it meanwhile
+	}
 	files, err := ResolveFreeBSD(ctx, root, policy)
 	if err != nil {
 		return "", err

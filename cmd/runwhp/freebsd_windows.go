@@ -21,9 +21,6 @@ func (s *runSpec) wantsFreeBSD() bool {
 // a FreeBSD one, or nil if it can: what FreeBSD has nothing like, and what
 // runwhp does not do for it yet, is refused rather than ignored.
 func freebsdRefusal(s *runSpec, network networkOptions) error {
-	if s.via != "" {
-		return fmt.Errorf("FreeBSD containers cannot be made through %s yet: use runwhp's own run and create", s.via)
-	}
 	_, member := (&container.Config{NetworkMode: network.mode}).NetworkContainer()
 	for _, r := range []struct {
 		given bool
