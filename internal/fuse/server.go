@@ -184,6 +184,7 @@ type Server struct {
 
 	openedMu sync.Mutex
 	opened   map[uint64]version // files as a FreeBSD guest last opened them
+	listed   listed             // what one has just listed
 
 	counts   [maxOpcode]atomic.Uint64
 	nanos    [maxOpcode]atomic.Int64 // time spent serving each opcode
@@ -372,6 +373,11 @@ func (s *Server) Serve(req []byte, reply [][]byte) uint32 {
 			opHists[op].Since(tick)
 		}()
 	}
+	if s.FreeBSD {
+		if end := s.listed.changes(s.FS, op, node, req[inHeaderLen:]); end != nil {
+			defer end()
+		}
+	}
 
 	switch op {
 	case opForget:
@@ -438,6 +444,12 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		name := r.name()
 		if r.bad {
 			return nil, EINVAL
+		}
+		if s.FreeBSD && !c.Replay {
+			if e, left, ok := s.listed.take(node, name); ok {
+				w.entry(&e, min(entryTimeout(&e, t), left), min(attrTimeout(&e.Attr, t), left))
+				return w.b, nil
+			}
 		}
 		e, err := s.FS.Lookup(c, node, name)
 		if errors.Is(err, ENOENT) && !c.Replay && !errors.Is(err, errUncachedENOENT) {
@@ -823,9 +835,17 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		}
 		limit := min(int(size), room)
 		plus := op == opReaddirplus
-		err := s.FS.Readdir(c, node, fh, off, plus, func(e DirEntry) bool {
+		var kept *listing
+		if s.FreeBSD && !plus && !c.Replay && t > 0 {
+			kept = s.listed.list(s.FS, node, t)
+			defer func() { kept.end(s.FS) }()
+		}
+		err := s.FS.Readdir(c, node, fh, off, plus || kept != nil, func(e DirEntry) bool {
 			if len(w.b)+direntSize(len(e.Name), plus) > limit {
 				return false
+			}
+			if kept != nil && e.Entry.Node != 0 {
+				kept.entries = append(kept.entries, e)
 			}
 			if plus {
 				w.entry(&e.Entry, entryTimeout(&e.Entry, t), attrTimeout(&e.Entry.Attr, t))

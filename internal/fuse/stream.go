@@ -355,12 +355,24 @@ func ServeStream(conn io.ReadWriter, s *Server, abort func()) error {
 // its new server and closes conn. A frame read after m was asked is
 // dropped: the guest's side sends it again.
 func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error {
-	// A stream in memory is read with no system call: a buffer would only
-	// have each frame copied once more.
-	var br io.Reader = conn
-	if _, ok := conn.(quietWriter); !ok {
-		br = bufio.NewReaderSize(conn, streamBuffer)
-	}
+	return NewStreamServer(conn, s).Serve(abort, m)
+}
+
+// A StreamServer serves a session's requests from a stream, as
+// ServeStreamMove does, and from Slots beside it.
+type StreamServer struct {
+	conn    io.ReadWriter
+	s       *Server
+	cw      *combiningWriter
+	replies sync.Pool // buffers for replies
+
+	mu    sync.Mutex
+	ended bool           // no more requests are taken from slots
+	slow  sync.WaitGroup // those of slots answered on the stream
+}
+
+// NewStreamServer returns the server of conn's requests with s.
+func NewStreamServer(conn io.ReadWriter, s *Server) *StreamServer {
 	cw := newCombiningWriter(conn, func(error) {
 		// Replies can no longer be sent: end the stream, which ends the
 		// reading too.
@@ -368,6 +380,54 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 			c.Close()
 		}
 	})
+	return &StreamServer{conn: conn, s: s, cw: cw, replies: sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}}
+}
+
+// ServeSlot is SlotSession's: what may take long is answered on the stream.
+func (x *StreamServer) ServeSlot(req, reply []byte) (n uint32, now bool) {
+	op := Opcode(req)
+	if op != OpSetlkw && x.s.Inline(req) {
+		return x.s.Serve(req, [][]byte{reply}), true
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.ended {
+		if replyless(op) {
+			return 0, true
+		}
+		return x.s.reply([][]byte{reply}, le.Uint64(req[8:]), nil, EIO, op), true
+	}
+	x.slow.Add(1)
+	go func() {
+		defer x.slow.Done()
+		x.serve(req, MaxFrame)
+	}()
+	return 0, false
+}
+
+// serve serves msg and sends the reply.
+func (x *StreamServer) serve(msg []byte, replyMax uint32) {
+	bp := x.replies.Get().(*[]byte)
+	reply := (*bp)[:min(int(replyMax), MaxFrame)]
+	n := x.s.Serve(msg, [][]byte{reply})
+	op := Opcode(msg)
+	if n == 0 || replyless(op) {
+		x.replies.Put(bp)
+		return
+	}
+	// The guest's side answers a RELEASE itself: see answered.
+	x.cw.send(outFrame{msg: reply[:n], quiet: op == opRelease || op == opReleasedir, release: func() { x.replies.Put(bp) }})
+}
+
+// Serve serves the stream, until it ends or m's session has moved.
+func (x *StreamServer) Serve(abort func(), m *Move) error {
+	conn, s, cw, serve := x.conn, x.s, x.cw, x.serve
+	// A stream in memory is read with no system call: a buffer would only
+	// have each frame copied once more.
+	var br io.Reader = conn
+	if _, ok := conn.(quietWriter); !ok {
+		br = bufio.NewReaderSize(conn, streamBuffer)
+	}
 	defer cw.stop()
 	if s.Notes != nil {
 		go func() {
@@ -405,22 +465,9 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 	}
 	sem := make(chan struct{}, maxServing)
 	var wg sync.WaitGroup
-	replies := sync.Pool{New: func() any { b := make([]byte, MaxFrame); return &b }}
 	small := sync.Pool{New: func() any { b := make([]byte, pageSize); return &b }}
 	large := sync.Pool{New: func() any { return new([]byte) }} // readFrame grows them
-	serve := func(msg []byte, replyMax uint32) {
-		bp := replies.Get().(*[]byte)
-		reply := (*bp)[:min(int(replyMax), MaxFrame)]
-		n := s.Serve(msg, [][]byte{reply})
-		if n == 0 || replyless(Opcode(msg)) {
-			replies.Put(bp)
-			return
-		}
-		// The guest's side answers a RELEASE itself: see answered.
-		op := Opcode(msg)
-		cw.send(outFrame{msg: reply[:n], quiet: op == opRelease || op == opReleasedir, release: func() { replies.Put(bp) }})
-	}
-	buf := large.Get().(*[]byte) // what a frame is read into
+	buf := large.Get().(*[]byte)                               // what a frame is read into
 	var err error
 	for {
 		var msg []byte
@@ -439,14 +486,14 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 		if inline(op, msg) {
 			if s.TimeServing {
 				t0 := time.Now()
-				bp := replies.Get().(*[]byte)
+				bp := x.replies.Get().(*[]byte)
 				reply := (*bp)[:min(int(replyMax), MaxFrame)]
 				n := s.Serve(msg, [][]byte{reply})
 				t1 := time.Now()
 				if n != 0 && !replyless(op) {
-					cw.send(outFrame{msg: reply[:n], release: func() { replies.Put(bp) }})
+					cw.send(outFrame{msg: reply[:n], release: func() { x.replies.Put(bp) }})
 				} else {
-					replies.Put(bp)
+					x.replies.Put(bp)
 				}
 				s.timing.add(t1.Sub(t0), time.Since(t1))
 				continue
@@ -493,6 +540,10 @@ func ServeStreamMove(conn io.ReadWriter, s *Server, abort func(), m *Move) error
 		abort()
 	}
 	wg.Wait()
+	x.mu.Lock()
+	x.ended = true
+	x.mu.Unlock()
+	x.slow.Wait()
 	if moved {
 		cw.send(outFrame{msg: noteKindMessage(NoteMoved, []byte(token))})
 		return ErrMoved
