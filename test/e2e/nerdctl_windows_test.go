@@ -471,8 +471,9 @@ func (e *nerdctlEnv) pushVolumeImage(t *testing.T) string {
 func TestNerdctlContainerdRestart(t *testing.T) {
 	e := newNerdctl(t)
 	img := e.pull(alpine)
+	// Renamed into place, so that it is never read as it is written, empty.
 	e.ok(append(append([]string{"run", "-d", "--name", "survivor"}, nerdctlRun...), img,
-		"sh", "-c", "while true; do date +%s > /now; sleep 0.2; done")...)
+		"sh", "-c", "while true; do date +%s > /new; mv /new /now; sleep 0.2; done")...)
 	waitFor(t, 20*time.Second, func() bool { return e.cli("", "exec", "survivor", "cat", "/now").code == 0 })
 
 	// containerd goes with runwhp containerd; the container does not.
