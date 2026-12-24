@@ -190,13 +190,17 @@ CMD ["sh", "-c", "cat /token-seen /cache-log /tool-seen"]
 		var wg sync.WaitGroup
 		for _, n := range []string{"a", "b"} {
 			dir := buildDir(t, map[string]string{"Dockerfile": "FROM alpine:3.20\nRUN echo " + n + " > /n && sleep 1\n"})
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if r := d.docker1("buildx", "build", "-t", "bx-par:"+n, dir); r.code != 0 {
-					t.Errorf("build %s: %+v", n, r)
+			// buildx replaces a file in its state folder as each build
+			// starts, and gives up if any program has the old one open,
+			// which one may just after the other build wrote it (m61-11).
+			// In a folder of its own there is no old one.
+			cmd := d.cmd(nil, "buildx", "build", "-t", "bx-par:"+n, dir)
+			cmd.Env = append(cmd.Env, "BUILDX_CONFIG="+t.TempDir())
+			wg.Go(func() {
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Errorf("build %s: %v\n%s", n, err, out)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 		for _, n := range []string{"a", "b"} {
