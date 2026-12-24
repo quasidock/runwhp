@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,9 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	// Some tests hold what a container sent, hundreds of MiB. Left alone,
+	// Go let that grow to 5 GiB, which the guests then did not have.
+	debug.SetMemoryLimit(1 << 30)
 	start := time.Now()
 	enableCrashDumps()
 	keepStalls()
