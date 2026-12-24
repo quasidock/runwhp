@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -259,11 +260,19 @@ func (c *ExitContext) MemAccess() (kind uint32, unmapped bool) {
 	return info & 3, info&4 != 0
 }
 
+// shortOfMemory are what calls return when the host's memory has run out: no
+// system resources, not enough memory, and a paging file too small.
+var shortOfMemory = []uint32{0x800705AA, 0x80070008, 0x8007000E, 0x800705AF}
+
 func check(name string, r uintptr) error {
-	if hr := uint32(r); hr&0x80000000 != 0 {
-		return fmt.Errorf("%s: HRESULT 0x%08X", name, hr)
+	hr := uint32(r)
+	switch {
+	case hr&0x80000000 == 0:
+		return nil
+	case slices.Contains(shortOfMemory, hr):
+		return fmt.Errorf("%s: HRESULT 0x%08X: the host has too little memory free", name, hr)
 	}
-	return nil
+	return fmt.Errorf("%s: HRESULT 0x%08X", name, hr)
 }
 
 // Capability reads a WHV_CAPABILITY into buf.
