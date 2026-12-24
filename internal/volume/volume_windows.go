@@ -110,6 +110,11 @@ type Volume struct {
 	// options do not: it had been made for whoever used it first, which a
 	// FreeBSD container did. See Store.ForFreeBSD.
 	UFS bool `json:"ufs,omitempty"`
+	// Fresh says no container has started with it since, nor had files put
+	// in it: until then it can be made one for several. A volume a runwhp
+	// made that does not know of this does not say so, and is left as it is.
+	// See Store.ShareFresh.
+	Fresh bool `json:"fresh,omitempty"`
 
 	dir string
 }

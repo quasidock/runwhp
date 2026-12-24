@@ -1,5 +1,7 @@
 package guestspec
 
+import "fmt"
+
 // The control link, for a guest whose kernel has no virtio sockets, as
 // FreeBSD's has none: a network device of init's own, the one with LinkMAC,
 // with TCP over IPv4 on it. The host has LinkHost and init LinkGuest, and
@@ -17,7 +19,8 @@ package guestspec
 //
 // StreamShares is one more: the container's host folders, as the messages
 // of FUSE, which init passes on between the guest's kernel and the host's
-// server in the frames of package fuse.
+// server in the frames of package fuse. VolumeStream is one for each volume
+// that another guest serves, likewise.
 const (
 	StreamShares = "shares"
 
@@ -28,3 +31,6 @@ const (
 	// DoorbellPort is the I/O port that has the host look at a slot.
 	DoorbellPort = 0x5250
 )
+
+// VolumeStream names the stream of the files of the container's i-th volume.
+func VolumeStream(i int) string { return fmt.Sprintf("volume%d", i) }

@@ -30,25 +30,57 @@ const (
 // outl writes v to an I/O port, for a thread that has opened /dev/io.
 func outl(port uint16, v uint32)
 
-// mapSlots maps the slots' memory.
-func mapSlots(s *guestspec.Slots) ([]fuse.Slot, error) {
-	if s == nil || s.Count == 0 {
-		return nil, nil
+// numberedSlot is a slot and what to ring for it with.
+type numberedSlot struct {
+	fuse.Slot
+	n int
+}
+
+// slotsOf are the slots of the session with the stream named, or none if
+// there is no way to them.
+func slotsOf(s *guestspec.Slots, stream string) []numberedSlot {
+	if s == nil {
+		return nil
 	}
+	all, err := mapSlots(s)
+	if err != nil {
+		return nil // which was logged
+	}
+	var slots []numberedSlot
+	for i, of := range s.Of {
+		if of == stream {
+			slots = append(slots, numberedSlot{all[i], i})
+		}
+	}
+	return slots
+}
+
+var slotMemory []fuse.Slot
+
+// mapSlots maps the slots' memory, once.
+func mapSlots(s *guestspec.Slots) (_ []fuse.Slot, err error) {
+	if slotMemory != nil {
+		return slotMemory, nil
+	}
+	defer func() {
+		if err != nil {
+			logf("the host's files go over the control link: %v", err)
+		}
+	}()
 	fd, err := unix.Open("/dev/mem", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("opening /dev/mem: %w", err)
 	}
 	defer unix.Close(fd)
-	b, err := syscall.Mmap(fd, int64(s.At), s.Count*fuse.SlotSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	b, err := syscall.Mmap(fd, int64(s.At), len(s.Of)*fuse.SlotSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return nil, fmt.Errorf("mapping the memory shared with the host: %w", err)
 	}
-	slots := make([]fuse.Slot, s.Count)
-	for i := range slots {
-		slots[i] = b[i*fuse.SlotSize : (i+1)*fuse.SlotSize]
+	slotMemory = make([]fuse.Slot, len(s.Of))
+	for i := range slotMemory {
+		slotMemory[i] = b[i*fuse.SlotSize : (i+1)*fuse.SlotSize]
 	}
-	return slots, nil
+	return slotMemory, nil
 }
 
 // slotPump passes a session's requests on through slots, each with a thread
@@ -56,8 +88,8 @@ func mapSlots(s *guestspec.Slots) ([]fuse.Slot, error) {
 // a time and the kernel would wake another thread for each request if more
 // than one waited; the others help while there is more to do.
 type slotPump struct {
-	p     *sharePump
-	slots []fuse.Slot
+	p     *pump
+	slots []numberedSlot
 	more  chan struct{} // there is, for a helper
 
 	since atomic.Int64 // when the first began the request it is at, or 0
@@ -65,7 +97,7 @@ type slotPump struct {
 	awake chan struct{}
 }
 
-func (p *sharePump) throughSlots(slots []fuse.Slot) {
+func (p *pump) throughSlots(slots []numberedSlot) {
 	s := &slotPump{p: p, slots: slots, more: make(chan struct{}, len(slots)), awake: make(chan struct{}, 1)}
 	go s.first()
 	for n := 1; n < len(slots); n++ {
@@ -88,10 +120,11 @@ func ports() error {
 
 func (s *slotPump) first() {
 	if err := ports(); err != nil {
-		logf("the host's folders go over the control link: %v", err)
+		logf("%s: over the control link: %v", s.p.name, err)
 		s.p.requests()
 		return
 	}
+	defer unix.Shutdown(s.p.conn, unix.SHUT_WR) // the host's server ends
 	for {
 		for until := time.Now().Add(slotSpin); !s.p.pending() && time.Now().Before(until); {
 		}
@@ -125,7 +158,7 @@ func (s *slotPump) call() {
 
 func (s *slotPump) help(n int) {
 	if err := ports(); err != nil {
-		debugf("the host's folders have a helper fewer: %v", err)
+		debugf("%s: a helper fewer: %v", s.p.name, err)
 		return
 	}
 	for range s.more {
@@ -163,7 +196,7 @@ func (s *slotPump) pass(n, size int) {
 		return
 	}
 	slot.Fill(size)
-	outl(guestspec.DoorbellPort, uint32(n))
+	outl(guestspec.DoorbellPort, uint32(slot.n))
 	switch how, answer := slot.Answer(); how {
 	case fuse.SlotAnswered:
 		if len(answer) > 0 {
@@ -172,21 +205,21 @@ func (s *slotPump) pass(n, size int) {
 	case fuse.SlotLater:
 	default:
 		if err := p.send(slot.Framed(size)); err != nil {
-			logf("the host's folders: sending a request: %v", err)
+			logf("%s: sending a request: %v", p.name, err)
 			p.fail()
 		}
 	}
 }
 
 // pending reports whether the kernel has a request to read, or no more.
-func (p *sharePump) pending() bool {
+func (p *pump) pending() bool {
 	n, _ := unix.Poll([]unix.PollFd{{Fd: int32(p.dev), Events: unix.POLLIN}}, 0)
 	return n > 0
 }
 
 // kernelNext reads the kernel's next request into b, or returns false once the
 // file system is unmounted.
-func (p *sharePump) kernelNext(b []byte) (int, bool) {
+func (p *pump) kernelNext(b []byte) (int, bool) {
 	for {
 		n, err := unix.Read(p.dev, b)
 		if errors.Is(err, unix.EAGAIN) {
@@ -197,7 +230,7 @@ func (p *sharePump) kernelNext(b []byte) (int, bool) {
 			continue
 		}
 		if err != nil || n == 0 {
-			debugf("the host's folders are unmounted: %v", err) // ENODEV
+			debugf("%s: unmounted: %v", p.name, err) // ENODEV
 			return 0, false
 		}
 		return n, true

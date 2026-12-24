@@ -30,7 +30,7 @@ import (
 const replayHelperArg = "replay-helper"
 
 // serveWatch has the changes the host sends on guestspec.WatchPort replayed.
-func serveWatch(pump *sharePump, jid int) {
+func serveWatch(p *pump, jid int) {
 	accept, err := listen(guestspec.WatchPort)
 	if err != nil {
 		logf("host changes to the host's folders will raise no events: %v", err)
@@ -39,7 +39,7 @@ func serveWatch(pump *sharePump, jid int) {
 	go func() {
 		conn, err := accept()
 		if err == nil {
-			err = runReplayer(pump, conn, jid)
+			err = runReplayer(p, conn, jid)
 		}
 		if err != nil {
 			logf("host changes to the host's folders raise no more events: %v", err)
@@ -49,7 +49,7 @@ func serveWatch(pump *sharePump, jid int) {
 
 // runReplayer runs the replayer on conn, and passes its messages for the
 // file system's server on: only init can send them.
-func runReplayer(pump *sharePump, conn *os.File, jid int) error {
+func runReplayer(p *pump, conn *os.File, jid int) error {
 	defer conn.Close()
 	toInitR, toInitW, err := os.Pipe()
 	if err != nil {
@@ -71,7 +71,7 @@ func runReplayer(pump *sharePump, conn *os.File, jid int) error {
 	if err != nil {
 		return fmt.Errorf("starting the replayer: %w", err)
 	}
-	if err := pump.setxattr(uint32(pid), fuse.ReplayXattr, []byte(fuse.ReplayClaim)); err != nil {
+	if err := p.setxattr(uint32(pid), fuse.ReplayXattr, []byte(fuse.ReplayClaim)); err != nil {
 		return fmt.Errorf("the host's server does not know the replayer: %w", err)
 	}
 	// Each message is its length and itself, and the answer an errno.
@@ -87,7 +87,7 @@ func runReplayer(pump *sharePump, conn *os.File, jid int) error {
 			return err
 		}
 		var e fuse.Errno
-		if err := pump.setxattr(uint32(pid), fuse.ReplayXattr, value); err != nil && !errors.As(err, &e) {
+		if err := p.setxattr(uint32(pid), fuse.ReplayXattr, value); err != nil && !errors.As(err, &e) {
 			e = fuse.EIO
 		}
 		binary.LittleEndian.PutUint32(n[:], uint32(e))

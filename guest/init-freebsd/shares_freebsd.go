@@ -52,17 +52,17 @@ func loadModule(name string) error {
 	return nil
 }
 
-// sharePump passes a FUSE session's messages between the kernel and the
-// host.
-type sharePump struct {
-	dev  int // /dev/fuse, whose reads do not wait
-	conn int // the connection with the host, whose reads do
+// pump passes a FUSE session's messages between the kernel and the host.
+type pump struct {
+	name string // the file system's, for messages
+	dev  int    // /dev/fuse, whose reads do not wait
+	conn int    // the connection with the host, whose reads do
 
 	sending sync.Mutex // each frame is written whole
 
 	mu      sync.Mutex
-	own     map[uint64]chan fuse.Errno // init's own requests that wait for an answer
-	waiting map[uint64]bool            // and the kernel's
+	own     map[uint64]chan []byte // init's own requests that wait for an answer
+	waiting map[uint64]bool        // and the kernel's
 	next    uint64
 	dead    bool // the host is gone: init answers, with errors
 }
@@ -73,14 +73,26 @@ const ownRequest = 1 << 63
 
 // mountShares mounts the shares, with owner the owner of host files without
 // one of their own, "UID:GID".
-func mountShares(spec *guestspec.Spec, owner string) (*sharePump, error) {
+func mountShares(spec *guestspec.Spec, owner string) (*pump, error) {
+	p, err := mountServed(spec, guestspec.StreamShares, "the host's folders", sharesDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.setxattr(1, guestspec.OwnerXattr, []byte(owner)); err != nil {
+		return nil, fmt.Errorf("setting the owner of the host's files: %w", err)
+	}
+	return p, nil
+}
+
+// mountServed mounts on dir the file system whose requests the host answers
+// on stream, and in the slots that are its.
+func mountServed(spec *guestspec.Spec, stream, name, dir string) (*pump, error) {
 	for _, m := range []string{guestspec.FuseModule, guestspec.NullModule} {
 		if err := loadModule(m); err != nil {
 			return nil, err
 		}
 	}
-	debugf("fusefs and nullfs are loaded")
-	stream, err := openStream(guestspec.StreamShares)
+	f, err := openStream(stream)
 	if err != nil {
 		return nil, err
 	}
@@ -88,41 +100,34 @@ func mountShares(spec *guestspec.Spec, owner string) (*sharePump, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening /dev/fuse: %w", err)
 	}
-	conn, err := unix.FcntlInt(stream.Fd(), unix.F_DUPFD_CLOEXEC, 0)
-	stream.Close()
+	conn, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	f.Close()
 	if err == nil {
 		err = unix.SetNonblock(conn, false)
 	}
 	if err != nil {
 		return nil, err
 	}
-	p := &sharePump{dev: dev, conn: conn, own: map[uint64]chan fuse.Errno{}, waiting: map[uint64]bool{}}
+	p := &pump{name: name, dev: dev, conn: conn, own: map[uint64]chan []byte{}, waiting: map[uint64]bool{}}
 	go p.replies()
-	slots, err := mapSlots(spec.FreeBSD.Slots)
-	if err != nil {
-		logf("the host's folders go over the control link: %v", err)
-	}
-	if len(slots) > 0 {
+	if slots := slotsOf(spec.FreeBSD.Slots, stream); len(slots) > 0 {
 		p.throughSlots(slots)
 	} else {
 		go p.requests()
 	}
 	// Without access times, which the kernel would write to each file read.
-	err = mountAt("fusefs", "/dev/fuse", sharesDir, mntNoAtime, text("fd", strconv.Itoa(dev)), flag("allow_other"), flag("default_permissions"),
+	err = mountAt("fusefs", "/dev/fuse", dir, mntNoAtime, text("fd", strconv.Itoa(dev)), flag("allow_other"), flag("default_permissions"),
 		text("linux_errnos", "1"), text("timeout=", strconv.Itoa(fuseTimeout)), text("fsname=", "runwhp"))
 	if err != nil {
 		return nil, err
 	}
-	if err := p.setxattr(1, guestspec.OwnerXattr, []byte(owner)); err != nil {
-		return nil, fmt.Errorf("setting the owner of the host's files: %w", err)
-	}
-	debugf("the host's folders are mounted")
+	debugf("%s: mounted on %s", name, dir)
 	return p, nil
 }
 
 // requests passes on what the kernel asks, until the file system is
 // unmounted.
-func (p *sharePump) requests() {
+func (p *pump) requests() {
 	defer unix.Shutdown(p.conn, unix.SHUT_WR) // the host's server ends
 	buf := make([]byte, frameHeader+fuse.MaxFrame)
 	for {
@@ -134,7 +139,7 @@ func (p *sharePump) requests() {
 			continue
 		}
 		if err := p.send(buf[:frameHeader+n]); err != nil {
-			logf("the host's folders: sending a request: %v", err)
+			logf("%s: sending a request: %v", p.name, err)
 			p.fail()
 		}
 	}
@@ -142,7 +147,7 @@ func (p *sharePump) requests() {
 
 // expect notes that the kernel waits for an answer to msg, if it does, or
 // refuses it once the host is gone, and returns false.
-func (p *sharePump) expect(msg []byte) bool {
+func (p *pump) expect(msg []byte) bool {
 	unique, answered := binary.LittleEndian.Uint64(msg[8:]), fuse.Answered(fuse.Opcode(msg))
 	p.mu.Lock()
 	dead := p.dead
@@ -157,18 +162,18 @@ func (p *sharePump) expect(msg []byte) bool {
 }
 
 // answer gives the kernel the host's answer to a request of its.
-func (p *sharePump) answer(msg []byte) {
+func (p *pump) answer(msg []byte) {
 	p.mu.Lock()
 	delete(p.waiting, binary.LittleEndian.Uint64(msg[8:]))
 	p.mu.Unlock()
 	// One the kernel no longer waits for is refused, as after a signal.
 	if _, err := unix.Write(p.dev, msg); err != nil {
-		debugf("the host's folders: an answer the kernel does not take: %v", err)
+		debugf("%s: an answer the kernel does not take: %v", p.name, err)
 	}
 }
 
 // refuse answers the kernel's request unique with an error.
-func (p *sharePump) refuse(unique uint64) {
+func (p *pump) refuse(unique uint64) {
 	var b [16]byte
 	binary.LittleEndian.PutUint32(b[:], uint32(len(b)))
 	e := -int32(fuse.EIO)
@@ -178,7 +183,7 @@ func (p *sharePump) refuse(unique uint64) {
 }
 
 // send sends the frame whose message is b past frameHeader.
-func (p *sharePump) send(b []byte) error {
+func (p *pump) send(b []byte) error {
 	binary.LittleEndian.PutUint32(b, uint32(len(b)-frameHeader))
 	binary.LittleEndian.PutUint32(b[4:], fuse.MaxFrame)
 	p.sending.Lock()
@@ -213,24 +218,24 @@ func (fd fdReader) Read(b []byte) (int, error) {
 }
 
 // replies passes back what the host answers.
-func (p *sharePump) replies() {
+func (p *pump) replies() {
 	defer p.fail()
 	r := bufio.NewReaderSize(fdReader(p.conn), 256<<10)
 	var h [frameHeader]byte
 	buf := make([]byte, fuse.MaxFrame)
 	for {
 		if _, err := io.ReadFull(r, h[:]); err != nil {
-			debugf("the host's folders: no more answers: %v", err)
+			debugf("%s: no more answers: %v", p.name, err)
 			return
 		}
 		n := binary.LittleEndian.Uint32(h[:])
 		if n < 16 || n > fuse.MaxFrame {
-			logf("the host's folders: an answer of %d bytes", n)
+			logf("%s: an answer of %d bytes", p.name, n)
 			return
 		}
 		msg := buf[:n]
 		if _, err := io.ReadFull(r, msg); err != nil {
-			logf("the host's folders: an answer cut short: %v", err)
+			logf("%s: an answer cut short: %v", p.name, err)
 			return
 		}
 		unique := binary.LittleEndian.Uint64(msg[8:])
@@ -243,62 +248,146 @@ func (p *sharePump) replies() {
 		delete(p.own, unique)
 		p.mu.Unlock()
 		if c != nil {
-			c <- fuse.Errno(-int32(binary.LittleEndian.Uint32(msg[4:])))
+			c <- append([]byte(nil), msg...)
 		}
 	}
 }
 
 // fail has what waits for the host fail, now and from now on.
-func (p *sharePump) fail() {
+func (p *pump) fail() {
 	p.mu.Lock()
 	p.dead = true
 	own, waiting := p.own, p.waiting
-	p.own, p.waiting = map[uint64]chan fuse.Errno{}, map[uint64]bool{}
+	p.own, p.waiting = map[uint64]chan []byte{}, map[uint64]bool{}
 	p.mu.Unlock()
 	unix.Shutdown(p.conn, unix.SHUT_RDWR)
 	for _, c := range own {
-		c <- fuse.EIO
+		c <- nil
 	}
 	for u := range waiting {
 		p.refuse(u)
 	}
 }
 
-// setxattr sends the host's server a SETXATTR of the root of the shares, as
-// process pid: messages of init's own, which FreeBSD's attributes, user and
-// system alone, have no name for.
-func (p *sharePump) setxattr(pid uint32, name string, value []byte) error {
-	b := make([]byte, frameHeader, frameHeader+64+len(name)+len(value))
+// ask sends the host's server a request of init's own, as process pid, and
+// returns what it answers.
+func (p *pump) ask(pid, op uint32, node uint64, body []byte) ([]byte, error) {
 	le := binary.LittleEndian
-	c := make(chan fuse.Errno, 1)
+	c := make(chan []byte, 1)
 	p.mu.Lock()
 	if p.dead {
 		p.mu.Unlock()
-		return fuse.EIO
+		return nil, fuse.EIO
 	}
 	p.next++
 	unique := p.next | ownRequest
 	p.own[unique] = c
 	p.mu.Unlock()
-	b = le.AppendUint32(b, uint32(40+8+len(name)+1+len(value)))
-	b = le.AppendUint32(b, fuse.OpSetxattr)
+	const header = 40
+	b := make([]byte, frameHeader, frameHeader+header+len(body))
+	b = le.AppendUint32(b, uint32(header+len(body)))
+	b = le.AppendUint32(b, op)
 	b = le.AppendUint64(b, unique)
-	b = le.AppendUint64(b, fuse.RootID)
+	b = le.AppendUint64(b, node)
 	b = append(b, make([]byte, 8)...) // root
 	b = le.AppendUint32(b, pid)
 	b = append(b, make([]byte, 4)...)
-	b = le.AppendUint32(b, uint32(len(value)))
-	b = le.AppendUint32(b, 0)
-	b = append(append(b, name...), 0)
-	b = append(b, value...)
+	b = append(b, body...)
 	if err := p.send(b); err != nil {
-		return err
+		return nil, err
 	}
-	if e := <-c; e != 0 {
-		return e
+	const replyHeader = 16
+	reply := <-c
+	if len(reply) < replyHeader {
+		return nil, fuse.EIO
 	}
-	return nil
+	if e := fuse.Errno(-int32(le.Uint32(reply[4:]))); e != 0 {
+		return nil, e
+	}
+	return reply[replyHeader:], nil
 }
+
+// setxattr sends a SETXATTR of the file system's root: messages of init's
+// own, which FreeBSD's attributes, user and system alone, have no name for.
+func (p *pump) setxattr(pid uint32, name string, value []byte) error {
+	b := binary.LittleEndian.AppendUint32(nil, uint32(len(value)))
+	b = append(append(append(b, 0, 0, 0, 0), name...), 0)
+	_, err := p.ask(pid, fuse.OpSetxattr, fuse.RootID, append(b, value...))
+	return err
+}
+
+// lock takes the lock that flock(2) would on the file system's root, for as
+// long as it takes, and returns what lets go of it. FreeBSD's kernel keeps
+// such locks to itself; those of every container that uses a volume have to
+// be the volume's.
+func (p *pump) lock() (func(), error) {
+	le := binary.LittleEndian
+	out, err := p.ask(1, fuse.OpOpendir, fuse.RootID, make([]byte, 8))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) < 8 {
+		return nil, fuse.EIO
+	}
+	fh := le.Uint64(out)
+	request := func(kind uint32) []byte {
+		b := le.AppendUint64(le.AppendUint64(nil, fh), 1) // the owner
+		b = le.AppendUint64(le.AppendUint64(b, 0), fuse.LockToEnd)
+		b = le.AppendUint32(le.AppendUint32(b, kind), 1) // the process
+		return le.AppendUint32(le.AppendUint32(b, fuse.LockFlock), 0)
+	}
+	if _, err := p.ask(1, fuse.OpSetlkw, fuse.RootID, request(fuse.FreeBSDLockWrite)); err != nil {
+		return nil, err
+	}
+	return func() {
+		p.ask(1, fuse.OpSetlk, fuse.RootID, request(fuse.FreeBSDLockUnlock))
+		p.ask(1, fuse.OpReleasedir, fuse.RootID, append(le.AppendUint64(nil, fh), make([]byte, 16)...))
+	}, nil
+}
+
+// servedDir is where the i-th volume is, if others serve its files.
+func servedDir(i int) string { return filepath.Join(volumesDir, "s"+strconv.Itoa(i)) }
+
+// mountServedVolume mounts the i-th volume, whose files others serve, and has
+// it ready for the container: what a new one has at the start is made by
+// one container of those that may be starting with it at once.
+func mountServedVolume(spec *guestspec.Spec, m guestspec.Mount, target string) error {
+	dir := servedDir(m.Volume)
+	p := servedVolumes[m.Volume]
+	if p == nil {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return err
+		}
+		var err error
+		if p, err = mountServed(spec, guestspec.VolumeStream(m.Volume), "volume "+m.Name, dir); err != nil {
+			return err
+		}
+		servedVolumes[m.Volume] = p
+	}
+	data := filepath.Join(dir, guestspec.VolumeData)
+	unlock, err := p.lock()
+	if err != nil {
+		return fmt.Errorf("locking it: %w", err)
+	}
+	if err = os.Mkdir(data, 0o755); errors.Is(err, os.ErrExist) {
+		err = nil
+	}
+	if err == nil && !m.NoCopy {
+		err = fillVolume(target, data)
+	}
+	unlock()
+	if err != nil {
+		return fmt.Errorf("filling volume %s: %w", m.Name, err)
+	}
+	flags := 0
+	if m.ReadOnly {
+		flags |= mntReadOnly
+	}
+	return mountAt("nullfs", "", target, flags, text("target", data))
+}
+
+// servedVolumes are those mounted, by number.
+var servedVolumes = map[int]*pump{}
 
 // makeFile makes the file p of the container for a mount to go on, and
 // returns where it is.

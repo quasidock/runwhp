@@ -117,8 +117,10 @@ type vmHandles struct {
 	// plug, in a guest that grows, plugs its memory.
 	plug *memPlug
 	cpus int // its vCPUs
-	// directVolumes are the volumes whose disks the VM has.
-	directVolumes []string
+	// directVolumes are the volumes whose disks the VM has, and freshVolumes
+	// those of them the container has to say it uses as it starts, for they
+	// may be made another kind until then: see volume.Store.Use.
+	directVolumes, freshVolumes []string
 	// members are the containers that run in the guest, sharing its
 	// network.
 	members *memberHost
@@ -804,7 +806,12 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 			return nil, err
 		}
 		if v.Kind() == volume.KindUFS {
-			return nil, volume.WrongSystem(v, false)
+			if v, err = ShareFresh(ctx, root, v, cfg.ID, logf); err != nil {
+				return nil, err
+			}
+			if v.Kind() == volume.KindUFS {
+				return nil, volume.ErrUFS(v)
+			}
 		}
 		if v.Kind() == volume.KindBind {
 			path, ro, err := volume.BindSource(v.Name, v.Options)
@@ -851,31 +858,7 @@ func openStorage(ctx context.Context, root string, cfg *container.Config, creati
 					return nil, err
 				}
 			}
-			var fwd *fuse.Forwarder
-			connecting, later := conn.(*volume.Connecting)
-			if later {
-				fwd = fuse.NewForwarderLater()
-			} else {
-				fwd = fuse.NewForwarder(conn)
-			}
-			// A session lost is rare, and worth seeing always.
-			fwd.Logf = func(format string, a ...any) {
-				errorf("volume %s: "+format, append([]any{v.Name}, a...)...)
-			}
-			fwd.Debugf = func(format string, a ...any) {
-				logf("volume %s: "+format, append([]any{v.Name}, a...)...)
-			}
-			// The guest serving it, a container's, hands the session on to
-			// the volume's own server as its container ends.
-			fwd.Resume = func(token string) (io.ReadWriteCloser, error) {
-				return resumeVolume(context.Background(), root, v, cfg, token)
-			}
-			if later {
-				// Its server says where the frames go as this boot goes on.
-				go fwd.Open(func() (io.ReadWriteCloser, error) {
-					return finishVolume(context.Background(), root, v, cfg, connecting, logf)
-				})
-			}
+			fwd := forwardVolume(root, v, cfg, conn, logf)
 			s.closers = append(s.closers, func() {
 				logf("volume %s: %s", v.Name, fwd.Stats())
 				fwd.Close()

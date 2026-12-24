@@ -43,7 +43,6 @@ func TestUFSVolume(t *testing.T) {
 		t.Errorf("a new 2 GiB volume takes %d bytes (%v)", n, err)
 	}
 
-	// Each system's containers are told of the other's volumes.
 	ext, err := s.Create("ext", 1<<30)
 	if err != nil {
 		t.Fatal(err)
@@ -51,11 +50,78 @@ func TestUFSVolume(t *testing.T) {
 	if ext.Kind() == KindUFS || !ext.HasDisk() {
 		t.Errorf("an ordinary volume is of kind %q", ext.Kind())
 	}
-	if err := WrongSystem(ext, true); !strings.Contains(err.Error(), "type=ufs") {
-		t.Error(err)
+	// Who cannot have it is told what to do.
+	for _, err := range []error{ErrUFS(v), UFSInUse(v, "c")} {
+		if s := err.Error(); !strings.Contains(s, "volume bsd is ") || !strings.Contains(s, "--opt shared=true") {
+			t.Error(s)
+		}
 	}
-	if err := WrongSystem(v, false); !strings.Contains(err.Error(), "volume bsd is for FreeBSD containers") {
-		t.Error(err)
+	// Nor is one that was asked for ever made another kind.
+	if v, did, err := s.ShareFresh("bsd"); did || err != nil || v.Kind() != KindUFS {
+		t.Errorf("one made with type=ufs is shared: %+v, %v, %v", v, did, err)
+	}
+	if ok, err := s.Use("bsd"); !ok || err != nil {
+		t.Errorf("using it: %v, %v", ok, err)
+	}
+}
+
+// TestShareFresh: a volume that became FreeBSD's for the first container
+// made with it becomes one for several as another is made, but not once a
+// container has started with it, nor if a runwhp that kept no note of that
+// made it.
+func TestShareFresh(t *testing.T) {
+	s := Open(testRoot(t))
+	bsd := func(name string) *Volume {
+		t.Helper()
+		if _, err := s.Create(name, 1<<30); err != nil {
+			t.Fatal(err)
+		}
+		v, err := s.ForFreeBSD(name)
+		if err != nil || !v.UFS || !v.Fresh {
+			t.Fatalf("%s: %+v, %v", name, v, err)
+		}
+		return v
+	}
+	was := bsd("fresh")
+	// The container it was made for has its disk.
+	f, err := disk.Open(was.Disk(), disk.Exclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	v, did, err := s.ShareFresh("fresh")
+	if err != nil || !did || v.Kind() != KindDisk || !v.Served || v.Disk() == was.Disk() {
+		t.Fatalf("shared: %+v, %v, %v", v, did, err)
+	}
+	if again, err := s.Get("fresh"); err != nil || again.UFS || again.Fresh || !again.ThroughServer() {
+		t.Errorf("as kept: %+v, %v", again, err)
+	}
+	if ok, err := s.Use("fresh"); ok || err != nil {
+		t.Errorf("the first container starts with the disk it had: %v, %v", ok, err)
+	}
+	if v, err := s.ForFreeBSD("fresh"); err != nil || v.Kind() != KindDisk {
+		t.Errorf("it is FreeBSD's again: %+v, %v", v, err)
+	}
+
+	bsd("used")
+	if ok, err := s.Use("used"); !ok || err != nil {
+		t.Errorf("using one: %v, %v", ok, err)
+	}
+	old := bsd("old")
+	old.Fresh = false // as iteration 61's runwhp left it
+	if err := old.write(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"used", "old"} {
+		if v, did, err := s.ShareFresh(name); did || err != nil || v.Kind() != KindUFS {
+			t.Errorf("%s: %+v, %v, %v", name, v, did, err)
+		}
+		if ok, err := s.Use(name); !ok || err != nil {
+			t.Errorf("using %s: %v, %v", name, ok, err)
+		}
+	}
+	if _, _, err := s.ShareFresh("none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no volume: %v", err)
 	}
 }
 
@@ -106,8 +172,8 @@ func TestForFreeBSD(t *testing.T) {
 		}
 		f.WriteAt(at.b, 1024+at.off)
 		f.Close()
-		if _, err := s.ForFreeBSD(name); err == nil || !strings.Contains(err.Error(), "for Linux containers") {
-			t.Errorf("%s: %v", name, err)
+		if v, err := s.ForFreeBSD(name); err != nil || v.Kind() != KindDisk {
+			t.Errorf("%s: %+v, %v", name, v, err)
 		}
 		if _, err := os.Stat(v.Disk()); err != nil {
 			t.Errorf("%s: its disk: %v", name, err)
@@ -116,10 +182,13 @@ func TestForFreeBSD(t *testing.T) {
 
 	s.CreateOpts("shared", Options{Size: 1 << 30, Shared: true})
 	s.CreateOpts("tmp", Options{Driver: map[string]string{"type": "tmpfs", "device": "tmpfs"}})
-	for name, want := range map[string]string{"shared": "is shared", "tmp": "--tmpfs", "none": "none"} {
-		if _, err := s.ForFreeBSD(name); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v, want %q", name, err, want)
+	for name, want := range map[string]string{"shared": KindDisk, "tmp": KindTmpfs} {
+		if v, err := s.ForFreeBSD(name); err != nil || v.Kind() != want || !v.ThroughServer() {
+			t.Errorf("%s: %+v, %v", name, v, err)
 		}
+	}
+	if _, err := s.ForFreeBSD("none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no volume: %v", err)
 	}
 	s.CreateOpts("folder", Options{Driver: map[string]string{"type": "none", "o": "bind", "device": t.TempDir()}})
 	if v, err := s.ForFreeBSD("folder"); err != nil || v.Kind() != KindBind {

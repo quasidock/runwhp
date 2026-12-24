@@ -71,15 +71,17 @@ type FreeBSD struct {
 	// without Spec.ClockSync is told once.
 	Now int64 `json:"now,omitempty"`
 	// Slots, if set, are the slots of package fuse, in which the host answers
-	// the requests of the container's host folders.
+	// the requests of the container's host folders and of its volumes that
+	// others serve, Spec.SharedVolumes.
 	Slots *Slots `json:"slots,omitempty"`
 	// Extra is how many other images' roots there are.
 	Extra int `json:"extra,omitempty"`
 }
 
-// Slots says where the memory of Count slots is: at a guest physical
-// address, out of the memory the kernel was told of.
+// Slots says where the slots' memory is, at a guest physical address, out of
+// the memory the kernel was told of, and whose each slot is: the name of a
+// session's stream, StreamShares or VolumeStream's.
 type Slots struct {
-	At    uint64 `json:"at"`
-	Count int    `json:"count"`
+	At uint64   `json:"at"`
+	Of []string `json:"of"`
 }

@@ -4,6 +4,7 @@ package vmm
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -738,6 +739,14 @@ func (s *Supervisor) Start() container.Reply {
 		s.mu.Lock()
 		h := b.vm
 		s.mu.Unlock()
+		if ok, err := s.useVolumes(h); err != nil {
+			return container.Reply{Error: err.Error()}
+		} else if !ok {
+			if rep := s.bootWithVolumes(b); rep.Error != "" {
+				return rep
+			}
+			return s.Start()
+		}
 		if h != nil {
 			if did, err := h.network.publishDeferred(); err != nil {
 				return container.Reply{Error: err.Error()}
@@ -961,6 +970,32 @@ func (s *Supervisor) Reprepare() container.Reply {
 			return container.Reply{Error: "the container is still being created; try again"}
 		}
 		return container.Reply{Error: fmt.Sprintf("the container is %s, not created", status)}
+	}
+	return s.bootAgain(b)
+}
+
+// useVolumes says that the container uses the volumes of FreeBSD's that it
+// was made with, whose disks its VM h has. It reports false if one has
+// become a volume for several since: the VM then has to boot again.
+func (s *Supervisor) useVolumes(h *vmHandles) (bool, error) {
+	if h == nil {
+		return true, nil
+	}
+	for _, name := range h.freshVolumes {
+		if ok, err := volume.Open(s.root).Use(name); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// bootWithVolumes boots created boot b again, with its volumes as they are
+// now.
+func (s *Supervisor) bootWithVolumes(b *vmBoot) container.Reply {
+	s.mu.Lock()
+	if s.state.Status != container.Created || s.cur != b {
+		s.mu.Unlock() // someone else has it boot
+		return container.Reply{OK: true}
 	}
 	return s.bootAgain(b)
 }
@@ -1209,6 +1244,21 @@ func (s *Supervisor) connect(c net.Conn, r *bufio.Reader, req container.Request)
 	reply := func(rep container.Reply) {
 		data, _ := json.Marshal(rep)
 		c.Write(append(data, '\n'))
+	}
+	if req.Port == guestspec.RootPort && s.status() == container.Created {
+		// Files may be put in the container's volumes.
+		s.mu.Lock()
+		b := s.cur
+		s.mu.Unlock()
+		ok, err := s.useVolumes(b.vm)
+		rep := container.Reply{}
+		if err == nil && !ok {
+			rep = s.bootWithVolumes(b)
+		}
+		if err != nil || rep.Error != "" {
+			reply(container.Reply{Error: cmp.Or(rep.Error, fmt.Sprint(err))})
+			return
+		}
 	}
 	vc, err := s.DialGuest(context.Background(), req.Port)
 	if err != nil {

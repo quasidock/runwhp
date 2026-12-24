@@ -398,13 +398,13 @@ func freebsdProject(img string) map[string]string {
     healthcheck: {test: ["CMD-SHELL", "[ -e /data/n ] || echo n > /data/n"], interval: 500ms, retries: 200}
   client:
     image: ` + alpine + `
-    command: ["sh", "-c", "wget -qO- http://web/ && exec sleep 600"]
+    command: ["sh", "-c", "wget -qO- http://web/ && cp /d/n /d/linux && exec sleep 600"]
     init: true
     depends_on: {web: {condition: service_healthy}}
-    volumes: ["linux:/d"]
+    volumes: ["data:/d"]
 configs: {app: {file: ./app.conf}}
 secrets: {key: {file: ./key}}
-volumes: {data: {}, linux: {}}
+volumes: {data: {}}
 `,
 		"site/page": "page\n", "app.conf": "conf\n", "key": "key\n",
 	}

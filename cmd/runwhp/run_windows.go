@@ -868,7 +868,12 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 				return nil, err
 			}
 		} else if v.Kind() == volume.KindUFS {
-			return nil, volume.WrongSystem(v, false)
+			if v, err = vmm.ShareFresh(ctx, root, v, cfg.ID, logf); err != nil {
+				return nil, err
+			}
+			if v.Kind() == volume.KindUFS {
+				return nil, volume.ErrUFS(v)
+			}
 		}
 		if created {
 			logf("created volume %s", v.Name)

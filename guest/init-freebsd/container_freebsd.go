@@ -311,7 +311,7 @@ func runContainer(spec *guestspec.Spec, devs map[string]string, ctl *controller)
 
 // mountRoot mounts the container's root, its /dev, its volumes, its tmpfs
 // mounts and its host folders, whose requests the pump it returns passes on.
-func mountRoot(spec *guestspec.Spec, devs map[string]string) (shares *sharePump, err error) {
+func mountRoot(spec *guestspec.Spec, devs map[string]string) (shares *pump, err error) {
 	dev := devs[guestspec.RootSerial]
 	if dev == "" {
 		return nil, errors.New("there is no root disk")
@@ -381,6 +381,9 @@ func mountOne(spec *guestspec.Spec, m guestspec.Mount, devs map[string]string) e
 		flags, opts := tmpfsOptions(m.Options)
 		return mountAt("tmpfs", "", target, flags, opts...)
 	case guestspec.MountVolume:
+		if slices.Contains(spec.SharedVolumes, m.Volume) {
+			return mountServedVolume(spec, m, target)
+		}
 		dev := devs[guestspec.VolumeSerial(m.Volume)]
 		if dev == "" {
 			return fmt.Errorf("volume %s has no disk", m.Name)

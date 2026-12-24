@@ -441,28 +441,23 @@ func TestFreeBSDVolume(t *testing.T) {
 	if !clean() {
 		t.Error("the volume was not unmounted")
 	}
-	// It is one container's at a time, and FreeBSD's alone.
+	// A disk of FreeBSD's is one container's at a time, and FreeBSD's alone.
 	name := newName(t)
 	detached(t, "--name", name, "-v", v+":/data", img, "sleep", "600")
 	if r := run(t, "-v", v+":/data", img, "true"); r.code != 125 || !strings.Contains(r.stderr, v) {
 		t.Errorf("a second container: %+v", r)
 	}
 	cli(t, "delete", "-f", name)
-	if r := run(t, "-v", v+":/data", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "for FreeBSD containers") {
+	if r := run(t, "-v", v+":/data", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "it has FreeBSD's file system") {
 		t.Errorf("a Linux container: %+v", r)
 	}
-	lv, uv := newVolume(t), newVolume(t)
-	volumeCmd(t, nil, "", "create", lv)
-	expect(t, run(t, "-v", lv+":/data:ro", alpine, "ls", "/data"), "", 0)
-	if r := run(t, "-v", lv+":/data", img, "true"); r.code != 125 || !strings.Contains(r.stderr, "for Linux containers") {
-		t.Errorf("a volume a Linux container has used: %+v", r)
-	}
+	uv := newVolume(t)
 	// One nobody has used yet is the system's that uses it first.
 	fv := newVolume(t)
 	volumeCmd(t, nil, "", "create", "--label", "kept=yes", fv)
 	expect(t, run(t, "-v", fv+":/data", img, "sh", "-c", "echo first > /data/f; cat /data/f"), "first\n", 0)
 	expect(t, volumeCmd(t, nil, "", "inspect", "-f", "{{.Labels.kept}}", fv), "yes\n", 0)
-	if r := run(t, "-v", fv+":/data", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "for FreeBSD containers") {
+	if r := run(t, "-v", fv+":/data", alpine, "true"); r.code != 125 || !strings.Contains(r.stderr, "it has FreeBSD's file system") {
 		t.Errorf("a volume a FreeBSD container has used: %+v", r)
 	}
 	if r := volumeCmd(t, nil, "", "create", "-o", "type=ufs", uv); r.code != 0 {

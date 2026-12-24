@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || freebsd
 
 // Command locker takes POSIX locks and sets extended attributes for the
 // end-to-end tests, which alpine's busybox cannot.
@@ -9,15 +9,17 @@
 //	                                  names is there, and print "locked"
 //	locker try PATH                   print "locked" if a write lock can be
 //	                                  had at once, else "busy"
+//	locker count PATH N               add 1 to the number in a file N times,
+//	                                  under a write lock each time
 //	locker setx PATH NAME VALUE       set an extended attribute
 //	locker getx PATH NAME             print an extended attribute
 package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strconv"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -53,13 +55,40 @@ func main() {
 			hold(os.Args[3])
 		}
 		fmt.Println("locked")
+	case "count":
+		n, _ := strconv.Atoi(os.Args[3])
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+		if err != nil {
+			fail("%v", err)
+		}
+		for range n {
+			lk := unix.Flock_t{Type: unix.F_WRLCK}
+			if err := unix.FcntlFlock(f.Fd(), unix.F_SETLKW, &lk); err != nil {
+				fail("lock: %v", err)
+			}
+			// Through the file that is open: closing another would let go of
+			// the lock.
+			b := make([]byte, 20)
+			k, err := f.ReadAt(b, 0)
+			if err != nil && err != io.EOF {
+				fail("%v", err)
+			}
+			was, _ := strconv.Atoi(string(b[:k]))
+			if _, err := f.WriteAt([]byte(strconv.Itoa(was+1)), 0); err != nil {
+				fail("%v", err)
+			}
+			lk.Type = unix.F_UNLCK
+			if err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk); err != nil {
+				fail("unlock: %v", err)
+			}
+		}
 	case "setx":
-		if err := syscall.Setxattr(path, os.Args[3], []byte(os.Args[4]), 0); err != nil {
+		if err := unix.Setxattr(path, os.Args[3], []byte(os.Args[4]), 0); err != nil {
 			fail("setxattr: %v", err)
 		}
 	case "getx":
 		buf := make([]byte, 256)
-		n, err := syscall.Getxattr(path, os.Args[3], buf)
+		n, err := unix.Getxattr(path, os.Args[3], buf)
 		if err != nil {
 			fail("getxattr: %v", err)
 		}

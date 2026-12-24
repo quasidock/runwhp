@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,7 +59,7 @@ const (
 // freebsdCmdline is the environment FreeBSD's kernel is started with. It has
 // no loader to read it from files: the serial port is named here, and the
 // keyboard controller, which there is none of, is not looked for.
-func freebsdCmdline(debug, shares bool) string {
+func freebsdCmdline(debug, fusefs bool) string {
 	line := "vfs.root.mountfrom=cd9660:/dev/vtbd0 init_path=/init" +
 		" hint.uart.0.at=isa hint.uart.0.port=0x3f8 hint.uart.0.flags=0x10 hint.uart.0.irq=4 console=comconsole boot_serial=1" +
 		" hint.atkbd.0.disabled=1 kern.panic_reboot_wait_time=0" +
@@ -66,7 +67,7 @@ func freebsdCmdline(debug, shares bool) string {
 		// the kernel would have all its processors meet 3,000 times,
 		// spinning: on a host with none to spare, that takes minutes.
 		" kern.timecounter.invariant_tsc=0"
-	if shares {
+	if fusefs {
 		// How much of a file one request carries: 64 KiB without. More would
 		// have small writes within large files read more first.
 		line += " vfs.maxbcachebuf=131072"
@@ -136,10 +137,12 @@ type freebsdGuest struct {
 	affinity    []int
 	disks, nics []virtio.Device
 	link        *ctrllink.Link
-	shares      *freebsdShares // nil without host folders
-	probe       *vm.Probe
-	status      *eventWriter
-	queue       *controlQueue
+	// sessions are what init has fusefs mount, by the names of their
+	// streams: the container's host folders, and volumes others serve.
+	sessions map[string]freebsdSession
+	probe    *vm.Probe
+	status   *eventWriter
+	queue    *controlQueue
 	// opened is called as init opens its control stream.
 	opened         func()
 	stdin          io.Reader
@@ -155,17 +158,76 @@ type freebsdGuest struct {
 	own []ctrllink.Conn
 }
 
+// A freebsdSession answers the requests of a file system that init mounts
+// through FreeBSD's fusefs: those on a stream, once serve has it, and those
+// in slots.
+type freebsdSession interface {
+	fuse.SlotSession
+	// serve answers those on c until the guest is gone.
+	serve(c io.ReadWriter, logf func(string, ...any))
+	// close waits for that, and lets go of the rest.
+	close(logf func(string, ...any))
+}
+
+// openedStream is the part of a session that has its stream.
+type openedStream struct {
+	opened chan struct{} // closed once it has
+	served sync.WaitGroup
+}
+
+// wait waits for the session's stream, which init opens before it uses the
+// session's slots, but which the host may not have taken yet.
+func (o *openedStream) wait() bool {
+	select {
+	case <-o.opened:
+		return true
+	case <-time.After(5 * time.Second):
+		return false // no init of runwhp's: its request stays unanswered
+	}
+}
+
+// freebsdVolume is a volume whose files another guest serves.
+type freebsdVolume struct {
+	openedStream
+	name  string
+	fwd   *fuse.Forwarder
+	relay *fuse.Relay
+}
+
+func (v *freebsdVolume) serve(c io.ReadWriter, logf func(string, ...any)) {
+	v.relay = fuse.NewRelay(c, v.fwd)
+	v.relay.Wait = volumeAsyncWait()
+	close(v.opened)
+	v.served.Go(func() {
+		if err := v.relay.Run(); err != nil {
+			logf("volume %s: %v", v.name, err)
+		}
+	})
+}
+
+func (v *freebsdVolume) ServeSlot(req, reply []byte) (uint32, bool) {
+	if !v.wait() {
+		return 0, true
+	}
+	return v.relay.ServeSlot(req, reply)
+}
+
+func (v *freebsdVolume) close(logf func(string, ...any)) {
+	v.served.Wait()
+	logf("volume %s: %s", v.name, v.fwd.Stats())
+	v.fwd.Close()
+}
+
 // freebsdShares are a FreeBSD container's host folders: one file system
 // with every share, which init mounts through FreeBSD's fusefs.
 type freebsdShares struct {
+	openedStream
 	fs     *hostfs.FS
 	server *fuse.Server
 	stream *fuse.StreamServer // once opened is closed
-	opened chan struct{}
 	// bound are the container's volumes that are host folders, by index.
 	bound  map[int]bool
 	mounts []guestspec.Mount
-	served sync.WaitGroup
 }
 
 // openFreeBSDShares opens cfg's host folders, bind-backed volumes among
@@ -185,7 +247,8 @@ func openFreeBSDShares(root string, cfg *container.Config, logf func(string, ...
 	plain := len(group)
 	group = append(group, delegated...)
 	var st containerStorage
-	s := &freebsdShares{bound: map[int]bool{}, opened: make(chan struct{})}
+	s := &freebsdShares{bound: map[int]bool{}}
+	s.opened = make(chan struct{})
 	for i, u := range cfg.Volumes {
 		v, err := volume.Open(cmp.Or(u.Root, root)).Get(u.Name)
 		if err != nil || v.Kind() != volume.KindBind {
@@ -222,7 +285,6 @@ func openFreeBSDShares(root string, cfg *container.Config, logf func(string, ...
 	return s, nil
 }
 
-// serve answers init's requests on c until the guest is gone.
 func (s *freebsdShares) serve(c io.ReadWriter, logf func(string, ...any)) {
 	s.served.Add(1)
 	s.stream = fuse.NewStreamServer(c, s.server)
@@ -235,15 +297,12 @@ func (s *freebsdShares) serve(c io.ReadWriter, logf func(string, ...any)) {
 	}()
 }
 
-// ServeSlot is fuse.SlotSession's. Init opens the session's stream before it
-// uses its slots, but the host may not have taken it yet.
+// ServeSlot is fuse.SlotSession's.
 func (s *freebsdShares) ServeSlot(req, reply []byte) (uint32, bool) {
-	select {
-	case <-s.opened:
-		return s.stream.ServeSlot(req, reply)
-	case <-time.After(5 * time.Second):
-		return 0, true // no init of runwhp's: its request stays unanswered
+	if !s.wait() {
+		return 0, true
 	}
+	return s.stream.ServeSlot(req, reply)
 }
 
 // close closes what the guest left open, once it has stopped.
@@ -365,7 +424,7 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	}
 	g.status.onFinal = func() { g.probe.Stop("init is done") }
 	res, err := prep.Run(ctx, vm.Config{
-		Kernel: k, Cmdline: freebsdCmdline(g.spec.Debug, g.shares != nil && g.shares.fs != nil), Memory: g.memory, CPUs: g.cpus, Affinity: g.affinity,
+		Kernel: k, Cmdline: freebsdCmdline(g.spec.Debug, len(g.sessions) > 0), Memory: g.memory, CPUs: g.cpus, Affinity: g.affinity,
 		GiveWay: g.spec.Serve == "" && givesWay(g.logf),
 		Devices: devices, Probe: g.probe, ConsoleLine: g.consoleLine, Stopped: g.stopped, Release: g.release, Logf: g.logf, Doorbell: doorbell,
 	})
@@ -401,27 +460,39 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 // The doorbell is the guest's contract, and the machine's.
 const _ = uint(guestspec.DoorbellPort-vm.DoorbellPort) + uint(vm.DoorbellPort-guestspec.DoorbellPort)
 
-// maxShareSlots is how many of its host folders' requests a guest has
-// answered at once in slots, of its vCPUs': each holds one meanwhile.
-const maxShareSlots = 8
+const (
+	// maxShareSlots is how many of its host folders' requests a guest has
+	// answered at once in slots, of its vCPUs': each holds one meanwhile.
+	// maxVolumeSlots is that of each volume others serve, and maxSlots all.
+	maxShareSlots  = 8
+	maxVolumeSlots = 3
+	maxSlots       = 32
+)
 
-// openSlots gives the guest slots for its host folders, if it has any, in
-// memory its kernel is not told of, unless RUNWHP_FREEBSD_SLOTS is 0, and
-// returns what answers them.
+// openSlots gives the guest slots for its sessions, if it has any, in memory
+// its kernel is not told of, unless RUNWHP_FREEBSD_SLOTS is 0, and returns
+// what answers them. A session left without uses its stream alone.
 func (g *freebsdGuest) openSlots(prep *vm.Prepared) (func(virtio.Memory, uint32), error) {
-	if g.shares == nil || g.shares.fs == nil || os.Getenv("RUNWHP_FREEBSD_SLOTS") == "0" {
+	if len(g.sessions) == 0 || os.Getenv("RUNWHP_FREEBSD_SLOTS") == "0" {
 		return nil, nil
 	}
-	n := min(max(g.cpus, 1), maxShareSlots)
-	at, err := prep.Reserve((uint64(n)*fuse.SlotSize + vm.ChunkSize - 1) &^ (vm.ChunkSize - 1))
+	spec, slots := &guestspec.Slots{}, &fuse.Slots{}
+	// The host folders first: they sort before the volumes.
+	for _, name := range slices.Sorted(maps.Keys(g.sessions)) {
+		n := maxVolumeSlots
+		if name == guestspec.StreamShares {
+			n = maxShareSlots
+		}
+		for range min(n, max(g.cpus, 1), maxSlots-len(spec.Of)) {
+			spec.Of = append(spec.Of, name)
+			slots.Sessions = append(slots.Sessions, g.sessions[name])
+		}
+	}
+	at, err := prep.Reserve((uint64(len(spec.Of))*fuse.SlotSize + vm.ChunkSize - 1) &^ (vm.ChunkSize - 1))
 	if err != nil {
 		return nil, err
 	}
-	g.spec.FreeBSD.Slots = &guestspec.Slots{At: at, Count: n}
-	slots := &fuse.Slots{Base: at}
-	for range n {
-		slots.Sessions = append(slots.Sessions, g.shares)
-	}
+	spec.At, slots.Base, g.spec.FreeBSD.Slots = at, at, spec
 	return func(mem virtio.Memory, v uint32) { slots.Ring(mem, v) }, nil
 }
 
@@ -440,7 +511,7 @@ func (g *freebsdGuest) bootDisk(init []byte) (*iso9660.Image, error) {
 	if g.spec.Serve != guestspec.ServeBase {
 		modules[guestspec.NullModule] = g.files.Null // for export too
 	}
-	if g.shares != nil && g.shares.fs != nil {
+	if len(g.sessions) > 0 {
 		modules[guestspec.FuseModule] = g.files.Fuse
 	}
 	for name, path := range modules {
@@ -469,7 +540,8 @@ func (g *freebsdGuest) stream(c ctrllink.Conn, seen map[string]bool, outputs *sy
 		return
 	}
 	seen[h.Stream] = true
-	if h.Stream == guestspec.PortControl || h.Stream == guestspec.PortStdin || h.Stream == guestspec.StreamShares {
+	session := g.sessions[h.Stream]
+	if h.Stream == guestspec.PortControl || h.Stream == guestspec.PortStdin || session != nil {
 		g.mu.Lock()
 		g.own = append(g.own, c)
 		g.mu.Unlock()
@@ -500,14 +572,12 @@ func (g *freebsdGuest) stream(c ctrllink.Conn, seen map[string]bool, outputs *sy
 			io.Copy(c, g.stdin)
 			c.CloseWrite()
 		}()
-	case guestspec.StreamShares:
-		if g.shares == nil || g.shares.fs == nil {
+	default:
+		if session == nil {
 			c.Close()
 			return
 		}
-		g.shares.serve(&readAheadConn{c, r}, g.logf)
-	default:
-		c.Close()
+		session.serve(&readAheadConn{c, r}, g.logf)
 	}
 }
 
@@ -831,7 +901,10 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		}
 	}
 	g := &freebsdGuest{files: files, spec: spec, memory: cmp.Or(opts.memory, cfg.Memory), cpus: cmp.Or(opts.cpus, cfg.VCPUs(), 1), affinity: cfg.CPUSet(),
-		nics: network.devices(), shares: shares, probe: &vm.Probe{}, queue: proxy.queue, stdout: bio.Stdout, stderr: bio.Stderr, stopped: hooks.stopped, logf: logf}
+		nics: network.devices(), sessions: map[string]freebsdSession{}, probe: &vm.Probe{}, queue: proxy.queue, stdout: bio.Stdout, stderr: bio.Stderr, stopped: hooks.stopped, logf: logf}
+	if shares.fs != nil {
+		g.sessions[guestspec.StreamShares] = shares
+	}
 	// As for a Linux guest, only a kept layer is flushed to the host's disk.
 	rootDisk := &virtio.Blk{File: overlay, Sectors: uint64(overlay.Size()) / 512, Serial: guestspec.RootSerial}
 	if keep {
@@ -843,16 +916,33 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	if unclean {
 		spec.FreeBSD.Check = append(spec.FreeBSD.Check, guestspec.RootSerial)
 	}
-	var direct []string
+	var direct, fresh []string
 	for i, u := range cfg.Volumes {
 		if shares.bound[i] {
 			continue
 		}
-		b, name, err := openFreeBSDVolume(root, u, i, spec.FreeBSD, &closers, logf)
+		if fwd, name, err := reachFreeBSDVolume(ctx, root, u, cfg, hooks.creating && !hooks.reaching, logf); err != nil {
+			return fail, err
+		} else if fwd != nil {
+			v := &freebsdVolume{name: name, fwd: fwd}
+			v.opened = make(chan struct{})
+			g.sessions[guestspec.VolumeStream(i)], spec.SharedVolumes = v, append(spec.SharedVolumes, i)
+			defer v.close(logf)
+			continue
+		}
+		b, name, err := openFreeBSDVolume(root, cfg.ID, u, i, spec.FreeBSD, &closers, logf)
 		if err != nil {
 			return fail, err
 		}
 		blks, g.disks, direct = append(blks, b), append(g.disks, b), append(direct, name)
+		if u.Root != "" {
+			continue
+		}
+		if hooks.creating {
+			fresh = append(fresh, name) // until it starts: see Supervisor.Start
+		} else if ok, err := volume.Open(root).Use(name); err != nil || !ok {
+			return fail, cmp.Or(err, fmt.Errorf("volume %s has just been made one for several containers; try again", name))
+		}
 	}
 	if spec.Stdin {
 		if g.stdin = bio.Stdin; g.stdin == nil {
@@ -883,7 +973,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	g.opened = func() { proxy.remote.Store(true) }
 	defer proxy.remote.Store(false)
 	handles := &vmHandles{link: g.link, network: network, blks: blks, probe: g.probe, guest: guest, top: top, freezer: freezer, limiter: limiter,
-		logf: logf, cpus: g.cpus, directVolumes: direct}
+		logf: logf, cpus: g.cpus, directVolumes: direct, freshVolumes: fresh}
 	if hooks.attached != nil {
 		hooks.attached(handles)
 	}
@@ -986,20 +1076,56 @@ func flushed(d disk.Backing, name string, closers *[]func(), logf func(string, .
 	return b
 }
 
-// openFreeBSDVolume opens volume u, the container's i-th, as a disk, and
+// reachFreeBSDVolume connects container cfg to volume u, if that is one for
+// Linux, or in a guest's memory, whose files others serve; or it returns no
+// Forwarder: the volume is a disk of FreeBSD's.
+func reachFreeBSDVolume(ctx context.Context, root string, u container.Volume, cfg *container.Config, creating bool, logf func(string, ...any)) (*fuse.Forwarder, string, error) {
+	if u.Root != "" {
+		return nil, "", nil // a build cache's
+	}
+	v, err := volume.Open(root).Get(u.Name)
+	if errors.Is(err, volume.ErrNotFound) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if v.Kind() == volume.KindUFS {
+		if !v.Fresh {
+			return nil, "", nil
+		}
+		// Another container was made with it, and has its disk.
+		if held, err := disk.InUse(v.Disk()); err != nil || !held {
+			return nil, "", nil
+		}
+		if v, err = ShareFresh(ctx, root, v, cfg.ID, logf); err != nil {
+			return nil, "", err
+		}
+		if v.Kind() == volume.KindUFS {
+			return nil, "", nil
+		}
+	}
+	v, conn, err := reachVolume(ctx, root, v, cfg, creating, logf)
+	if err != nil {
+		return nil, "", err
+	}
+	return forwardVolume(root, v, cfg, conn, logf), v.Name, nil
+}
+
+// openFreeBSDVolume opens volume u, the i-th of container id, as a disk, and
 // has init make or check its file system if need be.
-func openFreeBSDVolume(root string, u container.Volume, i int, todo *guestspec.FreeBSD, closers *[]func(), logf func(string, ...any)) (*virtio.Blk, string, error) {
+func openFreeBSDVolume(root, id string, u container.Volume, i int, todo *guestspec.FreeBSD, closers *[]func(), logf func(string, ...any)) (*virtio.Blk, string, error) {
 	store := volume.Open(cmp.Or(u.Root, root))
 	v, _, err := store.EnsureOpts(u.Name, volume.Options{Size: u.Size, Driver: map[string]string{"type": volume.KindUFS}})
 	if err != nil {
 		return nil, "", err
 	}
 	if v.Kind() != volume.KindUFS {
-		return nil, "", volume.WrongSystem(v, true)
+		return nil, "", fmt.Errorf("volume %s has just been made one for several containers; try again", v.Name)
 	}
 	f, err := disk.Open(v.Disk(), disk.Exclusive)
 	if errors.Is(err, disk.ErrInUse) {
-		return nil, "", &volume.InUseError{Name: v.Name}
+		return nil, "", volume.UFSInUse(v, findHolder(root, v.Name, id).Name)
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("volume %s: %w", v.Name, err)
