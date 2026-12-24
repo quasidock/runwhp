@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/binary"
 	"encoding/json"
 	"os"
 	"sync"
@@ -26,6 +25,9 @@ type controller struct {
 	master     *os.File
 	rows, cols uint16
 	jail       int // the container's
+
+	freezeMu sync.Mutex
+	stopped  map[int]bool // the processes a pause stopped
 
 	// With Spec.WaitStart: whether the host has asked to start the
 	// process, the first signal it sent before that, and a wake-up for
@@ -117,6 +119,27 @@ func (c *controller) listen(conn *os.File) {
 		}
 		if m.Stats != 0 {
 			go c.sendStats(m.Stats)
+		}
+		if m.Top != 0 {
+			go c.sendTop(m.Top)
+		}
+		if f := m.Freeze; f != nil {
+			go func() {
+				reply := &guestspec.Freeze{Seq: f.Seq, Frozen: f.Frozen}
+				if err := c.freeze(f.Frozen); err != nil {
+					reply.Error = err.Error()
+				}
+				c.send(guestspec.Event{Freeze: reply})
+			}()
+		}
+		if l := m.Limits; l != nil {
+			go func() {
+				reply := &guestspec.NewLimits{Seq: l.Seq}
+				if err := setLimits(c.jailID(), l.Limits); err != nil {
+					reply.Error = err.Error()
+				}
+				c.send(guestspec.Event{Limits: reply})
+			}()
 		}
 		if m.Shutdown {
 			c.shutdownOnce.Do(func() { close(c.shutdown) })
@@ -227,51 +250,12 @@ func (c *controller) sendStats(seq uint64) {
 	st.MemTotal, st.MemFree = pages("v_page_count"), pages("v_free_count")
 	st.Cached = pages("v_inactive_count") + pages("v_laundry_count")
 	st.MemAvailable = min(st.MemFree+st.Cached, st.MemTotal)
-	c.mu.Lock()
-	jid := c.jail
-	c.mu.Unlock()
-	st.Tasks = threadsIn(jid)
+	st.Tasks = threadsIn(c.jailID())
 	c.send(guestspec.Event{Stats: st})
 }
 
-// kinfo is a struct kinfo_proc, of kern.proc.proc: a process.
-type kinfo []byte
-
-// Where it has what init reads of it: see sys/user.h. Its size comes first.
-const (
-	kinfoPID     = 0x48
-	kinfoJail    = 0x250
-	kinfoThreads = 0x254
-)
-
-func (k kinfo) int32(at int) int { return int(int32(binary.LittleEndian.Uint32(k[at:]))) }
-func (k kinfo) pid() int         { return k.int32(kinfoPID) }
-
-// jailed lists the processes in jail jid.
-func jailed(jid int) []kinfo {
-	b, err := unix.SysctlRaw("kern.proc.proc")
-	if err != nil {
-		return nil
-	}
-	var out []kinfo
-	for len(b) >= 4 {
-		size := int(binary.LittleEndian.Uint32(b))
-		if size < kinfoThreads+4 || size > len(b) {
-			break
-		}
-		if k := kinfo(b[:size]); k.int32(kinfoJail) == jid {
-			out = append(out, k)
-		}
-		b = b[size:]
-	}
-	return out
-}
-
-// threadsIn counts the threads of the processes in jail jid.
-func threadsIn(jid int) int {
-	n := 0
-	for _, k := range jailed(jid) {
-		n += k.int32(kinfoThreads)
-	}
-	return n
+func (c *controller) jailID() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jail
 }

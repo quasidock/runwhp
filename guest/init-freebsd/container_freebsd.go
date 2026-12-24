@@ -590,8 +590,14 @@ func runProcess(spec *guestspec.Spec, jid int, ports map[string]*os.File, ctl *c
 			Ctty:       0,
 		},
 	}
+	if spec.ReadOnly {
+		// All init and the image's files needed is there.
+		if err := mount("ufs", "", root, mntUpdate|mntReadOnly|mntNoAtime, flag("ro")); err != nil {
+			return none, fail(guestspec.ExitRuntime, "making the root read-only: %v", err)
+		}
+	}
 	debugf("exec %q as %d:%d in %s", spec.Args, user.UID, user.GID, cwd)
-	pid, done, err := children.Start(func() (int, error) { return syscall.ForkExec(exe, spec.Args, attr) })
+	pid, done, err := children.Start(func() (int, error) { return startProcess(exe, spec.Args, attr, spec.Rlimits) })
 	streams.Started(err)
 	if err != nil {
 		return none, guestproc.ExecFailure(spec.Args[0], err)
@@ -634,7 +640,7 @@ func startExecServer(spec *guestspec.Spec, jid int) *guestproc.ExecServer {
 			attr.Sys.Jail = jid
 			c := attr.Sys.Credential
 			attr.Sys.Credential = credential(c.Uid, c.Gid, c.Groups)
-			return syscall.ForkExec(exe, ex.Args, attr)
+			return startProcess(exe, ex.Args, attr, spec.Rlimits)
 		}}
 	s.Serve(accept)
 	return s

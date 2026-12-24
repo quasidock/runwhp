@@ -57,6 +57,9 @@ func main() {
 		case replayHelperArg:
 			replayHelper()
 			return
+		case limitHelperArg:
+			limitHelper()
+			return
 		case rootHelperArg:
 			if err := rootHelper(); err != nil {
 				line, _ := json.Marshal(guestspec.RootReply{Error: err.Error()})

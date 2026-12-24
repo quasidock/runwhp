@@ -147,6 +147,9 @@ func updateResources(ctx context.Context, store *container.Store, c *container.C
 	req := container.Request{Op: container.OpUpdate, Resources: &res}
 	// A created container boots again.
 	err := changeConfig(ctx, store, c, req, vmm.LimitsWait+30*time.Second, func(cfg *container.Config) (*container.Config, error) {
+		if err := cfg.CheckFreeBSD(res); err != nil {
+			return nil, err
+		}
 		n := cfg.With(res)
 		return n, vmm.CheckDevices(n, len(n.Volumes))
 	})

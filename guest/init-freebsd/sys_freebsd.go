@@ -28,6 +28,7 @@ const (
 	mntNoExec   = 0x4
 	mntNoSUID   = 0x8
 	mntAsync    = 0x40
+	mntUpdate   = 0x10000
 	mntForce    = 0x80000
 	mntNoAtime  = 0x10000000
 

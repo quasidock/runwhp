@@ -46,13 +46,16 @@ func TestFreeBSDRefusal(t *testing.T) {
 		{"--security-opt", func(s *runSpec, _ *networkOptions) { s.security.NoNewPrivileges = true }},
 		{"--security-opt", func(s *runSpec, _ *networkOptions) { s.security.Given = []string{"seccomp=unconfined"} }},
 		{"--device-cgroup-rule", func(s *runSpec, _ *networkOptions) { s.deviceCgroupRules = []string{"a"} }},
-		{"--read-only", func(s *runSpec, _ *networkOptions) { s.readOnly = true }},
+		// A process in a jail is not PID 1: what docker-init does is done.
+		{"", func(s *runSpec, _ *networkOptions) { s.readOnly, s.init = true, true }},
+		{"", func(s *runSpec, _ *networkOptions) {
+			s.ulimits = []container.Ulimit{{Name: "nofile", Soft: 1, Hard: 2}, {Name: "nproc", Soft: 1, Hard: 1}, {Name: "memlock", Soft: -1, Hard: -1}}
+		}},
 		{"--shm-size", func(s *runSpec, _ *networkOptions) { s.shmSize = 1 }},
 		{"--sysctl", func(s *runSpec, _ *networkOptions) { s.sysctls = map[string]string{"a": "1"} }},
-		{"--ulimit", func(s *runSpec, _ *networkOptions) { s.ulimits = []container.Ulimit{{}} }},
+		{"--ulimit rtprio", func(s *runSpec, _ *networkOptions) { s.ulimits = []container.Ulimit{{Name: "rtprio"}} }},
 		{"--pids-limit", func(s *runSpec, _ *networkOptions) { s.pidsLimit = 1 }},
 		{"a fraction of a CPU", func(s *runSpec, _ *networkOptions) { s.nanoCPUs = 15e8 }},
-		{"--init", func(s *runSpec, _ *networkOptions) { s.init = true }},
 		{"--storage-opt size", func(s *runSpec, _ *networkOptions) { s.storageSize = 1 << 30 }},
 		{"--volumes-from", func(s *runSpec, _ *networkOptions) { s.volumesFrom = []string{"c"} }},
 		{"/data: FreeBSD containers do not take the host's sockets", mount(guestspec.MountSocket)},

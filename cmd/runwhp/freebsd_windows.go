@@ -37,18 +37,22 @@ func freebsdRefusal(s *runSpec, network networkOptions) error {
 		{len(s.capDrop) > 0, "--cap-drop"},
 		{len(s.security.Given) > 0 || s.security.NoNewPrivileges, "--security-opt"},
 		{len(s.deviceCgroupRules) > 0, "--device-cgroup-rule"},
-		{s.readOnly, "--read-only"},
 		{s.shmSize != 0, "--shm-size"},
 		{len(s.sysctls) > 0, "--sysctl"},
-		{len(s.ulimits) > 0, "--ulimit"},
 		{s.pidsLimit > 0, "--pids-limit"},
 		{s.nanoCPUs%1e9 != 0, "a fraction of a CPU in --cpus"},
-		{s.init, "--init"},
 		{s.storageSize != defaultDiskSize, "--storage-opt size"},
 		{len(s.volumesFrom) > 0, "--volumes-from"},
 	} {
 		if r.given {
 			return fmt.Errorf("FreeBSD containers do not take %s", r.what)
+		}
+	}
+	for _, u := range s.ulimits {
+		for _, l := range container.Rlimits([]container.Ulimit{u}) {
+			if _, ok := guestspec.FreeBSDRlimit(l.Type); !ok {
+				return fmt.Errorf("FreeBSD containers do not take --ulimit %s, a limit of Linux's alone", u.Name)
+			}
 		}
 	}
 	for _, m := range s.mounts {

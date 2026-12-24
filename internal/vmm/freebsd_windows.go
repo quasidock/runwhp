@@ -661,7 +661,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		Volumes: len(cfg.Volumes), Mounts: shares.mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
 		Debug: cfg.Debug, Stdin: cfg.Stdin && !serving, TTY: cfg.TTY && !serving, WaitStart: hooks.waitStart,
 		ClockSync: clockPeriod(logf) > 0, Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs, FreeBSD: &guestspec.FreeBSD{},
-		Watch: shares.fs != nil && watchEnabled() && !serving, ReadOnly: cfg.ReadOnly,
+		Watch: shares.fs != nil && watchEnabled() && !serving, ReadOnly: cfg.ReadOnly, Rlimits: container.Rlimits(cfg.Ulimits),
 	}
 	if spec.TTY {
 		if bio.Terminal {
@@ -710,15 +710,18 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		g.link.Close()
 	}()
 
-	guest := newGuestStats(proxy)
-	g.status = &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStats: guest.deliver}
+	guest, top := newGuestStats(proxy), newGuestTop(proxy)
+	freezer, limiter := newGuestFreezer(proxy), newGuestLimiter(proxy)
+	g.status = &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended,
+		onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
 	if spec.Watch {
 		w := newGuestWatch(func(ctx context.Context, port uint32) (GuestConn, error) { return g.link.Dial(ctx, port) }, logf)
 		defer w.follow(ctx, g.status, []*hostfs.FS{shares.fs})()
 	}
 	g.opened = func() { proxy.remote.Store(true) }
 	defer proxy.remote.Store(false)
-	handles := &vmHandles{link: g.link, network: network, blks: blks, probe: g.probe, guest: guest, logf: logf, cpus: g.cpus, directVolumes: direct}
+	handles := &vmHandles{link: g.link, network: network, blks: blks, probe: g.probe, guest: guest, top: top, freezer: freezer, limiter: limiter,
+		logf: logf, cpus: g.cpus, directVolumes: direct}
 	if hooks.attached != nil {
 		hooks.attached(handles)
 	}

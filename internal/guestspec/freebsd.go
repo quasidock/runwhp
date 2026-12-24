@@ -27,6 +27,24 @@ const (
 	NullModule = "nullfs.ko"
 )
 
+// FreeBSDRlimit is FreeBSD's number for the resource limit Linux gives the
+// number typ, and whether it has one.
+func FreeBSDRlimit(typ int) (int, bool) {
+	switch typ {
+	case 0, 1, 2, 3, 4, 5: // CPU, FSIZE, DATA, STACK, CORE and RSS
+		return typ, true
+	case 6: // NPROC
+		return 7, true
+	case 7: // NOFILE
+		return 8, true
+	case 8: // MEMLOCK
+		return 6, true
+	case 9: // AS
+		return 10, true
+	}
+	return 0, false
+}
+
 // ServeBase is Spec.Serve for a FreeBSD guest that makes an image's root:
 // init unpacks the Layers' tars, each a disk with the serial LayerSerial(i),
 // bottom first, onto the disk RootSerial, sends Exited and ends.
