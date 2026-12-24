@@ -72,6 +72,7 @@ class ModulesTest {
             long t0 = System.nanoTime();
             my.start();
             Images.timing("java mysql start", t0);
+            Images.slow(my, t0);
             assertTrue(query(my.getJdbcUrl(), my.getUsername(), my.getPassword(), "select version()").startsWith("8.4"));
             assertEquals("runwhp", query(my.getJdbcUrl(), my.getUsername(), my.getPassword(),
                     "create table t (name varchar(20))", "insert into t values ('runwhp')", "select name from t"));

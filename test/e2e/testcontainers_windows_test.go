@@ -61,7 +61,7 @@ func TestTestcontainersJava(t *testing.T) {
 	if r.code != 0 {
 		t.Errorf("mvn test in test/clients/java: exit %d\n%s\n%s", r.code, lastLines(r.stdout, 200), r.stderr)
 	} else {
-		t.Logf("%s", linesWith(r.stdout, "runwhp-timing:", "Tests run:"))
+		t.Logf("%s", linesWith(r.stdout, "runwhp-timing:", "runwhp-slow:", "Tests run:"))
 	}
 	d.testcontainersReaped()
 }

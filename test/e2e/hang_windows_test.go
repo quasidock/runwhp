@@ -38,11 +38,27 @@ var cmdTimeout = func() time.Duration {
 // it.
 var errHung = errors.New("still running; given up on")
 
+// slowCommand is how long a command takes for its test to say so: a test
+// that passes late leaves nothing else to tell what it waited for.
+const slowCommand = 20 * time.Second
+
+func tellSlow(t *testing.T, cmd *exec.Cmd, start time.Time) {
+	t.Helper()
+	if d := time.Since(start); d > slowCommand {
+		said := ""
+		if lb, ok := cmd.Stderr.(*lockedBuffer); ok {
+			said = lb.String()
+		}
+		t.Logf("slow: %q took %v, from %s; errors: %q", cmd.Args[1:], d.Round(100*time.Millisecond), start.Format("15:04:05.0"), said[max(0, len(said)-2000):])
+	}
+}
+
 // runGuarded runs cmd as cmd.Run does, unless it runs for longer than
 // cmdTimeout: then it reports the process, fails the test and returns
 // errHung, leaving the process and a goroutine waiting on it behind.
 func runGuarded(t *testing.T, cmd *exec.Cmd) error {
 	t.Helper()
+	defer tellSlow(t, cmd, time.Now())
 	err, report := guard(cmd, cmdTimeout, t.Name())
 	if report != "" {
 		t.Errorf("%s", report)
@@ -71,6 +87,7 @@ func guard(cmd *exec.Cmd, limit time.Duration, name string) (error, string) {
 // test and returns errHung, as runGuarded does.
 func waitGuarded(t *testing.T, cmd *exec.Cmd) error {
 	t.Helper()
+	defer tellSlow(t, cmd, time.Now())
 	err, report := waitLimited(cmd, cmdTimeout, t.Name(), nil)
 	if report != "" {
 		t.Errorf("%s", report)

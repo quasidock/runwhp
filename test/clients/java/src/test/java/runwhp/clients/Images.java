@@ -29,6 +29,13 @@ final class Images {
         DockerClientFactory.instance().client();
     }
 
+    /** Prints a container's log if it took over a minute to start: its times tell where they went. */
+    static void slow(org.testcontainers.containers.GenericContainer<?> c, long startNanos) {
+        if (System.nanoTime() - startNanos > 60_000_000_000L) {
+            c.getLogs().lines().forEach(l -> System.out.println("runwhp-slow: " + l));
+        }
+    }
+
     /** Prints how long a step took, for out/bench to collect. */
     static void timing(String what, long startNanos) {
         System.out.printf("runwhp-timing: %s %.1f ms%n", what, (System.nanoTime() - startNanos) / 1e6);
