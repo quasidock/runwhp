@@ -152,7 +152,7 @@ COPY --chmod=755 mmapwrite /bin/
 ADD f sub/ added/
 RUN mmapwrite /etc/shells && rm /etc/ddb.conf && mv /etc/services /etc/moved && ln /etc/ttys /etc/ttys2
 RUN --mount=type=cache,target=/var/cache/e2e,uid=65534,mode=700 --mount=type=tmpfs,target=/mnt/t \
-	echo x >> /var/cache/e2e/n && stat -f '%%Su %%Lp' /var/cache/e2e > /cache && touch /mnt/t/f
+	echo x > /var/cache/e2e/n && stat -f '%%Su %%Lp' /var/cache/e2e > /cache && touch /mnt/t/f
 RUN --mount=type=cache,target=/var/cache/e2e wc -l < /var/cache/e2e/n >> /cache
 RUN --mount=type=cache,from=files,source=/seed,target=/seeded stat -f '%%u %%Lp' /seeded >> /cache; cat /seeded/s >> /cache
 RUN --mount=type=bind,source=sub,target=/ctx --mount=type=bind,from=files,source=/etc/two,target=/a/b/two --mount=type=secret,id=s \
