@@ -278,7 +278,7 @@ func (ls *LayerServers) Close() {
 // processors. A process guest waits for Run to start its process, and
 // stops when the process ends, as a container's does.
 type Guest struct {
-	vsock   *virtio.Vsock
+	handles *vmHandles
 	queue   *controlQueue
 	layer   *PendingLayer
 	process bool
@@ -294,9 +294,9 @@ type Guest struct {
 // Exited is closed once the guest has stopped.
 func (g *Guest) Exited() <-chan struct{} { return g.exited }
 
-// DialPort connects to port of the guest's vsock device.
+// DialPort connects to port of the guest's init.
 func (g *Guest) DialPort(ctx context.Context, port uint32) (io.ReadWriteCloser, error) {
-	return g.vsock.Dial(ctx, port)
+	return g.handles.dial(ctx, port)
 }
 
 // guestResult is how a guest's boot ended.
@@ -315,7 +315,10 @@ const rootShutdownWait = 10 * time.Second
 // meanwhile.
 func BootRootServer(ctx context.Context, root string, c *container.Container) (*Guest, error) {
 	if c.Config.FreeBSD() {
-		return nil, ErrFreeBSDFiles
+		layer := LayerFor(c)
+		layer.scratch = false
+		o := &guestOpts{serve: guestspec.ServeRoot, noNIC: true, memory: freebsdBuilderMemory, cpus: freebsdBuilderCPUs}
+		return bootGuest(ctx, root, c.Config, layer, false, o, BootIO{}, "the guest serving container "+c.Short()+"'s files")
 	}
 	// The writable layer, if the container has one: a container whose
 	// writable layer is in memory, or that never booted, has none, and
@@ -350,7 +353,7 @@ func bootGuest(ctx context.Context, root string, cfg *container.Config, layer *P
 	var once sync.Once
 	hooks := bootHooks{
 		ready:    func() { once.Do(func() { close(ready) }) },
-		attached: func(h *vmHandles) { g.vsock = h.vsock },
+		attached: func(h *vmHandles) { g.handles = h },
 	}
 	o := guestOpts{serve: guestspec.ServeRoot, noNIC: true, noBalloon: true, memory: serverMemory, cpus: min(serverCPUs, runtime.NumCPU())}
 	switch {
@@ -404,7 +407,7 @@ func bootGuest(ctx context.Context, root string, cfg *container.Config, layer *P
 
 // Dial connects to the guest's root server.
 func (g *Guest) Dial(ctx context.Context) (io.ReadWriteCloser, error) {
-	return g.vsock.Dial(ctx, guestspec.RootPort)
+	return g.handles.dial(ctx, guestspec.RootPort)
 }
 
 // Run starts a process guest's process, and returns its exit code once it

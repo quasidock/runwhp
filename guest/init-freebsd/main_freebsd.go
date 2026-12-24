@@ -57,6 +57,13 @@ func main() {
 		case replayHelperArg:
 			replayHelper()
 			return
+		case rootHelperArg:
+			if err := rootHelper(); err != nil {
+				line, _ := json.Marshal(guestspec.RootReply{Error: err.Error()})
+				os.Stdin.Write(append(line, '\n')) // the connection
+				os.Exit(1)
+			}
+			return
 		}
 	}
 	if os.Getpid() != 1 {
@@ -148,6 +155,8 @@ func start(ctl *controller) (guestspec.Status, error) {
 		return runContainer(&spec, devs, ctl)
 	case guestspec.ServeBase:
 		return none, makeBase(&spec, devs)
+	case guestspec.ServeRoot:
+		return none, serveRoot(&spec, devs, ctl)
 	}
 	return none, fmt.Errorf("init cannot serve %q", spec.Serve)
 }

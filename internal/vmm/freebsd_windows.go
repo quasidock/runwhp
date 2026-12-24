@@ -273,16 +273,26 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 		return none, err
 	}
 	// The root the kernel mounts: init, and where it mounts the rest.
-	bootFiles := []iso9660.File{{Name: "init", Data: init}, {Name: guestspec.SpecFile, Data: specJSON},
-		{Name: "dev", Dir: true}, {Name: "c", Dir: true}, {Name: "r", Dir: true}, {Name: "s", Dir: true}, {Name: "v", Dir: true}}
+	bootFiles := []iso9660.File{{Name: "init", Data: init}, {Name: guestspec.SpecFile, Data: specJSON}}
+	for _, dir := range []string{"c", "dev", "r", "s", "v", "x"} {
+		bootFiles = append(bootFiles, iso9660.File{Name: dir, Dir: true})
+	}
+	modules := map[string]string{}
+	if g.spec.Serve != guestspec.ServeBase {
+		modules[guestspec.NullModule] = g.files.Null // for export too
+	}
 	if g.shares != nil && g.shares.fs != nil {
-		for name, path := range map[string]string{guestspec.FuseModule: g.files.Fuse, guestspec.NullModule: g.files.Null} {
-			data, err := storefile.Read(path)
-			if err != nil {
-				return none, fmt.Errorf("FreeBSD's module for host folders: %w", err)
-			}
-			bootFiles = append(bootFiles, iso9660.File{Name: name, Data: data})
+		modules[guestspec.FuseModule] = g.files.Fuse
+	}
+	for name, path := range modules {
+		data, err := storefile.Read(path)
+		if errors.Is(err, fs.ErrNotExist) && g.spec.Serve == "" && modules[guestspec.FuseModule] == "" {
+			continue // 15.2-1, which has none: export alone is without it
 		}
+		if err != nil {
+			return none, fmt.Errorf("FreeBSD's kernel modules: %w", err)
+		}
+		bootFiles = append(bootFiles, iso9660.File{Name: name, Data: data})
 	}
 	img, err := iso9660.New("runwhp", bootFiles, time.Now())
 	if err != nil {
@@ -608,8 +618,9 @@ func openFreeBSDLayer(root string, diffIDs []string, layer *PendingLayer, closer
 // bootFreeBSD is bootContainer for a FreeBSD container.
 func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer *PendingLayer, opts guestOpts, policy image.Policy, proxy *SignalProxy, bio BootIO, hooks bootHooks, logf func(string, ...any), start time.Time) (int, error) {
 	const fail = guestspec.ExitRuntime
-	if opts.serve != "" || hooks.stepEnded != nil {
-		return fail, ErrFreeBSDFiles
+	serving := opts.serve == guestspec.ServeRoot
+	if opts.serve != "" && !serving || hooks.stepEnded != nil {
+		return fail, errors.New("a FreeBSD guest does not serve that")
 	}
 	opts.early.Close() // a Linux guest
 	if layer.path == "" {
@@ -637,28 +648,29 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		return fail, err
 	}
 	defer shares.close(logf)
-	network, err := openNetwork(root, cfg, true, hooks.creating, logf)
+	network, err := openNetwork(root, cfg, !opts.noNIC, hooks.creating, logf)
 	if err != nil {
 		return fail, err
 	}
 	defer network.close(logf)
 
 	spec := &guestspec.Spec{
-		Args: cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
+		Serve: opts.serve,
+		Args:  cfg.Args, Env: cfg.Env, Cwd: cfg.Cwd, User: cfg.User, GroupAdd: cfg.GroupAdd,
 		Hostname: cfg.Hostname, Domainname: cfg.Domainname, Hosts: cfg.Hosts, KeepLayer: keep,
 		Volumes: len(cfg.Volumes), Mounts: shares.mounts, BindOwner: cfg.BindOwner, BindOwnerOptional: cfg.BindOwnerOptional,
-		Debug: cfg.Debug, Stdin: cfg.Stdin, TTY: cfg.TTY, WaitStart: hooks.waitStart,
+		Debug: cfg.Debug, Stdin: cfg.Stdin && !serving, TTY: cfg.TTY && !serving, WaitStart: hooks.waitStart,
 		ClockSync: clockPeriod(logf) > 0, Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs, FreeBSD: &guestspec.FreeBSD{},
-		Watch: shares.fs != nil && watchEnabled(),
+		Watch: shares.fs != nil && watchEnabled() && !serving, ReadOnly: cfg.ReadOnly,
 	}
-	if cfg.TTY {
+	if spec.TTY {
 		if bio.Terminal {
 			spec.Rows, spec.Cols, _ = TerminalSize(os.Stdout)
 		} else {
 			spec.Rows, spec.Cols = DetachedRows, DetachedCols
 		}
 	}
-	g := &freebsdGuest{files: files, spec: spec, memory: cfg.Memory, cpus: max(cfg.VCPUs(), 1), affinity: cfg.CPUSet(),
+	g := &freebsdGuest{files: files, spec: spec, memory: cmp.Or(opts.memory, cfg.Memory), cpus: cmp.Or(opts.cpus, cfg.VCPUs(), 1), affinity: cfg.CPUSet(),
 		nics: network.devices(), shares: shares, probe: &vm.Probe{}, queue: proxy.queue, stdout: bio.Stdout, stderr: bio.Stderr, stopped: hooks.stopped, logf: logf}
 	// As for a Linux guest, only a kept layer is flushed to the host's disk.
 	rootDisk := &virtio.Blk{File: overlay, Sectors: uint64(overlay.Size()) / 512, Serial: guestspec.RootSerial}
@@ -681,7 +693,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		}
 		blks, g.disks, direct = append(blks, b), append(g.disks, b), append(direct, name)
 	}
-	if cfg.Stdin {
+	if spec.Stdin {
 		if g.stdin = bio.Stdin; g.stdin == nil {
 			g.stdin = strings.NewReader("")
 		}
@@ -720,7 +732,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		g.release = func(free func()) { go free() }
 	}
 	var term *ConsoleState
-	if cfg.TTY && bio.Terminal {
+	if spec.TTY && bio.Terminal {
 		if term, err = SetupConsole(cfg.Stdin, IsTerminal(os.Stdout)); err != nil {
 			return fail, fmt.Errorf("setting up the console: %w", err)
 		}
@@ -729,7 +741,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		defer close(done)
 		go watchSize(done, spec.Rows, spec.Cols, proxy.queue)
 	}
-	if !bio.Terminal && bio.Diag != nil {
+	if !bio.Terminal && bio.Diag != nil && !serving {
 		if !cfg.Debug {
 			watch := newBootWatch(bio.Diag)
 			defer watch.end()
@@ -772,9 +784,9 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	return st.Exit, nil
 }
 
-// ErrFreeBSDFiles is what reaching into a FreeBSD container's files, as cp,
-// diff, commit and export do, gives.
-var ErrFreeBSDFiles = errors.New("runwhp does not reach the files of FreeBSD containers yet: cp, diff, commit and export work on Linux containers alone")
+// ErrFreeBSDLayers is what asking for a FreeBSD container's writable layer
+// by itself, as diff and commit do, gives.
+var ErrFreeBSDLayers = errors.New("runwhp does not tell the changes of FreeBSD containers from their images yet: diff and commit work on Linux containers alone")
 
 // flushed is d, called name, flushing itself, for the last time as the guest
 // has ended.

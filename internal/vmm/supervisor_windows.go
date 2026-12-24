@@ -1115,8 +1115,6 @@ func (s *Supervisor) freebsdRefuses(req *container.Request) error {
 	}
 	what := ""
 	switch {
-	case req.Op == container.OpConnect && req.Port == guestspec.RootPort:
-		return ErrFreeBSDFiles
 	case req.Op == container.OpTop:
 		what = "top"
 	case req.Op == container.OpPause, req.Op == container.OpUnpause:

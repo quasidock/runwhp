@@ -129,7 +129,7 @@ func cmdDiff(args []string, stdout io.Writer) int {
 	root, _ := storeRoot()
 	ctx, stop := interruptible()
 	defer stop()
-	rc, err := openRoot(ctx, store, root, fs.Arg(0))
+	rc, err := openLayers(ctx, store, root, fs.Arg(0))
 	if err != nil {
 		errorf("diff: %v", err)
 		return 1
@@ -208,7 +208,7 @@ func cmdCommit(args []string, stdout io.Writer) int {
 	defer release()
 	ctx, stop := interruptible()
 	defer stop()
-	rc, err := openRoot(ctx, store, root, fs.Arg(0))
+	rc, err := openLayers(ctx, store, root, fs.Arg(0))
 	if err != nil {
 		errorf("commit: %v", err)
 		return 1

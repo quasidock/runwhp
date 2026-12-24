@@ -38,12 +38,15 @@ type controller struct {
 	clockSet  chan struct{} // closed once the clock has been set
 	clockOnce sync.Once
 
+	shutdown     chan struct{} // closed once the host has had what init serves
+	shutdownOnce sync.Once
+
 	sendMu sync.Mutex
 	conn   *os.File
 }
 
 func newController() *controller {
-	return &controller{wake: make(chan struct{}, 1), clockSet: make(chan struct{})}
+	return &controller{wake: make(chan struct{}, 1), clockSet: make(chan struct{}), shutdown: make(chan struct{})}
 }
 
 func (c *controller) setConn(f *os.File) {
@@ -114,6 +117,9 @@ func (c *controller) listen(conn *os.File) {
 		}
 		if m.Stats != 0 {
 			go c.sendStats(m.Stats)
+		}
+		if m.Shutdown {
+			c.shutdownOnce.Do(func() { close(c.shutdown) })
 		}
 	}
 	debugf("the control stream closed: %v", sc.Err())

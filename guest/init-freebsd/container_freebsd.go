@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -35,9 +36,14 @@ const (
 )
 
 // mounted are the mount points to unmount as init ends, in order.
-var mounted []string
+var (
+	mountMu sync.Mutex
+	mounted []string
+)
 
 func mountAt(fs, from, dir string, flags int, more ...param) error {
+	mountMu.Lock()
+	defer mountMu.Unlock()
 	if err := mount(fs, from, dir, flags, more...); err != nil {
 		return err
 	}
@@ -49,6 +55,8 @@ func mountAt(fs, from, dir string, flags int, more ...param) error {
 // left to write and marks each file system clean. What is still in use as
 // the last processes go is waited for, and then taken from them.
 func unmountAll() {
+	mountMu.Lock()
+	defer mountMu.Unlock()
 	for _, dir := range slices.Backward(mounted) {
 		err := unix.Unmount(dir, 0)
 		for deadline := time.Now().Add(2 * time.Second); isBusy(err) && time.Now().Before(deadline); {
@@ -213,6 +221,7 @@ func runContainer(spec *guestspec.Spec, devs map[string]string, ctl *controller)
 	if shares != nil && spec.Watch {
 		serveWatch(shares, jid)
 	}
+	startRootServer()
 	if err := <-streamsErr; err != nil {
 		return none, err
 	}
