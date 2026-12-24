@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/quasidock/runwhp/internal/guestfiles"
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -108,7 +109,7 @@ func stackLayers(spec *guestspec.Spec, name string, m guestspec.Mount) (string, 
 			return "", false, fmt.Errorf("stacking layers %v: %w", m.Layers, err)
 		}
 	}
-	p, err := resolveUnder(dir, path.Clean("/"+m.Path))
+	p, err := guestfiles.Resolve(dir, path.Clean("/"+m.Path))
 	if err != nil {
 		return "", false, err
 	}

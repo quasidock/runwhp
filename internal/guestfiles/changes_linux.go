@@ -1,9 +1,8 @@
-//go:build linux
-
-package main
+package guestfiles
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -13,6 +12,24 @@ import (
 
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
+
+// layers answers RootChanges and RootDiff.
+func (s *Server) layers(conn io.Writer, op string) error {
+	switch op {
+	case guestspec.RootChanges:
+		cs, err := changes(s.Upper, s.Lowers, s.Anon)
+		if err != nil {
+			return s.reply(conn, guestspec.RootReply{Error: err.Error()})
+		}
+		return s.reply(conn, guestspec.RootReply{Changes: cs})
+	case guestspec.RootDiff:
+		if err := s.reply(conn, guestspec.RootReply{}); err != nil {
+			return err
+		}
+		return writeTar(conn, s.Upper, tarOptions{whiteouts: true, excludeBelow: s.Anon})
+	}
+	return nil
+}
 
 // changes lists what the writable layer, upper, changes in the layers
 // below it, top first, as docker diff does: a path added, one whose file

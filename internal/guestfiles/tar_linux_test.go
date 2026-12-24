@@ -1,6 +1,4 @@
-//go:build linux
-
-package main
+package guestfiles
 
 import (
 	"archive/tar"

@@ -1,12 +1,14 @@
-//go:build linux
+//go:build linux || freebsd
 
-package main
+// Package guestfiles serves a container's files to the host, for runwhp cp,
+// export, diff and commit, in the container's guest: guestspec.RootPort's
+// requests.
+package guestfiles
 
-// The archives runwhp cp, export, diff and commit move: tars of the
-// container's files written and read as Docker's daemon writes and reads
-// them, with github.com/moby/go-archive (Apache-2.0), whose rules this
-// follows. It is not linked into init, as its compression alone would
-// grow init by half; the tests check this against it.
+// The archives it moves are tars of the container's files written and read as
+// Docker's daemon writes and reads them, with github.com/moby/go-archive
+// (Apache-2.0), whose rules this follows. It is not linked into init, as its
+// compression alone would grow init by half; the tests check this against it.
 
 import (
 	"archive/tar"
@@ -25,11 +27,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Logf logs what could not be archived.
+var Logf = func(format string, a ...any) {}
+
 // Whiteouts, as image layers carry them in tars.
 const (
 	whiteoutPrefix    = ".wh."
 	whiteoutOpaqueDir = ".wh..wh..opq"
-	opaqueXattr       = "trusted.overlay.opaque"
 	paxSchilyXattr    = "SCHILY.xattr."
 )
 
@@ -84,7 +88,7 @@ func (t *tarWriter) walk(include, rel string) error {
 		}
 		// The container may be changing its files meanwhile; go-archive
 		// passes over what it cannot read too.
-		logf("archiving %s: %v", rel, err)
+		Logf("archiving %s: %v", rel, err)
 		return nil
 	}
 	if err := t.visit(include, rel, fi); err != nil {
@@ -95,13 +99,13 @@ func (t *tarWriter) walk(include, rel string) error {
 	}
 	dir, err := t.root.Open(rel)
 	if err != nil {
-		logf("archiving %s: %v", rel, err)
+		Logf("archiving %s: %v", rel, err)
 		return nil
 	}
 	names, err := dir.Readdirnames(-1)
 	dir.Close()
 	if err != nil {
-		logf("archiving %s: %v", rel, err)
+		Logf("archiving %s: %v", rel, err)
 		return nil
 	}
 	slices.Sort(names)
@@ -164,14 +168,7 @@ func (t *tarWriter) add(rel, name string, fi fs.FileInfo) error {
 			return err
 		}
 		defer f.Close()
-		if c, err := fgetxattr(f, "security.capability"); err == nil && c != nil {
-			const xattrCapsSz2, versionOffset, vfsCapRevision2, vfsCapRevision3 = 20, 3, 2, 3
-			if len(c) > versionOffset && c[versionOffset] == vfsCapRevision3 && len(c) >= xattrCapsSz2 {
-				c[versionOffset] = vfsCapRevision2
-				c = c[:xattrCapsSz2]
-			}
-			hdr.PAXRecords = map[string]string{paxSchilyXattr + "security.capability": string(c)}
-		}
+		hdr.PAXRecords = xattrs(f)
 	}
 
 	if !fi.IsDir() && st.Nlink > 1 {
@@ -189,7 +186,7 @@ func (t *tarWriter) add(rel, name string, fi fs.FileInfo) error {
 			hdr.Mode, hdr.Typeflag, hdr.Size = 0o600, tar.TypeReg, 0
 		}
 		if fi.IsDir() {
-			if v, err := fgetxattr(f, opaqueXattr); err == nil && string(v) == "y" {
+			if opaque(f) {
 				if err := t.tw.WriteHeader(hdr); err != nil {
 					return err
 				}
@@ -222,9 +219,7 @@ func fileInfoHeader(name string, fi fs.FileInfo, link string) (*tar.Header, erro
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		hdr.Uid, hdr.Gid = int(st.Uid), int(st.Gid)
-		if st.Mode&unix.S_IFBLK != 0 || st.Mode&unix.S_IFCHR != 0 {
-			hdr.Devmajor, hdr.Devminor = int64(unix.Major(st.Rdev)), int64(unix.Minor(st.Rdev))
-		}
+		hdr.Devmajor, hdr.Devminor = device(st)
 	}
 	hdr.Format = tar.FormatPAX
 	hdr.ModTime = hdr.ModTime.Truncate(time.Second)
@@ -243,23 +238,6 @@ type nosysFileInfo struct{ fs.FileInfo }
 func (nosysFileInfo) Uname() (string, error) { return "", nil }
 func (nosysFileInfo) Gname() (string, error) { return "", nil }
 func (nosysFileInfo) Sys() any               { return nil }
-
-func fgetxattr(f *os.File, attr string) ([]byte, error) {
-	buf := make([]byte, 128)
-	for {
-		n, err := unix.Fgetxattr(int(f.Fd()), attr, buf)
-		switch {
-		case errors.Is(err, unix.ERANGE):
-			buf = make([]byte, 2*len(buf))
-			continue
-		case errors.Is(err, unix.ENODATA), errors.Is(err, unix.ENOTSUP):
-			return nil, nil
-		case err != nil:
-			return nil, err
-		}
-		return buf[:n], nil
-	}
-}
 
 // splitPathDirEntry is go-archive's SplitPathDirEntry: path's directory
 // and its last element, a trailing "." kept.
@@ -473,7 +451,7 @@ func extractEntry(root *os.Root, name string, hdr *tar.Header, r io.Reader, opts
 			mode |= unix.S_IFIFO
 		}
 		if err := atParent(root, name, func(dirfd int, base string) error {
-			return unix.Mknodat(dirfd, base, mode, int(unix.Mkdev(uint32(hdr.Devmajor), uint32(hdr.Devminor))))
+			return makeNode(dirfd, base, mode, uint32(hdr.Devmajor), uint32(hdr.Devminor))
 		}); err != nil {
 			return err
 		}
@@ -513,7 +491,7 @@ func extractEntry(root *os.Root, name string, hdr *tar.Header, r io.Reader, opts
 				}
 				defer f.Close()
 			}
-			if err := unix.Fsetxattr(int(f.Fd()), attr, []byte(value), 0); err != nil && !errors.Is(err, syscall.EPERM) {
+			if err := setXattr(f, attr, value); err != nil && !errors.Is(err, syscall.EPERM) {
 				return err
 			}
 		}

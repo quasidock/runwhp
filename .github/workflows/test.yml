@@ -53,7 +53,7 @@ jobs:
           grep -v /guest/init packages | xargs go test
       # Init is root in its guest, and its tests make namespaces and mounts.
       - name: Test init and the volumes' server as root
-        run: go test -exec sudo ./guest/init ./internal/volfs
+        run: go test -exec sudo ./guest/init ./internal/guestfiles ./internal/volfs
 
   # Every target in one job, four at a time: about 35 minutes.
   fuzz:

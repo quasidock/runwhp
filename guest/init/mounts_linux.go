@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/quasidock/runwhp/internal/guestfiles"
 	"github.com/quasidock/runwhp/internal/guestproc"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/passwd"
@@ -302,46 +302,4 @@ func makeMountPoint(p string, file bool) error {
 // symlinks the way the container would see them: an absolute link starts
 // from the container's root, and ".." never climbs above it. The first
 // missing component ends the walk; the rest is kept as given.
-func resolveIn(p string) (string, error) { return resolveUnder(root, p) }
-
-// resolveUnder is resolveIn for the files under base, as their root.
-func resolveUnder(base, p string) (string, error) {
-	resolved := "/"
-	parts := strings.Split(p, "/")
-	for links := 0; len(parts) > 0; {
-		part := parts[0]
-		parts = parts[1:]
-		switch part {
-		case "", ".":
-			continue
-		case "..":
-			resolved = path.Dir(resolved)
-			continue
-		}
-		next := path.Join(resolved, part)
-		fi, err := os.Lstat(filepath.Join(base, next))
-		if os.IsNotExist(err) {
-			resolved = path.Join(append([]string{next}, parts...)...)
-			break
-		}
-		if err != nil {
-			return "", err
-		}
-		if fi.Mode()&os.ModeSymlink == 0 {
-			resolved = next
-			continue
-		}
-		if links++; links > 40 {
-			return "", syscall.ELOOP
-		}
-		target, err := os.Readlink(filepath.Join(base, next))
-		if err != nil {
-			return "", err
-		}
-		if path.IsAbs(target) {
-			resolved = "/"
-		}
-		parts = append(strings.Split(target, "/"), parts...)
-	}
-	return filepath.Join(base, resolved), nil
-}
+func resolveIn(p string) (string, error) { return guestfiles.Resolve(root, p) }
