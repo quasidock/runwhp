@@ -510,6 +510,9 @@ type State struct {
 	// Errors means the kernel found the file system damaged.
 	Errors     bool
 	MountCount int
+	// Mounted is true when the file system was ever mounted to be written
+	// to: the kernel then notes the time. MountCount wraps at 65536.
+	Mounted bool
 	// Journal is false for a file system without one, and JournalStart is
 	// then 0. Otherwise JournalStart is the journal's s_start, 0 when it is
 	// empty.
@@ -530,6 +533,7 @@ func ReadState(r io.ReaderAt) (State, error) {
 		NeedsRecovery: le.Uint32(sb[0x60:])&incompatRecover != 0,
 		Errors:        le.Uint16(sb[0x3a:])&stateErrors != 0,
 		MountCount:    int(le.Uint16(sb[0x34:])),
+		Mounted:       le.Uint32(sb[0x2c:]) != 0 || sb[0x275] != 0 || le.Uint16(sb[0x34:]) != 0,
 		Journal:       le.Uint32(sb[0x5c:])&compatHasJournal != 0,
 	}
 	if s.Journal {

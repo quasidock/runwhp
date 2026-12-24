@@ -298,7 +298,7 @@ func dockerVolume(v *volume.Volume) dvolume.Volume {
 		CreatedAt: v.CreatedAt.UTC().Format(time.RFC3339), Labels: withLabels(map[string]string{}, v.Labels),
 		Options: map[string]string{"size": humanSize(v.Size)},
 	}
-	if v.Kind() != volume.KindDisk {
+	if len(v.Options) > 0 {
 		// Docker's options, exactly as given.
 		dv.Options = maps.Clone(v.Options)
 		if v.HasDisk() {

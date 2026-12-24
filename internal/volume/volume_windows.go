@@ -106,6 +106,10 @@ type Volume struct {
 	// as given: type, o and device. A volume with a type has no disk; see
 	// Kind.
 	Options map[string]string `json:"options,omitempty"`
+	// UFS says the volume's disk has FreeBSD's file system though its
+	// options do not: it had been made for whoever used it first, which a
+	// FreeBSD container did. See Store.ForFreeBSD.
+	UFS bool `json:"ufs,omitempty"`
 
 	dir string
 }
@@ -120,8 +124,14 @@ type Options struct {
 	Driver map[string]string
 }
 
-// Kind says where the volume's files are: KindDisk, KindBind or KindTmpfs.
-func (v *Volume) Kind() string { return KindOf(v.Options) }
+// Kind says where the volume's files are: KindDisk, KindUFS, KindBind or
+// KindTmpfs.
+func (v *Volume) Kind() string {
+	if v.UFS {
+		return KindUFS
+	}
+	return KindOf(v.Options)
+}
 
 // HasDisk reports whether the volume is a disk image in the store.
 func (v *Volume) HasDisk() bool { return hasDisk(v.Kind()) }
