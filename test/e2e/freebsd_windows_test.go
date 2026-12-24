@@ -75,12 +75,16 @@ func freebsdArchive(t *testing.T) string {
 // freebsd returns freebsdImage, in the user's store with its root made, for
 // a test of FreeBSD containers. They have a kernel of their own, so there is
 // nothing to test with another of Linux's.
-func freebsd(t *testing.T) string {
+//
+// Its guests take gib GiB of the host's memory at once: each some 200 MiB,
+// three times what a Linux one takes.
+func freebsd(t *testing.T, gib int64) string {
 	t.Helper()
 	runwhp(t)
 	if otherKernel() {
 		t.Skip("RUNWHP_E2E_RUN_FLAGS boots another Linux kernel")
 	}
+	bigMemory(t, gib) // before a place in freebsdWide, whose holders all have theirs
 	if slices.Contains(withFlags(nil), "--cpus=16") {
 		freebsdWide.Acquire(context.Background(), 1)
 		t.Cleanup(func() { freebsdWide.Release(1) })
@@ -103,7 +107,7 @@ func freebsd(t *testing.T) string {
 
 func TestFreeBSDRun(t *testing.T) {
 	parallel(t)
-	img := freebsd(t)
+	img := freebsd(t, 4)
 	sh := func(script string) []string { return []string{img, "sh", "-c", script} }
 	with := func(flags []string, script string) []string { return append(flags, sh(script)...) }
 	check := func(name string, args []string, stdout string, code int) subtest {
@@ -166,7 +170,7 @@ func testFreeBSDInit(t *testing.T) {
 
 func TestFreeBSDTerminal(t *testing.T) {
 	parallel(t)
-	img := freebsd(t)
+	img := freebsd(t, 1)
 	p := startPTY(t, 30, 100, "-it", img, "sh")
 	defer p.close()
 	p.waitFor("#")
@@ -186,7 +190,7 @@ func TestFreeBSDTerminal(t *testing.T) {
 
 func TestFreeBSDLifecycle(t *testing.T) {
 	parallel(t)
-	img := freebsd(t)
+	img := freebsd(t, 1)
 	name := newName(t)
 	detached(t, "--name", name, "-e", "A=1", img, "sh", "-c",
 		"trap 'echo stopping; exit 5' TERM; echo run $(cat /count 2>/dev/null | wc -l | tr -d ' '); echo x >> /count; while :; do sleep 0.1; done")
@@ -249,7 +253,7 @@ func TestFreeBSDLifecycle(t *testing.T) {
 
 func TestFreeBSDNetwork(t *testing.T) {
 	parallel(t)
-	img := freebsd(t)
+	img := freebsd(t, 1)
 	// A server on the host, for what the container fetches.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -338,7 +342,7 @@ func freebsdLayer(t *testing.T, entries ...any) v1.Layer {
 // what is below it, and has its root go as it does.
 func TestFreeBSDLayers(t *testing.T) {
 	parallel(t)
-	freebsd(t)
+	freebsd(t, 1)
 	base, err := tarball.ImageFromPath(freebsdArchive(t), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +401,7 @@ func TestFreeBSDLayers(t *testing.T) {
 
 func TestFreeBSDVolume(t *testing.T) {
 	parallel(t)
-	img := freebsd(t)
+	img := freebsd(t, 1)
 	v := newVolume(t)
 	// New, it is filled with what the image has there.
 	expect(t, run(t, "-v", v+":/etc/ssl", img, "sh", "-c", "[ -s /etc/ssl/cert.pem ] && echo filled; echo kept > /etc/ssl/mine; mount | grep -c 'on /etc/ssl'"), "filled\n1\n", 0)
@@ -458,7 +462,7 @@ func TestFreeBSDVolume(t *testing.T) {
 // refused, and said, rather than left out.
 func TestFreeBSDRefused(t *testing.T) {
 	parallel(t)
-	img := freebsd(t)
+	img := freebsd(t, 1)
 	refused := func(name, want string, args ...string) subtest {
 		return subtest{name, func(t *testing.T) {
 			if r := cli(t, args...); r.code == 0 || !strings.Contains(r.stderr, want) {
