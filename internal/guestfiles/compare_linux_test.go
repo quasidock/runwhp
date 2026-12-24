@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/quasidock/runwhp/internal/guestspec"
 )
 
@@ -200,7 +202,7 @@ func TestCompare(t *testing.T) {
 			step(now, 100+i)
 		}
 
-		c := &comparison{same: func(a, b *syscall.Stat_t) bool { return copies[mark{a.Ino, a.Ctim}] == b.Ino }}
+		c := &comparison{same: func(a, b *unix.Stat_t) bool { return copies[mark{a.Ino, syscall.Timespec(a.Ctim)}] == b.Ino }}
 		if c.now, err = os.OpenRoot(now); err != nil {
 			t.Fatal(err)
 		}
@@ -263,15 +265,22 @@ func TestCompareSkips(t *testing.T) {
 	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: filepath.Join(now, "sock")}); err != nil {
 		t.Fatal(err)
 	}
-	c := &comparison{same: func(a, b *syscall.Stat_t) bool { return false }, skip: []string{"etc/hosts", "etc/resolv.conf"}, exclude: []string{"anon"}}
+	// Mount points, one of them for a mount in another, and one whose
+	// directory something else was put in.
+	os.MkdirAll(filepath.Join(now, "m/n/o"), 0o755)
+	os.MkdirAll(filepath.Join(now, "used/point"), 0o755)
+	os.WriteFile(filepath.Join(now, "used/f"), nil, 0o644)
+	c := &comparison{same: func(a, b *unix.Stat_t) bool { return false }, skip: []string{"etc/hosts", "etc/resolv.conf"}, exclude: []string{"anon"},
+		hidden: []string{"m", "m/n", "m/n/o", "used", "used/point", "etc"}}
 	c.now, _ = os.OpenRoot(now)
 	c.was, _ = os.OpenRoot(was)
 	changes, err := c.changes()
-	if want := []guestspec.Change{{Path: "/anon", Kind: guestspec.ChangeAdd}, {Path: "/sock", Kind: guestspec.ChangeAdd}}; err != nil || !slices.Equal(changes, want) {
+	if want := []guestspec.Change{{Path: "/anon", Kind: guestspec.ChangeAdd}, {Path: "/sock", Kind: guestspec.ChangeAdd},
+		{Path: "/used", Kind: guestspec.ChangeAdd}, {Path: "/used/f", Kind: guestspec.ChangeAdd}}; err != nil || !slices.Equal(changes, want) {
 		t.Errorf("changes %v, %v, want %v", changes, err, want)
 	}
 	var b bytes.Buffer
-	if err := c.tar(&b, changes); err != nil {
+	if err := c.tar(&b, changes[:2]); err != nil {
 		t.Fatal(err)
 	}
 	tr := tar.NewReader(&b)

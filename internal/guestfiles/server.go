@@ -48,6 +48,10 @@ type Server struct {
 	// that are the host's to write, and so no changes of the container's.
 	Base *os.Root
 	Skip []string
+	// Hidden are mount points made where the image has none, and the
+	// directories made for them, below the root: no changes either, unless
+	// something else was put there.
+	Hidden []string
 }
 
 func resolve(p string) (string, error) { return Resolve("/", p) }

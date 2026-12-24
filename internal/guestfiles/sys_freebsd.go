@@ -105,8 +105,13 @@ func (s *Server) layers(conn io.Writer, op string) error {
 		return s.reply(conn, guestspec.RootReply{Error: err.Error()})
 	}
 	defer done()
-	c := &comparison{now: now, was: s.Base, skip: s.Skip, exclude: s.Anon, same: func(a, b *syscall.Stat_t) bool {
-		return a.Ino == b.Ino && a.Gen == b.Gen && a.Ctimespec == b.Ctimespec
+	// What a program wrote through a mapping changes the file's time only as
+	// its pages are written, which this has begin.
+	if err := unix.Sync(); err != nil {
+		return s.reply(conn, guestspec.RootReply{Error: err.Error()})
+	}
+	c := &comparison{now: now, was: s.Base, skip: s.Skip, exclude: s.Anon, hidden: s.Hidden, same: func(a, b *unix.Stat_t) bool {
+		return a.Ino == b.Ino && a.Gen == b.Gen && a.Ctim == b.Ctim
 	}}
 	cs, err := c.changes()
 	if err != nil {
