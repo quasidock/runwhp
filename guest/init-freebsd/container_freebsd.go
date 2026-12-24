@@ -221,7 +221,7 @@ func runContainer(spec *guestspec.Spec, devs map[string]string, ctl *controller)
 	if shares != nil && spec.Watch {
 		serveWatch(shares, jid)
 	}
-	startRootServer()
+	startRootServer(devs[guestspec.BaseSerial])
 	if err := <-streamsErr; err != nil {
 		return none, err
 	}
@@ -350,9 +350,9 @@ func tmpfsOptions(options string) (flags int, params []param) {
 	return flags, params
 }
 
-// writeEtc writes the container's /etc/hosts and /etc/resolv.conf, in its
-// writable layer.
-func writeEtc(spec *guestspec.Spec) error {
+// etcFiles are the container's /etc/hosts and /etc/resolv.conf, which are
+// the host's to say, by their paths.
+func etcFiles(spec *guestspec.Spec) map[string]string {
 	files := map[string]string{}
 	if spec.Hostname != "" || len(spec.Hosts) > 0 {
 		files["/etc/hosts"] = guestproc.HostsFile(spec)
@@ -360,6 +360,12 @@ func writeEtc(spec *guestspec.Spec) error {
 	if spec.Resolv != nil {
 		files["/etc/resolv.conf"] = guestproc.ResolvFile(spec.Resolv, false)
 	}
+	return files
+}
+
+// writeEtc writes etcFiles, in the container's writable layer.
+func writeEtc(spec *guestspec.Spec) error {
+	files := etcFiles(spec)
 	if len(files) == 0 {
 		return nil
 	}

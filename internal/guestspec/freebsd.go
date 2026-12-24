@@ -6,6 +6,7 @@ package guestspec
 // device, if it has one; the control link's, with LinkMAC, in place of the
 // console and the vsock device; the container's root, a disk with the serial
 // RootSerial that holds all of the image's layers in one UFS file system;
+// the image's own, read-only, with BaseSerial, for diff and commit;
 // a disk per volume, with VolumeSerial's; and, when FreeBSD.Format or Check
 // names a disk, FreeBSD's rescue program, on an ISO 9660 disk with the
 // serial RescueSerial.
@@ -16,6 +17,7 @@ package guestspec
 const (
 	BootSerial   = "boot"
 	RootSerial   = "root"
+	BaseSerial   = "base"
 	RescueSerial = "rescue"
 	// SpecFile is the Spec's name on the boot disk, and RescueFile the
 	// program's on the rescue disk.

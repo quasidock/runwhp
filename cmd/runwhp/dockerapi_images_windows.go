@@ -1064,7 +1064,7 @@ func jobCommit(ctx context.Context, root string, args json.RawMessage, _ io.Read
 		return nil, err
 	}
 	defer release()
-	rc, err := openJobLayers(ctx, root, a.fileJobArgs)
+	rc, err := openJobRoot(ctx, root, a.fileJobArgs)
 	if err != nil {
 		return nil, err
 	}

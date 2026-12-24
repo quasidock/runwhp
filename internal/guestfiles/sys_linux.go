@@ -24,6 +24,9 @@ func xattrs(f *os.File) map[string]string {
 	return nil
 }
 
+// allXattrs are all that a layer keeps, which are the same.
+func allXattrs(f *os.File) map[string]string { return xattrs(f) }
+
 // opaque reports whether the directory f is overlayfs's opaque kind.
 func opaque(f *os.File) bool {
 	v, err := fgetxattr(f, opaqueXattr)

@@ -43,15 +43,6 @@ func newRootClient(c *container.Container, ref string, dial rootfs.Dialer, relea
 	}
 }
 
-// openLayers is openRoot for diff and commit, which take the container's
-// writable layer apart from its image's.
-func openLayers(ctx context.Context, store *container.Store, root, ref string) (*rootClient, error) {
-	if c, err := store.Resolve(ref); err == nil && c.Config.FreeBSD() {
-		return nil, vmm.ErrFreeBSDLayers
-	}
-	return openRoot(ctx, store, root, ref)
-}
-
 // openRoot reaches the files of the container named ref.
 func openRoot(ctx context.Context, store *container.Store, root, ref string) (*rootClient, error) {
 	c, err := store.Resolve(ref)

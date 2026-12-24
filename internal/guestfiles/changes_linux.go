@@ -7,7 +7,6 @@ import (
 	"os"
 	"path"
 	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/quasidock/runwhp/internal/guestspec"
@@ -46,21 +45,7 @@ func changes(upper *os.Root, lowers []*os.Root, excludeBelow []string) ([]guests
 	if err := c.walk("."); err != nil {
 		return nil, err
 	}
-	// Every directory above a change has changed too.
-	for p := range c.kinds {
-		for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
-			if _, ok := c.kinds[dir]; ok {
-				break
-			}
-			c.kinds[dir] = guestspec.ChangeModify
-		}
-	}
-	out := make([]guestspec.Change, 0, len(c.kinds))
-	for p, kind := range c.kinds {
-		out = append(out, guestspec.Change{Path: "/" + p, Kind: kind})
-	}
-	slices.SortFunc(out, func(a, b guestspec.Change) int { return strings.Compare(a.Path, b.Path) })
-	return out, nil
+	return sortedChanges(c.kinds), nil
 }
 
 type changeWalker struct {
@@ -120,13 +105,6 @@ func (c *changeWalker) walk(dir string) error {
 		}
 	}
 	return nil
-}
-
-// metadataDiffers compares two directories as Docker's diff does: by
-// their mode and owner, not their size or times.
-func metadataDiffers(a, b fs.FileInfo) bool {
-	sa, sb := a.Sys().(*syscall.Stat_t), b.Sys().(*syscall.Stat_t)
-	return a.Mode() != b.Mode() || sa.Uid != sb.Uid || sa.Gid != sb.Gid
 }
 
 // lower finds rel in the layers below, top first, as overlayfs would show

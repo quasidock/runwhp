@@ -43,6 +43,11 @@ type Server struct {
 	// it, top first, for RootChanges and RootDiff.
 	Upper  *os.Root
 	Lowers []*os.Root
+	// Base is, on FreeBSD, the container's image's files, which Root's are
+	// compared with for the same, and Skip the paths below the root of files
+	// that are the host's to write, and so no changes of the container's.
+	Base *os.Root
+	Skip []string
 }
 
 func resolve(p string) (string, error) { return Resolve("/", p) }
@@ -126,7 +131,7 @@ func (s *Server) Serve(conn io.ReadWriter) error {
 	case guestspec.RootImage:
 		return s.tree(conn, s.Image, tarOptions{})
 	case guestspec.RootChanges, guestspec.RootDiff:
-		if s.Upper == nil {
+		if s.Upper == nil && s.Base == nil {
 			return s.reply(conn, guestspec.RootReply{Error: "init could not open the container's layers"})
 		}
 		return s.layers(conn, req.Op)

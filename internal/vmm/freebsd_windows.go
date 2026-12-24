@@ -433,7 +433,7 @@ func (g *freebsdGuest) bootDisk(init []byte) (*iso9660.Image, error) {
 		return nil, err
 	}
 	files := []iso9660.File{{Name: "init", Data: init}, {Name: guestspec.SpecFile, Data: specJSON}}
-	for _, dir := range []string{"c", "dev", "r", "s", "v", "x"} {
+	for _, dir := range []string{"b", "c", "dev", "r", "s", "v", "x"} {
 		files = append(files, iso9660.File{Name: dir, Dir: true})
 	}
 	modules := map[string]string{}
@@ -770,7 +770,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		rootDisk.File = flushed(overlay, "the container's writable layer", &closers, logf)
 	}
 	blks := []*virtio.Blk{rootDisk}
-	g.disks = append(g.disks, rootDisk)
+	g.disks = append(g.disks, rootDisk, &virtio.Blk{File: disk.Reading(base), Sectors: bsdroot.Size / 512, ReadOnly: true, Serial: guestspec.BaseSerial})
 	if unclean {
 		spec.FreeBSD.Check = append(spec.FreeBSD.Check, guestspec.RootSerial)
 	}
@@ -879,10 +879,6 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	}
 	return st.Exit, nil
 }
-
-// ErrFreeBSDLayers is what asking for a FreeBSD container's writable layer
-// by itself, as diff and commit do, gives.
-var ErrFreeBSDLayers = errors.New("runwhp does not tell the changes of FreeBSD containers from their images yet: diff and commit work on Linux containers alone")
 
 // flushed is d, called name, flushing itself, for the last time as the guest
 // has ended.

@@ -177,6 +177,9 @@ func ReadOverlay(base io.ReaderAt, size int64, f io.ReaderAt, id [32]byte) (*Ove
 	return o, nil
 }
 
+// Reading is a disk that is only read.
+func Reading(r io.ReaderAt) Backing { return readOnly{r} }
+
 type readOnly struct{ io.ReaderAt }
 
 var errReadOnly = errors.New("the overlay is only read")

@@ -509,7 +509,7 @@ func TestFreeBSDRefused(t *testing.T) {
 	on, nw := newNetwork(t), newNetwork(t)
 	name, linux := newName(t), newName(t)
 	detached(t, "--name", name, "--network", on, img, "sleep", "600")
-	for _, c := range [][]string{{"diff", name}, {"commit", name, "e2e/none"}, {"network", "connect", nw, name}} {
+	for _, c := range [][]string{{"network", "connect", nw, name}} {
 		tests = append(tests, refused(c[0], "FreeBSD containers", c...))
 	}
 	tests = append(tests,

@@ -76,6 +76,7 @@ type tarWriter struct {
 	opts       tarOptions
 	seenInodes map[uint64]string // hard links: the first name of each inode
 	seen       map[string]bool
+	xattrs     func(*os.File) map[string]string // if nil, xattrs
 }
 
 // walk archives rel and, if it is a directory, what is below it, in
@@ -174,7 +175,11 @@ func (t *tarWriter) add(rel, name string, fi fs.FileInfo) error {
 			return err
 		}
 		defer f.Close()
-		hdr.PAXRecords = xattrs(f)
+		if t.xattrs != nil {
+			hdr.PAXRecords = t.xattrs(f)
+		} else {
+			hdr.PAXRecords = xattrs(f)
+		}
 	}
 
 	if !fi.IsDir() && st.Nlink > 1 {

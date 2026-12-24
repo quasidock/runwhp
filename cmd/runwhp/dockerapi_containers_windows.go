@@ -1284,14 +1284,6 @@ func init() {
 	apiJobs["changes"] = jobChanges
 }
 
-// openJobLayers is openJobRoot for changes and commit.
-func openJobLayers(ctx context.Context, root string, a fileJobArgs) (*rootClient, error) {
-	if c, err := container.Open(root).Resolve(a.Ref); err == nil && c.Config.FreeBSD() {
-		return nil, badRequest("%v", vmm.ErrFreeBSDLayers)
-	}
-	return openJobRoot(ctx, root, a)
-}
-
 // openJobRoot reaches the files of the container a file job names.
 func openJobRoot(ctx context.Context, root string, a fileJobArgs) (*rootClient, error) {
 	store := container.Open(root)
@@ -1389,7 +1381,7 @@ func jobChanges(ctx context.Context, root string, args json.RawMessage, _ io.Rea
 	if err := json.Unmarshal(args, &a); err != nil {
 		return nil, err
 	}
-	rc, err := openJobLayers(ctx, root, a)
+	rc, err := openJobRoot(ctx, root, a)
 	if err != nil {
 		return nil, err
 	}

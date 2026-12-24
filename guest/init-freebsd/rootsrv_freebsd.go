@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -22,16 +23,19 @@ import (
 
 const rootHelperArg = "root-helper"
 
-// plainDir is where the container's root is shown without what is mounted
-// in it, once a request has come.
-const plainDir = "/x"
+const (
+	// plainDir is where the container's root is shown without what is mounted
+	// in it, once a request has come, and baseDir where the image's root is.
+	plainDir = "/x"
+	baseDir  = "/b"
+)
 
 // startRootServer serves the container's files on guestspec.RootPort, or
-// logs why it cannot.
-func startRootServer() {
+// logs why it cannot. base is the disk of the image's root.
+func startRootServer(base string) {
 	accept, err := listen(guestspec.RootPort)
 	if err != nil {
-		logf("runwhp cp and export are not available: %v", err)
+		logf("runwhp cp, export, diff and commit are not available: %v", err)
 		return
 	}
 	plain := sync.OnceFunc(func() {
@@ -40,7 +44,10 @@ func startRootServer() {
 			err = mountAt("nullfs", "", plainDir, mntReadOnly, text("target", root))
 		}
 		if err != nil {
-			logf("runwhp export is not available: %v", err)
+			logf("runwhp export, diff and commit are not available: %v", err)
+		}
+		if err := mountAt("ufs", base, baseDir, mntReadOnly|mntNoAtime); err != nil {
+			logf("runwhp diff and commit are not available: %v", err)
 		}
 	})
 	go func() {
@@ -88,18 +95,42 @@ func rootHelper() error {
 			perr = errors.New("init could not mount the container's root by itself")
 		}
 	}
+	base, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return err
+	}
+	if fi, err := base.Stat("etc"); err != nil || !fi.IsDir() {
+		base = nil // not mounted: the server says so
+	}
+	s := &guestfiles.Server{Spec: &spec, Root: func() (*os.Root, func(), error) { return plain, func() {}, perr }, Base: base}
+	for p := range etcFiles(&spec) {
+		if p, err := belowRoot(p); err == nil {
+			s.Skip = append(s.Skip, p)
+		}
+	}
+	for _, m := range spec.Mounts {
+		if m.Kind == guestspec.MountAnon {
+			if p, err := belowRoot(m.Target); err == nil {
+				s.Anon = append(s.Anon, p)
+			}
+		}
+	}
 	if err := unix.Chroot(root); err != nil {
 		return fmt.Errorf("chroot: %w", err)
 	}
 	if err := os.Chdir("/"); err != nil {
 		return err
 	}
-	user, err := guestproc.ResolveUser("/", &spec)
-	if err != nil {
+	if s.User, err = guestproc.ResolveUser("/", &spec); err != nil {
 		return err
 	}
-	s := &guestfiles.Server{Spec: &spec, User: user, Root: func() (*os.Root, func(), error) { return plain, func() {}, perr }}
 	return s.Serve(conn)
+}
+
+// belowRoot is where path p of the container is, below its root.
+func belowRoot(p string) (string, error) {
+	host, err := inRoot(p)
+	return strings.TrimPrefix(strings.TrimPrefix(host, root), "/"), err
 }
 
 // serveRoot serves the files of a stopped container until the host has had
@@ -111,7 +142,7 @@ func serveRoot(spec *guestspec.Spec, devs map[string]string, ctl *controller) er
 	if err := writeEtc(spec); err != nil {
 		return err
 	}
-	startRootServer()
+	startRootServer(devs[guestspec.BaseSerial])
 	debugf("serving the container's root")
 	ctl.send(guestspec.Event{Ready: true})
 	<-ctl.shutdown

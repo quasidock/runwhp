@@ -19,8 +19,10 @@ type Commit struct {
 	// is not known: the image then has the container's layers and no
 	// history before this commit.
 	Parent *v1.ConfigFile
-	// Layers are the container's image's layers, by diff ID, bottom first.
-	Layers []string
+	// Layers are the container's image's layers, by diff ID, bottom first,
+	// and Platform its platform, if not the host's: for when Parent is nil.
+	Layers   []string
+	Platform string
 	// Config is the container's configuration, which replaces its
 	// image's, before Changes.
 	Config    v1.Config
@@ -51,6 +53,9 @@ func (s *Store) Commit(c Commit, diff io.Reader, ref string) (*Image, error) {
 	if c.Parent != nil {
 		cf = c.Parent.DeepCopy()
 	} else {
+		if p, err := platform.Parse(c.Platform); err == nil {
+			cf.OS, cf.Architecture, cf.Variant = p.OS, p.Architecture, p.Variant
+		}
 		for _, d := range c.Layers {
 			h, err := v1.NewHash(d)
 			if err != nil {
