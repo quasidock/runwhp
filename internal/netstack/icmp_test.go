@@ -175,13 +175,19 @@ func TestPingTTLExpired(t *testing.T) {
 // What the guest may not reach gets no reply, and the pinger is not asked;
 // an echo the pinger finds unanswered gets none either.
 func TestPingRefused(t *testing.T) {
-	f := &fakePinger{reply: func(Echo) (EchoReply, error) { return EchoReply{}, ErrNoReply }}
+	asked := make(chan struct{}, 8)
+	f := &fakePinger{reply: func(Echo) (EchoReply, error) { asked <- struct{}{}; return EchoReply{}, ErrNoReply }}
 	tap := newICMPTap()
 	g := newGuestWith(t, Config{Ping: f.ping}, 0, tap.tap)
 	for _, dst := range []string{"10.0.2.99", "127.0.0.1", "224.0.0.1"} {
 		g.host.Inject(echoFrame(Default, Guest, netip.MustParseAddr(dst), 64, 1, 1, nil))
 	}
 	g.host.Inject(echoFrame(Default, Guest, netip.MustParseAddr("192.0.2.9"), 64, 1, 2, nil))
+	select {
+	case <-asked:
+	case <-time.After(5 * time.Second):
+		t.Error("the pinger was not asked")
+	}
 	if ip := tap.next(t, 300*time.Millisecond); ip != nil {
 		t.Errorf("got a reply from %s", ip.SourceAddress())
 	}
