@@ -141,11 +141,12 @@ func TestRestartAlways(t *testing.T) {
 
 // TestRestarting checks what a container waiting to start again allows.
 func TestRestarting(t *testing.T) {
-	// Each delay 2 s, not doubling, so that the sleep after stop below is
-	// past the next one whatever restart it stopped.
-	setEnv(t, "RUNWHP_RESTART_BACKOFF", "2s,2s")
+	// An hour's delay, so that it is still waiting however long the steps
+	// take: the prune reads every image record in the store, which took
+	// 1.8 s with the thousand that tests had left.
+	setEnv(t, "RUNWHP_RESTART_BACKOFF", "1h")
 	name := newName(t)
-	detached(t, "--name", name, "--restart", "always", alpine, "sh", "-c", bootCounter("exit 1"))
+	detached(t, "--name", name, "--restart", "always", alpine, "sh", "-c", "exit 1")
 	s := waitState(t, name, 30*time.Second, "restarting", func(s stateJSON) bool { return s.Status == "restarting" })
 	if exitCodeOf(s) != 1 || s.RestartCount != 1 {
 		t.Errorf("restarting: %+v", s)
@@ -166,15 +167,26 @@ func TestRestarting(t *testing.T) {
 	if r := cli(t, "container", "prune", "-f"); r.code != 0 || strings.Contains(r.stdout, s.ID) {
 		t.Errorf("container prune: %+v", r)
 	}
-	if r := cli(t, "start", name); r.code != 0 || stateOf(t, name).Status != "restarting" {
+	if r := cli(t, "start", name); r.code != 0 {
 		t.Errorf("start while restarting: %+v", r)
+	} else if s := stateOf(t, name); s.Status != "restarting" || s.RestartCount != 1 {
+		t.Errorf("after start while restarting: %+v", s)
 	}
+	if r := cli(t, "delete", "-f", name); r.code != 0 {
+		t.Fatalf("delete -f: %+v", r)
+	}
+	if r := cli(t, "state", name); r.code == 0 {
+		t.Errorf("still there: %+v", r)
+	}
+
+	// Each delay 2 s, not doubling, so that the sleep after stop below is
+	// past the next one whatever restart it stopped.
+	setEnv(t, "RUNWHP_RESTART_BACKOFF", "2s,2s")
+	name = newName(t)
+	detached(t, "--name", name, "--restart", "always", alpine, "sh", "-c", bootCounter("exit 1"))
+	waitState(t, name, 30*time.Second, "restarting", func(s stateJSON) bool { return s.Status == "restarting" })
 	// wait waits through the delay for the next run's end: by then the
-	// second boot has logged. (How much of the delay is left to wait
-	// through depends on how long the steps above took: a prune reads
-	// every image record in the store. Under load they can take longer
-	// than the delay and the second run, and wait then waits for the
-	// third.)
+	// second boot has logged.
 	start := time.Now()
 	if r := cli(t, "wait", name); strings.TrimSpace(r.stdout) != "1" {
 		t.Errorf("wait: %+v after %v", r, time.Since(start))
@@ -193,16 +205,6 @@ func TestRestarting(t *testing.T) {
 	// Waiting to restart for the nth time, it has booted n times.
 	if r := cli(t, "logs", name); strings.Contains(r.stdout, fmt.Sprintf("boot %d\n", s.RestartCount+1)) {
 		t.Errorf("ran after stop: %q", r.stdout)
-	}
-
-	gone := newName(t)
-	detached(t, "--name", gone, "--restart", "always", alpine, "sh", "-c", "exit 1")
-	waitState(t, gone, 30*time.Second, "restarting", func(s stateJSON) bool { return s.Status == "restarting" })
-	if r := cli(t, "delete", "-f", gone); r.code != 0 {
-		t.Fatalf("delete -f: %+v", r)
-	}
-	if r := cli(t, "state", gone); r.code == 0 {
-		t.Errorf("still there: %+v", r)
 	}
 }
 
