@@ -401,11 +401,116 @@ func TestBlkDiscard(t *testing.T) {
 type freedFile struct {
 	BlockFile
 	freed []int64 // offsets and lengths
+	err   error
 }
 
 func (f *freedFile) Free(off, n int64) error {
+	if f.err != nil {
+		return f.err
+	}
 	f.freed = append(f.freed, off, n)
 	return nil
+}
+
+// TestBlkHeldDiscards offers discards to a disk that gives space back when it
+// likes: it is told at once, and the guest later, of many at a time.
+func TestBlkHeldDiscards(t *testing.T) {
+	file := &freedFile{BlockFile: newMemFile(1 << 20)}
+	dev := &Blk{File: file, Sectors: 2048, Discard: true}
+	d := newDriver(t, dev)
+	discard := func(n int) (st []uint64) {
+		for i := range n {
+			_, _, s := addBlk(d, blkDiscard, 0, segments(d, blkSeg{uint64(i * 8), 8, 0}))
+			st = append(st, s)
+		}
+		return st
+	}
+
+	// A few wait for their time, and are answered in order.
+	st := discard(3)
+	before := d.interrupts()
+	d.kick(0)
+	if want := []int64{0, 4096, 8 * 512, 4096, 16 * 512, 4096}; !slices.Equal(file.freed, want) {
+		t.Errorf("after the kick %v were freed, want %v", file.freed, want)
+	}
+	used := d.collectN(0, 3)
+	if len(used) != 3 || d.interrupts() != before+1 {
+		t.Errorf("%d were answered with %d interrupts, want 3 with 1", len(used), d.interrupts()-before)
+	}
+	for i, s := range st {
+		if d.mem[s] != blkOK || used[i].len != 1 {
+			t.Errorf("discard %d: status %d, %+v", i, d.mem[s], used[i])
+		}
+	}
+	if got := dev.Discards.Load(); got != 3 {
+		t.Errorf("Discards = %d", got)
+	}
+	if waiting, answered := dev.Load(); waiting != 0 || answered != 3 {
+		t.Errorf("Load = %d, %d", waiting, answered)
+	}
+
+	// One that cannot be freed is refused, not held.
+	file.err = errors.New("no")
+	if status, _ := blkRequest(d, blkDiscard, 0, segments(d, blkSeg{0, 8, 0})); status != blkErr {
+		t.Errorf("a discard that failed: status %d", status)
+	}
+	file.err = nil
+
+	// Drain waits for those held.
+	discard(1)
+	d.kick(0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !dev.Drain(ctx) || len(d.collect(0)) != 1 {
+		t.Error("Drain left a discard unanswered")
+	}
+}
+
+// TestBlkHeldDiscardsFull has as many discards held as may be, which are
+// answered without waiting for the time.
+func TestBlkHeldDiscardsFull(t *testing.T) {
+	dev := &Blk{File: &freedFile{BlockFile: newMemFile(1 << 20)}, Sectors: 2048, Discard: true}
+	d := newDriver(t, dev)
+	// Those held already arm no timer for those that follow. The queue is too
+	// small for so many: they are one, over and over.
+	addBlk(d, blkDiscard, 0, segments(d, blkSeg{0, 8, 0}))
+	d.tr.DoQueue(0, func() {
+		c, _, err := d.tr.Queue(0).Pop(d.tr.Memory())
+		r, _, _ := dev.parse(c, err)
+		r.t, r.gen = d.tr, dev.gen
+		for range holdMost - 2 {
+			dev.track()
+			dev.held = append(dev.held, r)
+		}
+	})
+	addBlk(d, blkDiscard, 0, segments(d, blkSeg{0, 8, 0}))
+	d.kick(0)
+	time.Sleep(5 * holdFor)
+	if got := d.collect(0); len(got) != 0 {
+		t.Fatalf("%d were answered", len(got))
+	}
+	addBlk(d, blkDiscard, 0, segments(d, blkSeg{0, 8, 0}))
+	d.kick(0)
+	if got := d.collectN(0, holdMost); len(got) != holdMost {
+		t.Errorf("%d were answered, want %d", len(got), holdMost)
+	}
+}
+
+// TestBlkResetWithDiscardsHeld resets the device while it holds discards,
+// which are then no longer the driver's.
+func TestBlkResetWithDiscardsHeld(t *testing.T) {
+	dev := &Blk{File: &freedFile{BlockFile: newMemFile(8 * 512)}, Sectors: 8, Discard: true}
+	d := newDriver(t, dev)
+	addBlk(d, blkDiscard, 0, segments(d, blkSeg{0, 8, 0}))
+	d.tr.DoQueue(0, func() { dev.take(d.tr, 0); dev.Reset() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !dev.Drain(ctx) {
+		t.Fatal("Drain gave up")
+	}
+	if u := d.collect(0); len(u) != 0 {
+		t.Errorf("a discard from before the reset was answered: %+v", u)
+	}
 }
 
 func TestBlkFeatures(t *testing.T) {
