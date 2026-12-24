@@ -26,6 +26,7 @@ func FuzzOps(f *testing.F) {
 		all = append(append(all, op...), 14, 0, 0)
 	}
 	f.Add(all, true)
+	f.Add(append(bytes.Clone(known), 3, 2, 3, 0), false)
 	f.Fuzz(func(t *testing.T, in []byte, racing bool) {
 		if len(in) > 600 {
 			return
@@ -38,6 +39,7 @@ func FuzzOps(f *testing.F) {
 		junction(t, filepath.Join(dir, "j"), outside)
 		before := tree(t, outside)
 		fs := newFS(t, Share{Path: dir})
+		fs.FreeBSD = len(in)%2 == 1 // whose files are closed, and opened again by their names
 
 		// The host's renames, or another container's: at once, and as the
 		// input says.
@@ -84,6 +86,12 @@ func FuzzOps(f *testing.F) {
 				keep(fs.Mkdir(ctx, node, name, 0o755))
 			case 3:
 				if fh, err := fs.Open(ctx, node, fuse.ORdwr); err == nil {
+					read(node, fh)
+					fs.Flush(ctx, node, fh)
+					if in[2]%4 == 3 { // the junction takes a directory's place meanwhile
+						move("d", "t")
+						move("j", "d")
+					}
 					read(node, fh)
 					fs.Write(ctx, node, fh, 0, []byte("w"))
 					fs.Release(node, fh)
