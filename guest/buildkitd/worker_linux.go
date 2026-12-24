@@ -4,15 +4,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/containerd/platforms"
 	"github.com/moby/buildkit/client"
 	"github.com/moby/buildkit/client/llb/sourceresolver"
 	"github.com/moby/buildkit/exporter"
+	"github.com/moby/buildkit/frontend"
 	"github.com/moby/buildkit/session"
 	"github.com/moby/buildkit/solver"
 	"github.com/moby/buildkit/solver/pb"
+	"github.com/moby/buildkit/worker"
 	"github.com/moby/buildkit/worker/base"
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -48,6 +51,23 @@ func (w *runwhpWorker) ResolveSourceMetadata(ctx context.Context, op *pb.SourceO
 		p = *opt.ImageOpt.Platform
 	}
 	return w.Worker.ResolveSourceMetadata(withPlatform(ctx, p), op, opt, sm, jobCtx)
+}
+
+// errFreeBSDRun is what a build gets for a RUN in a FreeBSD image: BuildKit
+// runs its steps here, on Linux. What only copies files can be built.
+var errFreeBSDRun = errors.New("this builder runs no FreeBSD programs: for RUN in a freebsd/amd64 image, build with 'runwhp build', or with DOCKER_BUILDKIT=0 set for 'docker build' without buildx")
+
+// ResolveOp is the OCI worker's, which would start a FreeBSD step's program
+// and fail with no more than "exec format error".
+func (w *runwhpWorker) ResolveOp(v solver.Vertex, s frontend.FrontendLLBBridge, sm *session.Manager, proxy worker.ProxyOpt) (solver.Op, error) {
+	if op, ok := v.Sys().(*pb.Op); ok && runsFreeBSD(op) {
+		return nil, errFreeBSDRun
+	}
+	return w.Worker.ResolveOp(v, s, sm, proxy)
+}
+
+func runsFreeBSD(op *pb.Op) bool {
+	return op.GetExec() != nil && op.GetPlatform().GetOS() == "freebsd"
 }
 
 // emulators are BuildKit's bundled emulators, buildkit-qemu-NAME, as its

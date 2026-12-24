@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/containerd/platforms"
+	"github.com/moby/buildkit/solver/pb"
 	"github.com/opencontainers/go-digest"
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -74,6 +75,24 @@ func TestPickImage(t *testing.T) {
 	}
 	if _, _, ok := pickImage([]ocispecs.Descriptor{att}); ok {
 		t.Error("an index of attestations alone gave an image")
+	}
+}
+
+// TestRunsFreeBSD: a RUN of a FreeBSD image is told from its other steps,
+// and from Linux's.
+func TestRunsFreeBSD(t *testing.T) {
+	exec, file := &pb.Op_Exec{Exec: &pb.ExecOp{}}, &pb.Op_File{File: &pb.FileOp{}}
+	bsd, linux := &pb.Platform{OS: "freebsd", Architecture: "amd64"}, &pb.Platform{OS: "linux", Architecture: "amd64"}
+	for i, c := range []struct {
+		op   *pb.Op
+		want bool
+	}{
+		{&pb.Op{Op: exec, Platform: bsd}, true}, {&pb.Op{Op: file, Platform: bsd}, false},
+		{&pb.Op{Op: exec, Platform: linux}, false}, {&pb.Op{Op: exec}, false},
+	} {
+		if got := runsFreeBSD(c.op); got != c.want {
+			t.Errorf("%d: %v", i, got)
+		}
 	}
 }
 

@@ -106,6 +106,18 @@ RUN false
 		}
 	})
 
+	t.Run("FreeBSD", func(t *testing.T) {
+		d.ok("load", "-i", freebsdArchive(t))
+		dir := buildDir(t, map[string]string{"Dockerfile": "FROM " + freebsdImage + " AS files\nCOPY f /f\nFROM files\nRUN true\n", "f": "f\n"})
+		d.dok("buildx", "build", "--platform", "freebsd/amd64", "--target", "files", "-t", "bx-bsd:1", dir)
+		if out := d.dok("image", "inspect", "-f", "{{.Os}} {{len .RootFS.Layers}}", "bx-bsd:1"); out != "freebsd 2\n" {
+			t.Errorf("the image: %q", out)
+		}
+		if r := d.docker1("buildx", "build", "--platform", "freebsd/amd64", dir); r.code == 0 || !strings.Contains(r.stderr, "DOCKER_BUILDKIT=0") {
+			t.Errorf("a RUN: %+v", r)
+		}
+	})
+
 	t.Run("local FROM", func(t *testing.T) {
 		// An image only runwhp's store has, built by runwhp's own builder.
 		base := buildDir(t, map[string]string{"Dockerfile": "FROM alpine:3.20\nRUN echo local > /base\n"})
