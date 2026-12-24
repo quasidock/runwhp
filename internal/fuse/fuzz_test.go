@@ -60,7 +60,14 @@ func FuzzServer(f *testing.F) {
 	f.Fuzz(func(t *testing.T, req []byte, room, split uint16) {
 		fs := newFuzzFS()
 		fs.aborted = true // a lock that waits is not served here
-		s := &Server{FS: fs, Logf: func(string, ...any) {}}
+		s := &Server{FS: fs, Logf: func(string, ...any) {}, FreeBSD: split%2 == 1}
+		check := func(flags uint32) {
+			if s.FreeBSD && flags&^(OAccMode|OCreat) != 0 {
+				t.Fatalf("a FreeBSD guest opened with %#x", flags)
+			}
+		}
+		fs.open = func(flags uint32) (uint64, error) { check(flags); return 7, nil }
+		fs.create = func(_ string, flags uint32) (Entry, uint64, error) { check(flags); return Entry{Node: 3}, 7, nil }
 		reply := make([]byte, room)
 		cut := min(int(split), len(reply))
 		s.Inline(req)

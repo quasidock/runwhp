@@ -75,6 +75,10 @@ const (
 // once, or the request that would release the lock may never be served.
 const OpSetlkw = opSetlkw
 
+// OpSetxattr is SETXATTR's, for a guest's side that sends one of its own,
+// such as ReplayXattr's.
+const OpSetxattr = opSetxattr
+
 // Opcode returns a FUSE request's opcode, or 0 if req is too short.
 func Opcode(req []byte) uint32 {
 	if len(req) < inHeaderLen {
@@ -82,6 +86,9 @@ func Opcode(req []byte) uint32 {
 	}
 	return le.Uint32(req[4:])
 }
+
+// Answered reports whether requests with opcode op get an answer.
+func Answered(op uint32) bool { return !replyless(op) }
 
 // replyless reports whether requests with opcode op get no reply.
 func replyless(op uint32) bool {

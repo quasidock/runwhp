@@ -42,6 +42,9 @@ const (
 //   - open files for the replayer without opening them, and answer SETATTR
 //     with the file's attributes as they are, setting nothing.
 //
+// What the replayer writes, as FreeBSD's does for watchers to see a write,
+// the server takes without giving it to the file system.
+//
 // Other requests of the replayer's are served as anyone's.
 //
 // An intent holds until the request that completes its change, or the next

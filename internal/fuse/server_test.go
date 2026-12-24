@@ -16,6 +16,8 @@ type fakeFS struct {
 	write   func(off int64, data []byte) (int, error)
 	readdir func(off uint64, plus bool, add func(DirEntry) bool) error
 	setattr func(in SetattrIn) (Attr, error)
+	open    func(flags uint32) (uint64, error)
+	create  func(name string, flags uint32) (Entry, uint64, error)
 }
 
 func (f *fakeFS) Lookup(c Context, parent uint64, name string) (Entry, error) {
@@ -56,8 +58,16 @@ func (f *fakeFS) Rename(c Context, parent uint64, name string, newParent uint64,
 func (f *fakeFS) Link(c Context, node, newParent uint64, newName string) (Entry, error) {
 	return Entry{}, ENOSYS
 }
-func (f *fakeFS) Open(c Context, node uint64, flags uint32) (uint64, error) { return 7, nil }
+func (f *fakeFS) Open(c Context, node uint64, flags uint32) (uint64, error) {
+	if f.open != nil {
+		return f.open(flags)
+	}
+	return 7, nil
+}
 func (f *fakeFS) Create(c Context, parent uint64, name string, flags, mode uint32) (Entry, uint64, error) {
+	if f.create != nil {
+		return f.create(name, flags)
+	}
 	return Entry{}, 0, ENOSYS
 }
 func (f *fakeFS) Read(c Context, node, fh uint64, off int64, buf []byte) (int, error) {

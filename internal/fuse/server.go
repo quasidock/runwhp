@@ -173,6 +173,9 @@ type Server struct {
 	// TimeGran is the granularity of the file system's times, in
 	// nanoseconds. Zero means 100, as NTFS and ReFS keep them.
 	TimeGran uint32
+	// FreeBSD says the guest's kernel is FreeBSD's, whose open flags are
+	// other numbers than Linux's: its O_CREAT is Linux's O_TRUNC.
+	FreeBSD bool
 	// Notes, when set, are notes ServeStream sends the guest unasked, each
 	// as a NoteRunwhp frame.
 	Notes <-chan []byte
@@ -258,6 +261,20 @@ func (s *Server) keepCacheFor(c Context, node uint64) uint32 {
 		return 0
 	}
 	return s.keepCache()
+}
+
+// openFlags are the flags of an OPEN or a CREATE as Linux has them. Of
+// FreeBSD's, its fusefs sends how the file is opened, reading and writing
+// numbered as on Linux, and O_CREAT with a CREATE, no more.
+func (s *Server) openFlags(op, flags uint32) uint32 {
+	if !s.FreeBSD {
+		return flags
+	}
+	flags &= OAccMode
+	if op == opCreate {
+		flags |= OCreat
+	}
+	return flags
 }
 
 func (s *Server) keepCache() uint32 {
@@ -497,7 +514,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		var err error
 		var openFlags uint32
 		if op == opOpen {
-			fh, err = s.FS.Open(c, node, flags)
+			fh, err = s.FS.Open(c, node, s.openFlags(op, flags))
 			if err == nil {
 				if kerr := s.killSuidgid(c, node, fh, inFlags&openKillSuidgid != 0); kerr != nil {
 					s.FS.Release(node, fh)
@@ -543,7 +560,7 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		if r.bad {
 			return nil, EINVAL
 		}
-		e, fh, err := s.FS.Create(c, node, name, flags, mode)
+		e, fh, err := s.FS.Create(c, node, name, s.openFlags(op, flags), mode)
 		if err != nil {
 			return nil, err
 		}
@@ -564,6 +581,11 @@ func (s *Server) handle(c Context, op uint32, node uint64, r *reader, room int) 
 		r.skip(8 + 4 + 4) // lock_owner, flags, padding
 		if r.bad || int(size) > len(r.b) {
 			return nil, EINVAL
+		}
+		if c.Replay {
+			w.u32(size)
+			w.u32(0)
+			return w.b, nil
 		}
 		if err := s.killSuidgid(c, node, fh, writeFlags&writeKillSuidgid != 0); err != nil {
 			return nil, err
