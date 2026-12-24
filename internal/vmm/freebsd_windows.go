@@ -401,16 +401,7 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	}
 	defer ln.Close()
 	var outputs sync.WaitGroup // stdout's and stderr's, while they are open
-	go func() {
-		seen := map[string]bool{}
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			g.stream(c, seen, &outputs)
-		}
-	}()
+	go g.streams(ln.Accept, &outputs)
 
 	booted := false
 	var mu sync.Mutex
@@ -535,8 +526,32 @@ func (g *freebsdGuest) bootDisk(init []byte) (*iso9660.Image, error) {
 	return iso9660.New("runwhp", files, time.Now())
 }
 
-// stream takes a connection init opened, for the stream it names.
-func (g *freebsdGuest) stream(c ctrllink.Conn, seen map[string]bool, outputs *sync.WaitGroup) {
+// streams takes the connections init opens, until there are no more. Each is
+// waited for by itself until it says what it is for: one that has yet to may
+// need the guest's only vCPU to, which is held here with a request in a slot
+// until the stream of the slot's session is there.
+func (g *freebsdGuest) streams(accept func() (ctrllink.Conn, error), outputs *sync.WaitGroup) {
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	first := func(name string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		was := seen[name]
+		seen[name] = true
+		return !was
+	}
+	for {
+		c, err := accept()
+		if err != nil {
+			return
+		}
+		go g.stream(c, first, outputs)
+	}
+}
+
+// stream takes a connection init opened, for the stream it names, if it is
+// the first for that.
+func (g *freebsdGuest) stream(c ctrllink.Conn, first func(name string) bool, outputs *sync.WaitGroup) {
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	r := bufio.NewReaderSize(c, 4096)
 	line, err := r.ReadSlice('\n')
@@ -545,12 +560,11 @@ func (g *freebsdGuest) stream(c ctrllink.Conn, seen map[string]bool, outputs *sy
 	if err == nil {
 		err = json.Unmarshal(line, &h)
 	}
-	if err != nil || seen[h.Stream] {
+	if err != nil || !first(h.Stream) {
 		g.logf("a stream that is not one wanted (%q): %v", line, err)
 		c.Close()
 		return
 	}
-	seen[h.Stream] = true
 	session := g.sessions[h.Stream]
 	if h.Stream == guestspec.PortControl || h.Stream == guestspec.PortStdin || session != nil {
 		g.mu.Lock()

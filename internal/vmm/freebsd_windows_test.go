@@ -3,12 +3,18 @@
 package vmm
 
 import (
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/ctrllink"
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/volume"
 )
@@ -110,4 +116,65 @@ func TestSlotsOf(t *testing.T) {
 			t.Errorf("%d sessions, %d vCPUs, %d MiB: %d slots, %d for host folders, %d volumes with some: %q", c.sessions, c.cpus, c.memory>>20, n, s, v, of)
 		}
 	}
+}
+
+// pipeConn is a connection of the control link's in a test.
+type pipeConn struct{ net.Conn }
+
+func (c pipeConn) CloseWrite() error { return c.Close() }
+
+// openedSession is a session that says when it has its stream.
+type openedSession chan struct{}
+
+func (s openedSession) ServeSlot(req, reply []byte) (uint32, bool) { return 0, false }
+func (s openedSession) serve(io.ReadWriter, func(string, ...any))  { close(s) }
+func (s openedSession) close(func(string, ...any))                 {}
+
+// lineWriter hands on what is written to it.
+type lineWriter chan string
+
+func (w lineWriter) Write(p []byte) (int, error) {
+	w <- string(p)
+	return len(p), nil
+}
+
+// TestStreamsApart opens a stream that does not say what it is for before the
+// next has been taken, as init does when it is held up between the two with
+// the guest's only vCPU: both are taken, but a second of one name is not.
+func TestStreamsApart(t *testing.T) {
+	shares, stdout := make(openedSession), make(lineWriter, 1)
+	g := &freebsdGuest{sessions: map[string]freebsdSession{guestspec.StreamShares: shares}, stdout: stdout, logf: t.Logf}
+	conns := make(chan ctrllink.Conn, 3)
+	var outputs sync.WaitGroup
+	go g.streams(func() (ctrllink.Conn, error) {
+		if c, ok := <-conns; ok {
+			return c, nil
+		}
+		return nil, net.ErrClosed
+	}, &outputs)
+	open := func() net.Conn {
+		guest, host := net.Pipe()
+		t.Cleanup(func() { guest.Close() })
+		conns <- pipeConn{host}
+		return guest
+	}
+	out := open()
+	go fmt.Fprintf(open(), "{\"stream\":%q}\n", guestspec.StreamShares)
+	select {
+	case <-shares:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the host folders' stream waits for the one before it")
+	}
+	fmt.Fprintf(out, "{\"stream\":%q}\nready\n", guestspec.PortStdout)
+	if got := <-stdout; got != "ready\n" {
+		t.Errorf("the output is %q", got)
+	}
+	out.Close()
+	again := open()
+	fmt.Fprintf(again, "{\"stream\":%q}\n", guestspec.PortStdout)
+	if _, err := again.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("a second stream for the output: %v, want it closed", err)
+	}
+	close(conns)
+	outputs.Wait()
 }
