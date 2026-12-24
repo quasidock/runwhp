@@ -332,13 +332,15 @@
   found why guests of 16 vCPUs that boot at once stood still for a minute
   and more, and fixed it; whether these were the same is not known. None of
   4,593 starts beside two busy guests took over 10 s.
-- A container of many vCPUs starts slowly while others, or any programs,
-  keep every processor of the host busy: one of 16 takes about 11 s beside
-  20 busy vCPUs, and one of one vCPU 2, where they take 0.3 and 0.2 on an
-  idle host. With the busy vCPUs' threads one step below normal priority, it
-  takes 0.3 s there too, so Windows seems to start a vCPU from threads of a
-  lower priority than theirs. runwhp leaves the priorities alone: lowered,
-  containers would wait whenever the user's own programs keep the host busy.
+- A container of many vCPUs starts slowly while programs of Windows's own
+  keep every processor of the host busy: one of 16 takes about 7 s beside 20
+  busy threads, and one of one vCPU 1.4, where they take 0.3 and 0.2 on an
+  idle host. Beside busy containers they no longer do, since those give way,
+  their vCPUs' threads one step below normal priority; but then containers
+  wait whenever the user's own programs keep the host busy, and one that
+  gets less than half a processor so competes as an equal for half a second
+  in every one and a half. `RUNWHP_CPU_PRIORITY=normal` turns it off. A
+  container is found busy up to 1.5 s after it begins to be.
 - The runwhp of a container in the background watches its guest for as long
   as it runs, and writes down where everything stood when a vCPU, a disk or
   a bind mount is stuck, or the host gives it no processor; see
@@ -877,8 +879,41 @@
   - nerdctl's `--platform` is left as it was: linux/amd64 only.
 - FreeBSD containers:
   - What they do not take yet, or cannot, is refused by name; the README
-    lists it. Host folders, user-defined networks, the Engine API and
-    compose are the ones to do next. nerdctl with FreeBSD images is untried.
+    lists it. `build`, `diff` and `commit`, networks joined while one runs,
+    and a volume for several at once are the ones to do next. nerdctl with
+    FreeBSD images is untried.
+  - Each request for a host folder takes about 0.5 ms, of which the host's
+    server has 0.1: the rest is its way through FreeBSD's fusefs, init and a
+    network device, with a sleeping thread to wake at each. FreeBSD reads no
+    attributes with a directory's names, and asks for each. 2,000 files are
+    unpacked in 8.6 s, against 4.2 in a Linux container, read in 4.2 s
+    against 0.45, and listed with `ls -lR` in 0.95 s against 0.06, or 0.1
+    once the guest has their attributes; 200 MB are written in 1.9 s against
+    0.3. Requests through shared memory, as shared volumes' go, would be the
+    way.
+  - A file a program in the container has open, and has read, cannot be
+    replaced by a rename on the host until the program closes it, as Windows
+    refuses that for any open file. One that is only watched can, a tenth of
+    a second after it was opened.
+  - A host file a container's program has open and then closed is opened
+    anew if another process, which inherited it, goes on using it. If the
+    host has replaced or removed the file meanwhile, that process gets
+    `ESTALE`, where on Linux it goes on with the old one.
+  - The host's changes are replayed for the container's watchers whenever
+    one of its processes has a kqueue, though it may be for its connections
+    alone, as a web server's is: runwhp does not look at what a kqueue
+    watches, which FreeBSD 15 can list. That costs a few requests a change.
+  - A program sees its children stopped as `pause` stops the container, if
+    it asks to, and a process that is waiting for its disk stops only once
+    it has it.
+  - DNS on a user-defined network is asked at the network's gateway, which
+    `/etc/resolv.conf` names, not at 127.0.0.11. `netstat -r` in a container
+    leaves the default route out, as a jail may not see it.
+  - A volume that `volume create`, or a compose, made for nobody in
+    particular is FreeBSD's from its first FreeBSD container on, though its
+    options do not say so; nothing makes it Linux's again.
+  - `export` needs FreeBSD's nullfs module, in runwhp's artifact from
+    15.2-2 on, as host folders need it and fusefs.
   - The kernel is 15.2-RELEASE's, with none of the security patches issued
     for it since: a new build of runwhp's artifact has to bring them, and
     `freebsd-update` in a container does not touch it. Images of 14.3 and
@@ -906,8 +941,9 @@
     once, of 4 vCPUs, take 2.7 s against 0.8 of Linux, 24 take 8.7 against
     2.2, and 24 of 16 vCPUs 30 against 8. One alone takes 0.3 s.
   - One started beside containers that keep all the host's processors busy
-    takes 32 to 42 s, where a Linux container takes 4: see below on starts
-    beside busy vCPUs, whose cure would be this one's too, at 0.5 s.
+    takes 0.55 s, as those give way. Beside programs of Windows's own that
+    do, it was not measured, and may take the half a minute it took beside
+    containers before.
 - An image tagged, loaded or imported has no registry digest, as with
   Docker; one loaded or imported without a name is listed as
   `<none>:<none>` and `image prune` removes it unless a container uses

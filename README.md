@@ -35,7 +35,8 @@ pruned as Docker's can, and images tagged, imported, and saved to and
 loaded from archives Docker takes, with the same IDs. Images of other
 platforms than the host's, arm64, arm, riscv64, ppc64le and s390x, run,
 pull and build under QEMU, as on Docker Desktop, and 386 natively. FreeBSD
-images run on FreeBSD's own kernel, with less around them so far. A
+images run on FreeBSD's own kernel, with the host's folders, on networks
+with Linux containers and in one compose project with them. A
 container's files
 can be copied in and out, running or stopped, exported, listed as its
 changes and committed to an image, and a container paused. Images are
@@ -723,6 +724,20 @@ than they are also narrows the container's cgroup to as many vCPUs, and a
 larger one lets them run on any CPU of it, keeping the VM's count until
 the container starts again. A container on another's network shares its
 guest, and its CPU set is refused.
+
+**Busy containers.** A container that keeps about one of the host's CPUs
+busy for half a second gives way to others: Windows runs its vCPUs one
+priority step below the usual, until they are no longer busy. So another
+container, or a program, starts at once beside it: beside 16 busy vCPUs a
+container takes 0.25 s, where it took 2 to 4 s, and a FreeBSD one 0.55 s
+rather than half a minute. A container alone on the machine is as fast as
+ever. The cost is that programs of Windows's own go first: a build in a
+container gets less of the machine while a native one uses every CPU. It is
+slowed down, not starved, as one left with less than half a CPU for a second
+has its usual priority again for a while. Containers that are starting, and
+those whose volume others use through them, never give way. Set
+`RUNWHP_CPU_PRIORITY=normal` where a container is started to have it compete
+with everything as an equal.
 
 **Changing them.** `update --cpus`, `update --cpuset-cpus` and `update --pids-limit` change a running or
 paused container at once, and `update --memory` one whose guest grows, on
@@ -2141,28 +2156,46 @@ FreeBSD 15.2's own kernel. This is newer than the rest, and does less.
 
 ```powershell
 .\out\runwhp.exe run -it --platform freebsd/amd64 ghcr.io/freebsd/freebsd-notoolchain:15.2 sh
+.\out\runwhp.exe run --rm -v ${PWD}:/src -w /src --platform freebsd/amd64 ghcr.io/freebsd/freebsd-toolchain:15.2 make
 .\out\runwhp.exe run -d --name db -v pgdata:/var/db -p 5432:5432 --platform freebsd/amd64 my/freebsd-postgres
 .\out\runwhp.exe exec -it db sh
 ```
 
 `--platform` is needed only to pull: an image that is there runs without it.
+In a compose.yaml it is a service's `platform: freebsd/amd64`, beside Linux
+services or not.
 
 - **What works** is a container's whole life: its streams, terminal and exit
   codes, `-u`, `-w`, `-e`, `--group-add` and the hostname options, `run -d`,
   `logs`, `attach`, `exec`, healthchecks, `stop`, `kill`, `start`, `restart`,
-  restart policies and runwhp's daemon, `stats`, `ps`, `inspect` and events;
-  the default network, with DNS, ping, `--add-host` and `-p`, or `--network
-  none`; `--tmpfs`; named volumes; `-m`, whole CPUs in `--cpus`, and
-  `--cpuset-cpus`. The images are listed, tagged, saved, loaded, pushed and
-  removed as others are.
-- **What does not** is refused, by name, rather than ignored: host folders,
-  sockets and pipes, user-defined networks, `--network host` and
-  `container:NAME`, `--privileged`, `--cap-add` and `--cap-drop`,
-  `--security-opt`, `--read-only`, `--sysctl`, `--ulimit`, `--pids-limit`,
-  `--shm-size`, `--init`, `--storage-opt`, `--volumes-from`, and a fraction
-  of a CPU; `cp`, `diff`, `commit`, `export`, `top`, `pause`, `update` and
-  `build`; and making one through the Engine API or compose, which show, stop
-  and remove those there are.
+  restart policies and runwhp's daemon, `stats`, `top`, `ps`, `inspect` and
+  events; the default network and user-defined ones, with DNS, aliases,
+  links, IPv6, ping, `--add-host` and `-p`, or `--network none`; the host's
+  folders and files; `--tmpfs`; named volumes; `-m`, whole CPUs in `--cpus`,
+  and `--cpuset-cpus`; `--read-only`, and `--ulimit`, but for the limits
+  Linux alone has; `cp` and `export`, `pause`, and `update`. The Engine API
+  and compose make them as they make Linux ones. The images are listed,
+  tagged, saved, loaded, pushed and removed as others are.
+- **What does not** is refused, by name, rather than ignored: the host's
+  sockets and pipes, `--network host` and `container:NAME`, joining or
+  leaving a network while it runs, `--privileged`, `--cap-add` and
+  `--cap-drop`, `--security-opt`, `--sysctl`, `--pids-limit`, `--shm-size`,
+  `--storage-opt`, `--volumes-from`, a volume two containers have at once,
+  and a fraction of a CPU; and `diff`, `commit` and `build`.
+- **Host folders** (`-v HOSTPATH:PATH`, compose's `configs` and `secrets`,
+  and volumes that are host folders) are as a Linux container's are: a
+  folder or a file, read-only or not, whose files without an owner of their
+  own are the container's user's. What a Windows program changes wakes the
+  container's watchers, kqueue's and inotify's, about 25 ms on. Each request
+  takes about 0.4 ms more than in a Linux container, so work on many small
+  files is slower there: `tar -x` takes twice as long, and reading 2,000
+  files 4 s.
+- **`--init`** changes nothing, as there is nothing left for it to do: a
+  process in a jail is not PID 1, so signals act on it as on any, and
+  runwhp's init reaps what is left behind.
+- **`pause`** stops the container's processes by a signal, SIGSTOP, as
+  FreeBSD has no freezer: a program that watches its children for that sees
+  it.
 - **Memory** is 2 GiB without `-m`, as the guest can neither grow nor give
   back what it once used. The host gives only what the guest touches: an idle
   container commits about 185 MiB.
@@ -2174,7 +2207,9 @@ FreeBSD 15.2's own kernel. This is newer than the rest, and does less.
 - **Volumes** of FreeBSD containers have FreeBSD's file system, so Linux
   containers cannot use them, nor FreeBSD's a Linux volume. `-v NAME:/path`
   makes one, and so does `runwhp volume create -o type=ufs [-o size=SIZE]
-  NAME`. One container has a volume at a time. A file a program has synced
+  NAME`. One made without saying, by `volume create NAME` or by compose, is
+  the system's whose container uses it first. One container has a volume at
+  a time. A file a program has synced
   is there after runwhp or the container is killed; if Windows itself stops,
   about the last second may be lost, as FreeBSD's UFS never has its disk
   flush, and runwhp does so a second after a write.
@@ -2188,7 +2223,10 @@ How it works: FreeBSD has no drivers for virtio-fs, vsock or virtio-mem, and
 its virtio console loses input when it is behind. So the container's root is
 a disk, on which its writes go to a file of their own, and streams, `exec`
 and control messages are TCP connections over a second network device, which
-stays with init and ends in a small network stack in runwhp. Init, for
+stays with init and ends in a small network stack in runwhp. Another such
+connection carries the requests for the host's folders: FreeBSD's fusefs
+hands them to init, init passes them to the server Linux guests have, and
+nullfs shows each folder where the container has it. Init, for
 FreeBSD, is [`guest/init-freebsd`](guest/init-freebsd).
 
 ### Building images
@@ -2938,8 +2976,9 @@ bzImage.
 
 A FreeBSD container's guest boots the GENERIC kernel of FreeBSD 15.2 as its
 release has it, byte for byte, tuned by the settings it is started with
-alone. runwhp uses the release's `/rescue` program too, to make and check file
-systems. Both come from `ghcr.io/quasidock/runwhp-freebsd`, pinned by digest
+alone. runwhp uses two of its modules too, fusefs and nullfs, for the host's
+folders, and the release's `/rescue` program, to make and check file
+systems. All come from `ghcr.io/quasidock/runwhp-freebsd`, pinned by digest
 in [`internal/kernel/pin.go`](internal/kernel/pin.go) as runwhp's own kernel
 is, 52 MB unpacked, which the first FreeBSD container fetches: FreeBSD's
 own server drops a release as it goes out of support.
@@ -3257,7 +3296,8 @@ night.
 | [`internal/passwd`](internal/passwd) | User and group resolution |
 | [`internal/ctrllink`](internal/ctrllink), [`internal/iso9660`](internal/iso9660), [`internal/bsdroot`](internal/bsdroot), [`internal/ufs`](internal/ufs) | For FreeBSD's guests: the network link that carries streams and messages, a writer of the disk they boot from, the names of images' roots, and what runwhp reads and sets in a UFS file system. Build on any OS |
 | [`internal/guestproc`](internal/guestproc) | What the guests' inits share: starting and reaping processes, their streams and terminals, exec's server, `/etc/hosts` and the clock. Builds on Linux and FreeBSD |
-| [`guest/init-freebsd`](guest/init-freebsd) | `runwhp-init-freebsd`, PID 1 in a FreeBSD container's guest: its root and volumes, its jails and devices, its network, its process and exec's, and the unpacking of an image's layers |
+| [`internal/guestfiles`](internal/guestfiles), [`internal/replay`](internal/replay) | More of it: the server of a container's files behind `cp`, `export`, `diff` and `commit`, and what makes a host change once more for the container's watchers. Build on Linux and FreeBSD |
+| [`guest/init-freebsd`](guest/init-freebsd) | `runwhp-init-freebsd`, PID 1 in a FreeBSD container's guest: its root and volumes, the host's folders, its jails and devices, its networks, its process and exec's, and the unpacking of an image's layers |
 | [`freebsd`](freebsd) | The FreeBSD release whose kernel runwhp boots, and what fetches it |
 | [`guest/buildkitd`](guest/buildkitd) | `runwhp-buildkitd`, BuildKit's daemon as the Engine API's builder runs it, a module of its own: the OCI worker, its gRPC and sessions over vsock, the moby exporter that loads images into runwhp's store, and runwhp's store as BuildKit's image store, through the API |
 | [`guest/init`](guest/init) | `runwhp-init`, PID 1 in the guest: the container's root, its init layer, mounts and cgroup, its process and exec's, the sockets that reach the host's pipes, the server of its files, written and read as go-archive does, and of image layers' files a guest booted for save runs, the replayer of changes made elsewhere, the breakers that recall what the container caches of its shared volumes, a shared volume's server, and the member init of a container that shares another's network, which that one's init starts |

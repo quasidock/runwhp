@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 61** (2026-12-24): FreeBSD containers, part two. They have the
+  host's folders and files, networks with Linux containers, names, aliases
+  and IPv6 among them, and are made by Docker's CLI, Docker Compose and
+  runwhp's compose, so that one project has services of both systems. A
+  host change wakes their watchers, kqueue's and inotify's, in 25 ms. `cp`
+  and `export`, `--ulimit`, `--read-only`, `top`, `pause` and `update`
+  work; `diff`, `commit` and `build` do not yet. And a container that keeps
+  the host busy gives way to others: beside 16 busy vCPUs a container starts
+  in 0.25 s, where it took 2 to 4, and a FreeBSD one in 0.55, where it took
+  half a minute.
+  See [Iteration 61 results](#iteration-61-results).
 - **Iteration 60** (2026-12-24): FreeBSD containers. `runwhp run --platform
   freebsd/amd64 ghcr.io/freebsd/freebsd-runtime:15.2 sh` runs FreeBSD's
   images, each container in a guest on FreeBSD 15.2's own kernel, as its
@@ -5832,6 +5843,101 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 61 results
+
+Iteration 61 went on with FreeBSD containers, as the user chose, over release
+and install, images and registries, and busy hosts and the daemon. Of what
+was left the user chose events for host changes and the common options, over
+networks joined while a container runs, and `diff`, `commit` and `build`;
+that host folders be right first and fast later; and, a question open since
+iteration 59, that a busy container give way by default.
+
+- **Host folders.** FreeBSD has no virtio-fs. Its fusefs has a program serve a
+  file system: init passes the kernel's requests on, over a stream of the
+  control link, to the server Linux guests have, and nullfs shows each
+  folder or file where the container has it. Both are modules of FreeBSD's
+  kernel, which runwhp's artifact has from revision 2 on.
+- **Host changes** are made again in the guest by a process of init's, by the
+  rules Linux's init has, which are a package of both now.
+- **Networks.** The host's side had all it takes. Init sets up every network's
+  interface, with IPv6 where the network has it.
+- **Files.** The server behind `cp` and `export` is a package of both inits
+  too. On FreeBSD a process with the container's root for its own answers
+  each request.
+- **Options and commands.** Limits are set by a helper in the process's own
+  place, `pause` stops the jail's processes by a signal, `update --cpus`
+  narrows the jail's processors, and `--init` has nothing left to do.
+- **Docker's tools.** An image's root is made by a runwhp of its own, once
+  for all who wait for it. A volume made for nobody in particular, as compose
+  makes them, takes the file system of its first container's system.
+- **Priority.** A guest that keeps a processor busy for half a second has its
+  vCPUs' threads run one step lower, all together, until it no longer does.
+  `RUNWHP_CPU_PRIORITY=normal` turns it off.
+- **Found, and fixed, on the way,** all in how FreeBSD's fusefs differs from
+  Linux's; [findings](findings.md) has the reasons:
+  - An edit on the host that kept a file's size was never seen.
+  - Appending to a file failed, unless something else had it open to read.
+  - After a host change, a file a program had open could not be read.
+  - A file a program merely watched could not be replaced on the host, as
+    editors do when they save.
+  - Reading a file changed its access time on the host.
+- **Found, and left:** host folders are slower than a Linux container's, by
+  about 0.4 ms a request. That is in [gaps](gaps.md), with where it goes.
+- **Tests.** The open flags, against a file of the host's too, what a FreeBSD
+  guest may keep cached, handles closed and opened again, from several
+  threads, the choice to give way, over loads given it, a volume's change of
+  system, and each refusal in unit tests; the file server's on Linux and
+  FreeBSD; the fuzz targets of the host's folders, with FreeBSD's ways; and
+  TestFreeBSDBinds, Watch, UserNetwork, Files, Options, Docker and Compose in
+  the e2e suite.
+
+Checks; the numbers are in `out/bench/i61/results.txt`:
+- Linux containers, against iteration 60's build: `run --rm` 115.4 ms against
+  114.6 (medians of 60; means 115.4 and 115.3), and `exec` 24.9 against 24.7
+  (of 100), for 1 ms either way: met. Files in bind mounts are as before.
+- FreeBSD's `run --rm` takes 312.7 ms against 309.4 (of 60), for 5 more at
+  most, and 333.1 with a host folder, for 50 more: met.
+- 200 MB go through a host folder and back, and between two containers by
+  name, byte for byte, the latter at 169 MB/s to a FreeBSD container and 180
+  to a Linux one, their checksums made meanwhile, for 100: met.
+- A host change reaches a watcher in 24.5 ms with inotify and 24.1 with
+  kqueue (of 30), against 23.6 in a Linux container, for 100: met.
+- Beside 16 busy vCPUs a Linux container of 4 starts in 0.23 to 0.27 s and a
+  FreeBSD one in 0.50 to 0.57, for 0.5 and 1: met.
+- `go build` in a container alone on the host takes 8.46 s and 8.44 without
+  giving way: met. An idle container's runwhp uses 307 ms of a processor in
+  30 s against 288, six of each, whose ranges overlap: met.
+- Host folders were to be measured, not to be fast. In a FreeBSD container
+  and a Linux one: `tar -x` of 2,000 files 8.6 s and 4.2, `ls -lR` of them
+  0.95 s and 0.06, reading them 4.2 s and 0.45, writing 200 MB 1.9 s and 0.3.
+- The fuzz targets this iteration changed or reaches, FuzzOps, FuzzServer and
+  FuzzStream, ran a minute each with nothing found.
+
+The matrix ran clean three times in a row on the final code (m61-2 to
+m61-4), each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel,
+and nerdctl in each: 419 tests passed and 2 skipped with runwhp's kernel, 393
+and 28 with WSL's, where FreeBSD's tests have nothing to do, and nerdctl's 7
+every time. The run before failed in two of the four, in TestFreeBSDUserNetwork
+alone: of two networks that two containers share, the first that knows a name
+answers for it, as with Docker, and the test asked for an IPv6 address
+whichever that was. It asks on the network that has IPv6 now.
+
+Runs took 481 to 526 s by default, 448 to 525 s with one vCPU, 593 to 656 s
+with 16 and 467 to 499 s with WSL's kernel, against iteration 60's 419 to
+463, 437 to 454, 525 to 558 and 462 to 480. Most of it is the new tests, which
+wait for memory with the others. But with WSL's kernel, which runs none of
+them, the same 393 tests add up to about 6 % more too (medians of three; the
+fastest run is level with iteration 60's). Why is not known: the tests that
+were slower showed no steady difference with `RUNWHP_CPU_PRIORITY=normal`,
+but for TestCPUBindConcurrent, 3.35 s against 2.7 beside other tests and the
+same alone.
+
+The matrix had the files of the FreeBSD artifact's revision 2 from a folder,
+through `RUNWHP_FREEBSD`. GitHub publishes it, as 15.2-2, once this is on main,
+and runwhp still fetches 15.2-1, which has no modules: until it is pinned to
+the new one, FreeBSD containers have host folders and `export` with that
+setting alone.
 
 ## Iteration 60 results
 

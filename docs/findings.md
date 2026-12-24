@@ -2558,6 +2558,39 @@
   environment: it has to be set in the jail.
 - **FreeBSD's virtio console loses input:** its driver ignores a full
   buffer. It cannot carry a stream.
+- **FreeBSD's kernel loads modules though no loader started it:** without a
+  loader's metadata it links them against its own dynamic symbols. fusefs
+  and nullfs take 12 ms. nullfs mounts single files too, since 14.
+- **FreeBSD's fusefs differs from Linux's in what a server must know.** Its
+  `O_CREAT`, 0x200, is Linux's `O_TRUNC`: a server that reads its flags as
+  Linux's empties a file it means to open. The mount option `linux_errnos`
+  has the kernel translate errors, but not flags. It does not drop a file's
+  cached pages as its time changes, so an edit that keeps the size is never
+  seen unless an open's reply leaves `FOPEN_KEEP_CACHE` out. It reads the
+  page it writes in part through a handle opened for writing alone. It
+  writes access times back, a SETATTR for each file read, unless mounted
+  `noatime`. It names the asking process in a request, not the thread.
+- **fusefs keeps a program's file handle after the program has closed the
+  file,** until nothing has the file open, and has processes without a
+  handle of their own use any there is that fits. A handle that stands for
+  nothing, as the one that replays a change had, then breaks another
+  process's reads. Its FLUSH, sent at each close, is the one sign of a close.
+- **Windows refuses to rename a file over one that is open,** even with
+  every sharing allowed, on NTFS as on ReFS, though `ReplaceFile` does it. A
+  kqueue watcher keeps each file open, so an editor could not save. The
+  host's handle is closed a moment after an open that is not followed by a
+  read, and opened again, by name and checked by its ID, if it is needed.
+- **On FreeBSD a truncate is no write to a watcher:** it raises
+  `NOTE_ATTRIB` and `IN_ATTRIB`. Only a write of at least a byte raises
+  `NOTE_WRITE` and `IN_MODIFY`. Both reach watchers through nullfs, whose
+  vnodes hand them to those below.
+- **ext4 counts its mounts in 16 bits:** a volume mounted 65,536 times has a
+  count of 0. Its last mount's time, 0 only if there was none, tells a
+  volume nobody has used.
+- **A guest's vCPUs best give way all together.** One of them lowered alone
+  can hold a lock another, at the usual priority, spins for. And a guest
+  that gives way and gets nothing uses little, so it looks idle: that it
+  then has its usual priority back is what keeps it from starving.
 - **A jail in a jail keeps a network out of its reach:** the outer has a
   network stack of its own, and the inner, with `ip4=inherit` and
   `ip6=inherit`, uses it but may not change it.
