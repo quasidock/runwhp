@@ -13,6 +13,10 @@ import (
 const (
 	// KindDisk is runwhp's own: a disk image in the store. It has no type.
 	KindDisk = ""
+	// KindUFS is type=ufs: a disk image in the store too, but with FreeBSD's
+	// file system, for FreeBSD containers. The guest of the first container
+	// that uses it makes the file system.
+	KindUFS = "ufs"
 	// KindBind is type=none,o=bind,device=PATH: the host folder PATH.
 	KindBind = "bind"
 	// KindTmpfs is type=tmpfs,device=tmpfs: memory, which a guest of the

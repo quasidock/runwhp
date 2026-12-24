@@ -1,11 +1,8 @@
+//go:build windows
+
 package volume
 
 import "fmt"
-
-// KindUFS is type=ufs: a disk image in the store, as KindDisk is, but with
-// FreeBSD's file system, for FreeBSD containers. The guest of the first
-// container that uses it makes the file system.
-const KindUFS = "ufs"
 
 // WrongSystem is why a container cannot have volume v: a FreeBSD container
 // needs one with UFS, and a Linux container one without.
