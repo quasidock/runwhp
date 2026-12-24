@@ -81,7 +81,7 @@ func unmountAll() {
 // host asks for.
 func prepareDisks(spec *guestspec.Spec, devs map[string]string) error {
 	b := spec.FreeBSD
-	if b == nil || len(b.Format)+len(b.Check) == 0 {
+	if b == nil || len(b.Format)+len(b.Check)+len(b.Trim) == 0 {
 		return nil
 	}
 	dev := devs[guestspec.RescueSerial]
@@ -98,8 +98,9 @@ func prepareDisks(spec *guestspec.Spec, devs map[string]string) error {
 		// are then written at once, which costs little where the disk is
 		// the host's memory, and nothing for a root that is thrown away,
 		// which is mounted async. One inode for 32 KiB, 2 million in 64 GiB:
-		// fsck_ffs reads them all after the machine was stopped.
-		err := rescue("newfs", "-u", "-n", "-i", "32768", devs[s])
+		// fsck_ffs reads them all after the machine was stopped. With -t the
+		// disk is told what is freed, for the host to have the space back.
+		err := rescue("newfs", "-u", "-n", "-t", "-i", "32768", devs[s])
 		if err == nil {
 			err = initInodes(devs[s])
 		}
@@ -115,7 +116,12 @@ func prepareDisks(spec *guestspec.Spec, devs map[string]string) error {
 			}
 		}
 	}
-	debugf("disks made: %v, checked: %v", b.Format, b.Check)
+	for _, s := range b.Trim {
+		if err := rescue("tunefs", "-t", "enable", devs[s]); err != nil {
+			logf("disk %s keeps the space of what is deleted: %v", s, err)
+		}
+	}
+	debugf("disks made: %v, checked: %v, to trim: %v", b.Format, b.Check, b.Trim)
 	return nil
 }
 

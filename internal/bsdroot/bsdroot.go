@@ -28,8 +28,9 @@ const (
 	// takes what is written.
 	Size = 64 << 30
 	// format goes into a root's name: raised when what init makes of the
-	// same layers changes.
-	format = 5
+	// same layers changes. Containers kept since an older one lie over the
+	// root they were made with, which their layers name.
+	format = 6
 
 	suffix = ".ufs"
 	// overSuffix is that of a root over another, a disk.Overlay whose

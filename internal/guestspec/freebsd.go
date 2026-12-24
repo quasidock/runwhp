@@ -64,8 +64,11 @@ const ServeBase = "base"
 type FreeBSD struct {
 	// Format are the serials of disks to make a file system on, and Check
 	// those of disks whose file system was not unmounted, to check first.
+	// Trim are those of disks whose file system is to tell the disk what it
+	// frees from now on, as new ones do.
 	Format []string `json:"format,omitempty"`
 	Check  []string `json:"check,omitempty"`
+	Trim   []string `json:"trim,omitempty"`
 	// Now is the host's time as the guest boots, in nanoseconds since the
 	// epoch: the kernel knows no clock but what it is told, and a container
 	// without Spec.ClockSync is told once.

@@ -353,7 +353,7 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	if err != nil {
 		return none, fmt.Errorf("reading FreeBSD's guest init program: %w", err)
 	}
-	if n := g.spec.FreeBSD; n != nil && len(n.Format)+len(n.Check) > 0 {
+	if n := g.spec.FreeBSD; n != nil && len(n.Format)+len(n.Check)+len(n.Trim) > 0 {
 		d, err := rescueDisk(g.files.Rescue)
 		if err != nil {
 			return none, fmt.Errorf("FreeBSD's rescue program: %w", err)
@@ -906,10 +906,8 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		g.sessions[guestspec.StreamShares] = shares
 	}
 	// As for a Linux guest, only a kept layer is flushed to the host's disk.
-	rootDisk := &virtio.Blk{File: overlay, Sectors: uint64(overlay.Size()) / 512, Serial: guestspec.RootSerial}
-	if keep {
-		rootDisk.File = flushed(overlay, "the container's writable layer", &closers, logf)
-	}
+	rootDisk := &virtio.Blk{File: flushed(overlay, !keep, "the container's writable layer", &closers, logf), Sectors: uint64(overlay.Size()) / 512,
+		Discard: true, Serial: guestspec.RootSerial}
 	blks := []*virtio.Blk{rootDisk}
 	g.disks = append(g.disks, rootDisk, &virtio.Blk{File: disk.Reading(base), Sectors: bsdroot.Size / 512, ReadOnly: true, Serial: guestspec.BaseSerial})
 	g.disks = append(g.disks, extra...)
@@ -1066,10 +1064,14 @@ func openExtraRoots(ctx context.Context, root string, cfg *container.Config, pol
 }
 
 // flushed is d, called name, flushing itself, for the last time as the guest
-// has ended.
-func flushed(d disk.Backing, name string, closers *[]func(), logf func(string, ...any)) *disk.Behind {
+// has ended, and giving back what the guest frees; or if it is scratch, only
+// that.
+func flushed(d disk.Backing, scratch bool, name string, closers *[]func(), logf func(string, ...any)) *disk.Behind {
 	failed := func(err error) { logf("flushing %s: %v", name, err) }
 	b := disk.NewBehind(d, freebsdFlush, failed)
+	if scratch {
+		b = disk.NewScratchBehind(d, freebsdFlush, failed)
+	}
 	*closers = append(*closers, func() {
 		if err := b.Close(); err != nil {
 			failed(err)
@@ -1143,8 +1145,13 @@ func openFreeBSDVolume(root, id string, u container.Volume, i int, todo *guestsp
 		todo.Format = append(todo.Format, serial)
 	case err != nil:
 		return nil, "", fmt.Errorf("volume %s: %w", v.Name, err)
-	case !clean:
-		todo.Check = append(todo.Check, serial)
+	default:
+		if !clean {
+			todo.Check = append(todo.Check, serial)
+		}
+		if trims, err := ufs.Trims(f); err == nil && !trims {
+			todo.Trim = append(todo.Trim, serial) // one from before runwhp had them do so
+		}
 	}
-	return &virtio.Blk{File: flushed(f, "volume "+v.Name, closers, logf), Sectors: uint64(size) / 512, Serial: serial}, v.Name, nil
+	return &virtio.Blk{File: flushed(f, false, "volume "+v.Name, closers, logf), Sectors: uint64(size) / 512, Discard: true, Serial: serial}, v.Name, nil
 }

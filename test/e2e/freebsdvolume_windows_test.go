@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/disk"
 	"github.com/quasidock/runwhp/internal/volume"
 )
 
@@ -173,6 +175,51 @@ func TestFreeBSDVolumeCreated(t *testing.T) {
 	}
 	cli(t, "stop", "-t", "0", used)
 	expect(t, run(t, "-v", own+":/data", img, "cat", "/data/f"), "mine\n", 0)
+}
+
+// TestFreeBSDTrim has what a container deletes give its space back to the
+// host, in a volume and in a kept container's own files, soon after, and as
+// it runs.
+func TestFreeBSDTrim(t *testing.T) {
+	parallel(t)
+	img := freebsd(t, 1)
+	v, name := newVolume(t), newName(t)
+	const write = "mkdir $1/d; for i in $(jot 60); do dd if=/dev/random of=$1/d/$i bs=1m count=1 2>/dev/null; done; echo keep > $1/keep; sync"
+	detached(t, "--name", name, "-v", v+":/data", img, "sh", "-c", "for d in /data /var; do set -- $d; "+write+"; done; echo up; exec sleep 600")
+	waitLogLong(t, name, "up", freebsdStart)
+	vol, err := volume.Open(storeDir(t)).Get(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := container.Open(storeDir(t)).Resolve(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := func() (inVolume, inLayer int64) {
+		t.Helper()
+		a, err := vol.OnDisk()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := disk.Allocated(c.RW())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a >> 20, b >> 20
+	}
+	waitFor(t, 20*time.Second, func() bool { a, b := took(); return a >= 60 && b >= 60 })
+	expect(t, execIn(t, name, "sh", "-c", "find /data/d /var/d -type f -delete; sync"), "", 0)
+	waitFor(t, 20*time.Second, func() bool { a, b := took(); return a < 20 && b < 20 })
+	if a, b := took(); a >= 20 || b >= 20 {
+		t.Errorf("after 60 MiB were deleted of each, the volume has %d MiB and the container %d", a, b)
+	}
+	// What was freed is used again, and what was not is whole.
+	expect(t, execIn(t, name, "sh", "-c", "dd if=/dev/random of=/data/again bs=1m count=40 2>/dev/null; sha256 -q /data/again > /data/sum; cat /data/keep /var/keep"), "keep\nkeep\n", 0)
+	(&ownStore{t, storeDir(t)}).killRunwhp(name)
+	if r := cli(t, "start", name); r.code != 0 {
+		t.Fatalf("start: %+v", r)
+	}
+	expect(t, execIn(t, name, "cat", "/var/keep", "/data/keep"), "keep\nkeep\n", 0)
 }
 
 // TestFreeBSDTmpfsVolume shares a volume kept in memory.
