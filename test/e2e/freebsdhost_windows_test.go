@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -87,6 +88,23 @@ echo one > app; echo two >> app; printf X | dd of=app bs=1 seek=1 conv=notrunc 2
 			d := t.TempDir()
 			r := run(t, "-v", d+":/d", img, "sh", "-c", "cd /d; for i in $(jot 300); do echo $i > f$i; done; cat f* | sort -n | tail -1; ls | wc -l | tr -d ' '; rm f*; ls | wc -l | tr -d ' '")
 			expect(t, r, "300\n300\n0\n", 0)
+		}},
+		subtest{"read alone", func(t *testing.T) {
+			// Reading a file leaves its times as they are.
+			d, old := t.TempDir(), time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+			f := filepath.Join(d, "f")
+			writeFile(t, f, "x")
+			if err := os.Chtimes(f, old, old); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, run(t, "-v", d+":/d", img, "sh", "-c", "cat /d/f; stat -f ' %m' /d/f"), "x 1577934245\n", 0)
+			fi, err := os.Stat(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at := time.Unix(0, fi.Sys().(*syscall.Win32FileAttributeData).LastAccessTime.Nanoseconds()); !at.Equal(old) || !fi.ModTime().Equal(old) {
+				t.Errorf("read, it was last accessed %v and changed %v", at.UTC(), fi.ModTime().UTC())
+			}
 		}},
 		subtest{"bound volume", func(t *testing.T) {
 			d, v := t.TempDir(), newVolume(t)

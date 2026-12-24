@@ -99,7 +99,8 @@ func mountShares(owner string) (*sharePump, error) {
 	p := &sharePump{dev: dev, conn: conn, own: map[uint64]chan fuse.Errno{}, waiting: map[uint64]bool{}}
 	go p.requests()
 	go p.replies()
-	err = mountAt("fusefs", "/dev/fuse", sharesDir, 0, text("fd", strconv.Itoa(dev)), flag("allow_other"), flag("default_permissions"),
+	// Without access times, which the kernel would write to each file read.
+	err = mountAt("fusefs", "/dev/fuse", sharesDir, mntNoAtime, text("fd", strconv.Itoa(dev)), flag("allow_other"), flag("default_permissions"),
 		text("linux_errnos", "1"), text("timeout=", strconv.Itoa(fuseTimeout)), text("fsname=", "runwhp"))
 	if err != nil {
 		return nil, err
