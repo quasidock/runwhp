@@ -350,6 +350,7 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	g.status.onFinal = func() { g.probe.Stop("init is done") }
 	res, err := prep.Run(ctx, vm.Config{
 		Kernel: k, Cmdline: freebsdCmdline(g.spec.Debug), Memory: g.memory, CPUs: g.cpus, Affinity: g.affinity,
+		GiveWay: g.spec.Serve == "" && givesWay(g.logf),
 		Devices: devices, Probe: g.probe, ConsoleLine: g.consoleLine, Stopped: g.stopped, Release: g.release, Logf: g.logf,
 	})
 	mu.Lock()

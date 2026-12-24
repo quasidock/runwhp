@@ -63,6 +63,9 @@ type Config struct {
 	// Affinity, if set, are the host CPUs the vCPUs run on, numbered as
 	// HostCPUs counts them: each vCPU on any of them.
 	Affinity []int
+	// GiveWay has the guest give way to others while it keeps the host's
+	// processors busy, once Probe.BootDone says it has booted: see yielder.
+	GiveWay bool
 
 	// Devices are the functions of the guest's PCI bus, in order.
 	Devices []virtio.Device
@@ -650,6 +653,9 @@ type Probe struct {
 	// removed, set with OnRemoved, is told of each device RemoveDevice
 	// takes off the bus.
 	removed func(PCIAddress)
+	// yielding says yield runs, and keep that the guest is not to give way.
+	yielding bool
+	keep     atomic.Bool
 }
 
 // OnRemoved has f told of each device RemoveDevice takes off the bus, as
@@ -790,8 +796,40 @@ func (p *Probe) BootDone() {
 		for _, r := range p.m.regions {
 			r.bootDone()
 		}
+		if p.m.cfg.GiveWay && !p.yielding {
+			p.yielding = true
+			go p.yield(p.m)
+		}
 	}
 }
+
+// yield has m's guest give way while it is busy, until it stops.
+func (p *Probe) yield(m *machine) {
+	var y yielder
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+		case <-m.stop.Done():
+			return
+		}
+		u, ok := p.Usage()
+		if !ok {
+			return
+		}
+		low, next := y.sample(time.Now(), u.CPUTime)
+		if err := m.pins.setLow(low && !p.keep.Load()); err != nil {
+			m.logf("the guest's priority: %v", err)
+			return
+		}
+		timer.Reset(next)
+	}
+}
+
+// KeepPriority has the guest give way no more, as others now wait for what
+// it does.
+func (p *Probe) KeepPriority() { p.keep.Store(true) }
 
 // CPUs describes each vCPU while the guest runs, for a guest that seems
 // stuck: the exits it has had, the processor time it has had, and the exit

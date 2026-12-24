@@ -17,7 +17,21 @@ var (
 	procGetThreadGroupAffinity   = kernel32.NewProc("GetThreadGroupAffinity")
 	procGetNumaHighestNodeNumber = kernel32.NewProc("GetNumaHighestNodeNumber")
 	procGetActiveGroupCount      = kernel32.NewProc("GetActiveProcessorGroupCount")
+	procSetThreadPriority        = kernel32.NewProc("SetThreadPriority")
 )
+
+// Priorities of a thread, against its process's.
+const (
+	priorityNormal      = 0
+	priorityBelowNormal = -1
+)
+
+func setThreadPriority(h windows.Handle, priority int) error {
+	if r, _, err := procSetThreadPriority.Call(uintptr(h), uintptr(priority)); r == 0 {
+		return err
+	}
+	return nil
+}
 
 // groupSizes are how many CPUs each of the host's processor groups has.
 func groupSizes() []int {
@@ -74,6 +88,32 @@ type pinning struct {
 	// own.
 	affs    []groupAffinity
 	threads []pinnedThread
+	// low says the threads run one priority step below the usual.
+	low bool
+}
+
+// setLow has every vCPU thread run at the usual priority, or one step below
+// it.
+func (p *pinning) setLow(low bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.low == low {
+		return nil
+	}
+	p.low = low
+	priority := priorityNormal
+	if low {
+		priority = priorityBelowNormal
+	}
+	var errs []error
+	for i := range p.threads {
+		if t := &p.threads[i]; t.h != 0 {
+			if err := setThreadPriority(t.h, priority); err != nil {
+				errs = append(errs, fmt.Errorf("vCPU %d: %w", i, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // pinnedThread is the thread a vCPU runs on, while it does.
@@ -107,10 +147,20 @@ func (p *pinning) pin(i int, logf func(string, ...any)) func() {
 	} else if err := getThreadGroupAffinity(h, &t.own); err != nil {
 		logf("vCPU %d: reading its thread's affinity: %v", i, err)
 	}
+	if p.low {
+		if err := setThreadPriority(h, priorityBelowNormal); err != nil {
+			logf("vCPU %d: lowering its thread: %v", i, err)
+		}
+	}
 	p.mu.Unlock()
 	return func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
+		if p.low {
+			if err := setThreadPriority(h, priorityNormal); err != nil {
+				logf("vCPU %d: giving its thread its priority back: %v", i, err)
+			}
+		}
 		if t.pinned {
 			if err := setThreadGroupAffinity(h, &t.own, nil); err != nil {
 				logf("vCPU %d: giving its thread its affinity back: %v", i, err)

@@ -157,6 +157,7 @@ func (s *Supervisor) serveVolume(req container.Request) container.Reply {
 		lock.Close()
 		return container.Reply{Error: fmt.Sprintf("serving volume %s: %v", v.Name, err)}
 	}
+	h.probe.KeepPriority() // other containers wait for it now
 	sddl, err := container.PipeSecurity()
 	if err != nil {
 		lock.Close()

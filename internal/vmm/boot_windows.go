@@ -139,6 +139,20 @@ func (h *vmHandles) dial(ctx context.Context, p uint32) (GuestConn, error) {
 	return h.vsock.Dial(ctx, p)
 }
 
+// givesWay says whether a container's guest gives way to others while it
+// keeps the host's processors busy: unless RUNWHP_CPU_PRIORITY is normal.
+func givesWay(logf func(string, ...any)) bool {
+	switch v := os.Getenv("RUNWHP_CPU_PRIORITY"); v {
+	case "", "auto":
+		return true
+	case "normal":
+		return false
+	default:
+		logf("RUNWHP_CPU_PRIORITY=%q is neither auto nor normal; ignored", v)
+		return true
+	}
+}
+
 // Page cache reclaim: once the guest has been idle for reclaimIdle, init
 // gives back some of its page cache every reclaimInterval.
 const (
@@ -513,6 +527,7 @@ func bootContainer(ctx context.Context, root string, cfg *container.Config, laye
 		Memory:      memory,
 		CPUs:        shape.CPUs,
 		Affinity:    cfg.CPUSet(),
+		GiveWay:     opts.serve == "" && givesWay(logf),
 		Devices:     devices,
 		Probe:       handles.probe,
 		ConsoleLine: consoleLine,
