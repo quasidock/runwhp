@@ -54,6 +54,10 @@ type Config struct {
 	// disk, which are no part of the root: what a build step's mounts
 	// from= a stage or an image take.
 	ExtraLayers []string `json:"extraLayers,omitempty"`
+	// ExtraRoots are the layers of other images, whose files a FreeBSD
+	// container mounts some of: a MountLayers mount's Layers has one's
+	// number.
+	ExtraRoots [][]string `json:"extraRoots,omitempty"`
 	// RWPath is the writable layer, when it is not the container's own
 	// rw.ext4: a containerd snapshot's, kept with it rather than with the
 	// container.

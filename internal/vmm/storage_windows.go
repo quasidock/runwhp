@@ -97,7 +97,10 @@ type PendingLayer struct {
 	scratch bool
 	// path is where a FreeBSD container's layer is, which bootFreeBSD
 	// opens itself; see LayerFor.
-	path      string
+	path string
+	// step, if set, is a FreeBSD build step's, whose layer becomes the root
+	// of the next.
+	step      *freebsdStep
 	once      sync.Once
 	res       layerResult
 	closeOnce sync.Once

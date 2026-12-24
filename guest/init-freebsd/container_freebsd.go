@@ -58,6 +58,9 @@ func unmountAll() {
 	mountMu.Lock()
 	defer mountMu.Unlock()
 	for _, dir := range slices.Backward(mounted) {
+		if dir == root {
+			points.restore() // nothing is mounted in it any more
+		}
 		err := unix.Unmount(dir, 0)
 		for deadline := time.Now().Add(2 * time.Second); isBusy(err) && time.Now().Before(deadline); {
 			time.Sleep(2 * time.Millisecond)
@@ -171,11 +174,73 @@ func makeDir(p string) (string, error) {
 		if host, err = inRoot(at); err != nil {
 			return "", err
 		}
-		if err := os.Mkdir(host, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		switch err := os.Mkdir(host, 0o755); {
+		case err == nil:
+			points.add(host)
+		case !errors.Is(err, os.ErrExist):
 			return "", err
 		}
 	}
 	return host, nil
+}
+
+// mountPoints are what init makes in the container's root to mount on,
+// where the image has nothing.
+type mountPoints struct {
+	noting bool
+	made   []string // below the root, those above others first
+	// etc are the files init has written, by their paths, for restore to
+	// give back as the image has them.
+	etc map[string]string
+	// base is the disk of the image's root.
+	base string
+}
+
+// points are those of a build's step (Spec.HideMountPoints), which are no
+// part of its layer. The root it leaves, which the next step starts from,
+// is to have what the layer says.
+var points mountPoints
+
+func (m *mountPoints) add(host string) {
+	if m.noting {
+		m.made = append(m.made, strings.TrimPrefix(host, root+"/"))
+	}
+}
+
+// restore takes out of the root what init put there and nothing uses.
+func (m *mountPoints) restore() {
+	for _, p := range slices.Backward(m.made) {
+		if err := os.Remove(filepath.Join(root, p)); err != nil {
+			debugf("the mount point /%s stays: %v", p, err)
+		}
+	}
+	if len(m.etc) == 0 {
+		return
+	}
+	// It was unmounted before the root.
+	if err := mount("ufs", m.base, baseDir, mntReadOnly|mntNoAtime); err != nil {
+		logf("restoring /etc: %v", err)
+	}
+	defer unix.Unmount(baseDir, 0)
+	for p := range m.etc {
+		host, err := inRoot(p)
+		if err == nil {
+			err = os.Remove(host)
+		}
+		if err != nil {
+			debugf("%s stays: %v", p, err)
+			continue
+		}
+		old, err := guestproc.Resolve(baseDir, p)
+		if err == nil {
+			if _, err = os.Lstat(old); err == nil {
+				err = copyEntry(old, host, map[uint64]string{})
+			}
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			logf("%s as the image has it: %v", p, err)
+		}
+	}
 }
 
 // runContainer makes the container and runs its process.
@@ -235,6 +300,12 @@ func runContainer(spec *guestspec.Spec, devs map[string]string, ctl *controller)
 		finish(streams[name])
 	}
 	debugf("the output has reached the host")
+	if err == nil && spec.StepEnd {
+		// The host reads what the step changed, and then ends the guest.
+		ctl.send(guestspec.Event{Exited: true, Exit: status.Exit})
+		<-ctl.shutdown
+		debugf("shutting down")
+	}
 	return status, err
 }
 
@@ -253,12 +324,24 @@ func mountRoot(spec *guestspec.Spec, devs map[string]string) (shares *sharePump,
 		return nil, err
 	}
 	debugf("root mounted from %s", dev)
-	if spec.Volumes > 0 {
+	if spec.Volumes > 0 || spec.FreeBSD.Extra > 0 {
 		if err := mountAt("tmpfs", "", volumesDir, 0); err != nil {
 			return nil, err
 		}
 	}
-	if slices.ContainsFunc(spec.Mounts, func(m guestspec.Mount) bool { return m.Kind == guestspec.MountBind }) {
+	for i := range spec.FreeBSD.Extra {
+		if err := os.Mkdir(extraDir(i), 0o700); err != nil {
+			return nil, err
+		}
+		if err := mountAt("ufs", devs[guestspec.ExtraSerial(i)], extraDir(i), mntReadOnly|mntNoAtime); err != nil {
+			return nil, err
+		}
+	}
+	points.noting = spec.HideMountPoints
+	defer func() { points.noting = false }()
+	if slices.ContainsFunc(spec.Mounts, func(m guestspec.Mount) bool {
+		return m.Kind == guestspec.MountBind || m.Init != nil && m.Init.Seed != nil && m.Init.Seed.Kind == guestspec.MountBind
+	}) {
 		owner, err := bindOwner(spec)
 		if err != nil {
 			return nil, err
@@ -283,7 +366,7 @@ func mountRoot(spec *guestspec.Spec, devs map[string]string) (shares *sharePump,
 }
 
 func mountOne(spec *guestspec.Spec, m guestspec.Mount, devs map[string]string) error {
-	if m.Kind == guestspec.MountBind {
+	if m.Kind == guestspec.MountBind || m.Kind == guestspec.MountLayers {
 		return bindShare(m)
 	}
 	target, err := makeDir(m.Target)
@@ -311,7 +394,21 @@ func mountOne(spec *guestspec.Spec, m guestspec.Mount, devs map[string]string) e
 		if err := mount("ufs", dev, aside, mntNoAtime); err != nil {
 			return err
 		}
-		if !m.NoCopy {
+		in := m.Init
+		if in != nil && !slices.Contains(spec.FreeBSD.Format, guestspec.VolumeSerial(m.Volume)) {
+			in = nil // it is not new
+		}
+		switch {
+		case in != nil && in.Seed != nil:
+			var from string
+			if from, err = shareSource(*in.Seed); err == nil {
+				err = fillVolume(from, aside)
+			}
+		case in != nil:
+			if err = os.Chown(aside, in.UID, in.GID); err == nil {
+				err = unix.Chmod(aside, in.Mode)
+			}
+		case !m.NoCopy:
 			err = fillVolume(target, aside)
 		}
 		if uerr := unix.Unmount(aside, 0); err == nil {
@@ -366,6 +463,9 @@ func etcFiles(spec *guestspec.Spec) map[string]string {
 // writeEtc writes etcFiles, in the container's writable layer.
 func writeEtc(spec *guestspec.Spec) error {
 	files := etcFiles(spec)
+	if spec.StepEnd {
+		points.etc = files
+	}
 	if len(files) == 0 {
 		return nil
 	}

@@ -320,15 +320,49 @@ func makeFile(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	points.add(host)
 	return host, f.Close()
 }
 
-// bindShare mounts share m.Share at m.Target.
+// extraDir is where the root of the i-th other image is.
+func extraDir(i int) string { return filepath.Join(volumesDir, "x"+strconv.Itoa(i)) }
+
+// shareSource is what a mount shows: a host folder or file, or a path of
+// another image.
+func shareSource(m guestspec.Mount) (string, error) {
+	if m.Kind != guestspec.MountLayers {
+		return filepath.Join(sharesDir, strconv.Itoa(m.Share)), nil
+	}
+	if len(m.Layers) != 1 {
+		return "", errors.New("a FreeBSD container mounts the files of one image")
+	}
+	p, err := guestproc.Resolve(extraDir(m.Layers[0]), filepath.Clean("/"+m.Path))
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(p); err != nil {
+		return "", fmt.Errorf("%s: %w", m.Path, os.ErrNotExist)
+	}
+	return p, nil
+}
+
+// bindShare mounts what m shows at m.Target.
 func bindShare(m guestspec.Mount) error {
-	from := filepath.Join(sharesDir, strconv.Itoa(m.Share))
+	from, err := shareSource(m)
+	if err != nil {
+		return err
+	}
+	file := m.File
+	if m.Kind == guestspec.MountLayers {
+		if fi, err := os.Stat(from); err == nil {
+			file = !fi.IsDir()
+		}
+		if err := loadModule(guestspec.NullModule); err != nil {
+			return err
+		}
+	}
 	var target string
-	var err error
-	if m.File {
+	if file {
 		target, err = makeFile(m.Target)
 	} else if target, err = makeDir(m.Target); err == nil && m.CopyUp {
 		if err := fillVolume(target, from); err != nil {

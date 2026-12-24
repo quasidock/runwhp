@@ -1,12 +1,16 @@
 package guestspec
 
+import "fmt"
+
 // A FreeBSD guest, for an image of freebsd/amd64, boots from a disk of its
 // own, an ISO 9660 image with the serial BootSerial, whose files are init
 // and the Spec, as SpecFile. Its other devices are the container's network
 // device, if it has one; the control link's, with LinkMAC, in place of the
 // console and the vsock device; the container's root, a disk with the serial
 // RootSerial that holds all of the image's layers in one UFS file system;
-// the image's own, read-only, with BaseSerial, for diff and commit;
+// the image's own, read-only, with BaseSerial, for diff and commit; one with
+// ExtraSerial for each other image whose files a MountLayers mount shows,
+// which Mount.Layers names by its number;
 // a disk per volume, with VolumeSerial's; and, when FreeBSD.Format or Check
 // names a disk, FreeBSD's rescue program, on an ISO 9660 disk with the
 // serial RescueSerial.
@@ -28,6 +32,9 @@ const (
 	FuseModule = "fusefs.ko"
 	NullModule = "nullfs.ko"
 )
+
+// ExtraSerial is the serial of the root of the i-th other image.
+func ExtraSerial(i int) string { return fmt.Sprintf("extra%d", i) }
 
 // FreeBSDRlimit is FreeBSD's number for the resource limit Linux gives the
 // number typ, and whether it has one.
@@ -66,6 +73,8 @@ type FreeBSD struct {
 	// Slots, if set, are the slots of package fuse, in which the host answers
 	// the requests of the container's host folders.
 	Slots *Slots `json:"slots,omitempty"`
+	// Extra is how many other images' roots there are.
+	Extra int `json:"extra,omitempty"`
 }
 
 // Slots says where the memory of Count slots is: at a guest physical

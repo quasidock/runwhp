@@ -29,6 +29,9 @@ type Step struct {
 // BootStep boots the guest s describes, and returns once init is ready to
 // serve its files or to start its process.
 func BootStep(ctx context.Context, root string, s Step) (*Guest, error) {
+	if s.Config.FreeBSD() {
+		return bootFreeBSDStep(ctx, root, s)
+	}
 	layer := ReadyLayer(nil, false)
 	if s.Writable {
 		layer = StartLayer(ScratchPath(root), s.Config.StorageSize, true)

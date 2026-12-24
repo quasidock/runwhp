@@ -630,6 +630,58 @@ func EnsureFreeBSDBase(ctx context.Context, root string, diffIDs []string, polic
 	return id, nil
 }
 
+// freebsdStep is what a build step of a FreeBSD image leaves: an overlay over
+// the root it started from.
+type freebsdStep struct {
+	root   string
+	aside  string     // the overlay's file
+	below  bsdroot.ID // the root it lies over, once it is made
+	layers []string   // those of the image it is the root of, if it is kept
+}
+
+// end keeps the step's overlay, if it is to be kept and its guest unmounted
+// it, or removes it. That it cannot be kept only costs time later.
+func (s *freebsdStep) end(clean bool, logf func(string, ...any)) {
+	defer os.Remove(s.aside)
+	if !clean || s.layers == nil {
+		return
+	}
+	below, err := bsdroot.Open(s.root, s.below)
+	if err == nil {
+		defer below.Close()
+		err = bsdroot.Keep(s.root, s.aside, below, bsdroot.Name(s.layers))
+	}
+	if err != nil {
+		logf("keeping the step's root: %v", err)
+	}
+}
+
+// bootFreeBSDStep is BootStep for a FreeBSD image.
+func bootFreeBSDStep(ctx context.Context, root string, s Step) (*Guest, error) {
+	layer := ReadyLayer(nil, true)
+	if s.Writable {
+		aside, err := bsdroot.Aside(root)
+		if err != nil {
+			return nil, err
+		}
+		layer.step = &freebsdStep{root: root, aside: aside}
+	}
+	cfg, what := s.Config, "the guest of a build step"
+	var opts *guestOpts
+	if !s.Process {
+		// Nor are the files the host writes there.
+		c := *cfg
+		c.Hostname, c.Domainname, c.Hosts = "", "", nil
+		cfg, what = &c, "the guest serving a build step's files"
+		opts = &guestOpts{serve: guestspec.ServeRoot, noNIC: true, memory: freebsdBuilderMemory, cpus: freebsdBuilderCPUs}
+	}
+	g, err := bootGuest(ctx, root, cfg, layer, s.Process, opts, s.IO, what)
+	if err != nil && layer.step != nil {
+		os.Remove(layer.step.aside)
+	}
+	return g, err
+}
+
 // ensureRootOf returns the root that a container of the image with layers
 // diffIDs lies over, made if need be. One with a writable layer has the
 // root that was made over, though runwhp has made other roots since.
@@ -649,6 +701,16 @@ func openFreeBSDLayer(root string, base *bsdroot.Root, layer *PendingLayer, clos
 	const size = bsdroot.Size
 	id := base.ID
 	boot := disk.BootTime()
+	if s := layer.step; s != nil {
+		f, d, err := bsdroot.New(s.aside, base)
+		if err != nil {
+			return nil, false, false, err
+		}
+		s.below = id
+		// Synced once the guest has unmounted it, before it is closed.
+		*closers = append(*closers, func() { f.Close() })
+		return d.(*disk.Overlay), false, false, nil
+	}
 	if layer == nil || layer.path == "" || layer.scratch {
 		p := ScratchPath(root)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -705,7 +767,7 @@ func openFreeBSDLayer(root string, base *bsdroot.Root, layer *PendingLayer, clos
 func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer *PendingLayer, opts guestOpts, policy image.Policy, proxy *SignalProxy, bio BootIO, hooks bootHooks, logf func(string, ...any), start time.Time) (int, error) {
 	const fail = guestspec.ExitRuntime
 	serving := opts.serve == guestspec.ServeRoot
-	if opts.serve != "" && !serving || hooks.stepEnded != nil {
+	if opts.serve != "" && !serving {
 		return fail, errors.New("a FreeBSD guest does not serve that")
 	}
 	opts.early.Close() // a Linux guest
@@ -731,6 +793,10 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		return fail, err
 	}
 	closers = append(closers, base.Close)
+	extra, err := openExtraRoots(ctx, root, cfg, policy, bio.Diag, &closers)
+	if err != nil {
+		return fail, err
+	}
 	overlay, keep, unclean, err := openFreeBSDLayer(root, base, layer, &closers)
 	if err != nil {
 		return fail, fmt.Errorf("the container's writable layer: %w", err)
@@ -754,7 +820,9 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 		Debug: cfg.Debug, Stdin: cfg.Stdin && !serving, TTY: cfg.TTY && !serving, WaitStart: hooks.waitStart,
 		ClockSync: clockPeriod(logf) > 0, Networks: network.specs, Resolv: network.resolv, HostnameAddrs: network.hostnameAddrs, FreeBSD: &guestspec.FreeBSD{},
 		Watch: shares.fs != nil && watchEnabled() && !serving, ReadOnly: cfg.ReadOnly, Rlimits: container.Rlimits(cfg.Ulimits),
+		StepEnd: hooks.stepEnded != nil && !serving, HideMountPoints: cfg.HideMountPoints,
 	}
+	spec.FreeBSD.Extra = len(extra)
 	if spec.TTY {
 		if bio.Terminal {
 			spec.Rows, spec.Cols, _ = TerminalSize(os.Stdout)
@@ -771,6 +839,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	}
 	blks := []*virtio.Blk{rootDisk}
 	g.disks = append(g.disks, rootDisk, &virtio.Blk{File: disk.Reading(base), Sectors: bsdroot.Size / 512, ReadOnly: true, Serial: guestspec.BaseSerial})
+	g.disks = append(g.disks, extra...)
 	if unclean {
 		spec.FreeBSD.Check = append(spec.FreeBSD.Check, guestspec.RootSerial)
 	}
@@ -804,7 +873,7 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 
 	guest, top := newGuestStats(proxy), newGuestTop(proxy)
 	freezer, limiter := newGuestFreezer(proxy), newGuestLimiter(proxy)
-	g.status = &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended,
+	g.status = &eventWriter{onReady: hooks.ready, onStarted: hooks.started, onEnded: hooks.ended, onStepEnded: hooks.stepEnded,
 		onStats: guest.deliver, onTop: top.deliver, onFreeze: freezer.deliver, onLimits: limiter.deliver}
 	if spec.Watch {
 		w := newGuestWatch(func(ctx context.Context, port uint32) (GuestConn, error) { return g.link.Dial(ctx, port) }, logf)
@@ -877,7 +946,31 @@ func bootFreeBSD(ctx context.Context, root string, cfg *container.Config, layer 
 	if st.Error != "" {
 		return st.Exit, errors.New(st.Error)
 	}
+	if layer.step != nil {
+		if err := overlay.Sync(); err != nil {
+			return fail, fmt.Errorf("the step's files: %w", err)
+		}
+	}
 	return st.Exit, nil
+}
+
+// openExtraRoots opens the roots of cfg's ExtraRoots, as disks, made first
+// if need be.
+func openExtraRoots(ctx context.Context, root string, cfg *container.Config, policy image.Policy, progress io.Writer, closers *[]func()) ([]virtio.Device, error) {
+	var disks []virtio.Device
+	for i, layers := range cfg.ExtraRoots {
+		id, err := EnsureFreeBSDBase(ctx, root, layers, policy, cfg.Debug, progress)
+		if err != nil {
+			return nil, err
+		}
+		r, err := bsdroot.Open(root, id)
+		if err != nil {
+			return nil, err
+		}
+		*closers = append(*closers, r.Close)
+		disks = append(disks, &virtio.Blk{File: disk.Reading(r), Sectors: bsdroot.Size / 512, ReadOnly: true, Serial: guestspec.ExtraSerial(i)})
+	}
+	return disks, nil
 }
 
 // flushed is d, called name, flushing itself, for the last time as the guest

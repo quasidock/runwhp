@@ -452,7 +452,27 @@ func (g *Guest) Close() {
 			g.logf("the guest serving files had not stopped %v after it was asked to; stopping it", rootShutdownWait)
 		}
 	}
+	clean := false
+	select {
+	case res := <-g.done:
+		clean = res.err == nil
+		g.done <- res
+	default:
+	}
 	g.stop()
+	if s := g.layer.step; s != nil {
+		s.end(clean, g.logf)
+	}
+}
+
+// Keep has the store keep what a FreeBSD build step made of its image's root
+// as that of an image with layers, once Close has stopped the guest: the
+// next step, or a container of the image, then need not unpack them. The
+// step's own layer is the last of them.
+func (g *Guest) Keep(layers []string) {
+	if s := g.layer.step; s != nil {
+		s.layers = layers
+	}
 }
 
 // stop stops the machine at once, and lets go of the disks.

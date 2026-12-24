@@ -50,6 +50,8 @@ func startRootServer(base string) {
 			logf("runwhp diff and commit are not available: %v", err)
 		}
 	})
+	points.base = base
+	hidden, _ := json.Marshal(points.made)
 	go func() {
 		for {
 			conn, err := accept()
@@ -61,7 +63,7 @@ func startRootServer(base string) {
 				defer closeSent(conn)
 				plain()
 				_, done, err := children.Start(func() (int, error) {
-					return syscall.ForkExec("/init", []string{"init", rootHelperArg, "-"}, &syscall.ProcAttr{Files: []uintptr{conn.Fd(), 1, 2}})
+					return syscall.ForkExec("/init", []string{"init", rootHelperArg, string(hidden)}, &syscall.ProcAttr{Files: []uintptr{conn.Fd(), 1, 2}})
 				})
 				if err != nil {
 					line, _ := json.Marshal(guestspec.RootReply{Error: fmt.Sprintf("init could not serve the container's files: %v", err)})
@@ -107,6 +109,9 @@ func rootHelper() error {
 		if p, err := belowRoot(p); err == nil {
 			s.Skip = append(s.Skip, p)
 		}
+	}
+	if err := json.Unmarshal([]byte(os.Args[2]), &s.Hidden); err != nil {
+		return err
 	}
 	for _, m := range spec.Mounts {
 		if m.Kind == guestspec.MountAnon {
