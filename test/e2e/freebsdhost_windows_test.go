@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/quasidock/runwhp/internal/kernel"
 )
 
 // These tests have FreeBSD containers use what is around them: the host's
@@ -420,7 +422,8 @@ func TestFreeBSDDocker(t *testing.T) {
 	d.image(alpine)
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "f"), "bound\n")
-	// Two at once that want the image's root made: one makes it.
+	// Two at once that want FreeBSD's kernel, which this store is without,
+	// and the image's root made: one makes it.
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
@@ -480,6 +483,42 @@ func TestFreeBSDDocker(t *testing.T) {
 		t.Errorf("the Linux service got %q", out)
 	}
 	compose("down", "-v")
+}
+
+// TestFreeBSDKernelFetch has pull and both starts fetch FreeBSD's kernel,
+// which the store lacks each time, as after an update to a runwhp that boots
+// another. TestFreeBSDDocker's first containers have the Engine API fetch it.
+func TestFreeBSDKernelFetch(t *testing.T) {
+	parallel(t)
+	freebsd(t, 1)
+	if os.Getenv(kernel.FreeBSDEnv) != "" {
+		t.Skip(kernel.FreeBSDEnv + " boots a local kernel")
+	}
+	const img = "ghcr.io/freebsd/freebsd-runtime:15.2" // a small one
+	d := newDockerAPI(t)
+	if r := d.ok("pull", "--platform", "freebsd/amd64", img); !strings.Contains(r.stderr, "pulled FreeBSD's kernel") {
+		t.Errorf("pull: %+v", r)
+	}
+	expect(t, d.cli("", "run", "--pull", "never", "--name", "once", img, "sh", "-c", "echo ran"), "ran\n", 0)
+	forget := func() {
+		t.Helper()
+		if err := os.RemoveAll(filepath.Join(d.root, "kernels", "sha256", strings.TrimPrefix(kernel.FreeBSDDefault.Digest, "sha256:"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forget()
+	if r := d.cli("", "run", "--rm", "--pull", "never", img, "sh", "-c", ":"); r.code != 125 || !strings.Contains(r.stderr, "--pull=never") || !strings.Contains(r.stderr, "runwhp pull") {
+		t.Errorf("--pull never without the kernel: %+v", r)
+	}
+	if r := d.ok("start", "-a", "once"); r.stdout != "ran\n" || !strings.Contains(r.stderr, "pulled FreeBSD's kernel") {
+		t.Errorf("start -a: %+v", r)
+	}
+	forget()
+	d.dok("start", "once")
+	d.dok("wait", "once")
+	if out := d.dok("logs", "once"); out != "ran\nran\nran\n" {
+		t.Errorf("docker start: %q", out)
+	}
 }
 
 // TestFreeBSDCompose brings the same project up with runwhp's compose.

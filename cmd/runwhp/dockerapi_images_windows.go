@@ -214,9 +214,9 @@ func (s *apiServer) postImagesCreate(w http.ResponseWriter, r *http.Request) err
 	}
 	img, err := is.PullPlatform(r.Context(), ref, want)
 	if err == nil {
-		// Containers boot runwhp's kernel, which comes with the first pull,
-		// and those of other platforms the emulators.
-		_, err = vmm.ResolveKernel(r.Context(), s.root, "", image.PullMissing)
+		// Containers boot runwhp's kernel, or FreeBSD's, which comes with
+		// the first pull, and those of other platforms the emulators.
+		err = vmm.FetchKernels(r.Context(), s.root, "", img.Platform().OS == "freebsd")
 	}
 	if err == nil && emulator.Needed(img.Platform()) {
 		var pin emulator.Pin

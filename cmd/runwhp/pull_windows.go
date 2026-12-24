@@ -12,8 +12,8 @@ import (
 	"github.com/quasidock/runwhp/internal/emulator"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/image"
-	"github.com/quasidock/runwhp/internal/kernel"
 	"github.com/quasidock/runwhp/internal/platform"
+	"github.com/quasidock/runwhp/internal/vmm"
 )
 
 func cmdPull(args []string) int {
@@ -22,7 +22,8 @@ func cmdPull(args []string) int {
 		fmt.Fprintln(fs.Output(), `Usage: runwhp pull [--platform P] IMAGE
 
 Pulls the image, and runwhp's kernel if it is missing, into the local store;
-for a platform the host does not run natively, QEMU's emulators too.
+for a FreeBSD image, FreeBSD's kernel too, and for a platform the host does
+not run natively, QEMU's emulators.
 
   --platform P   the platform's image, os/arch[/variant], such as linux/arm64
                  (default DOCKER_DEFAULT_PLATFORM, else the host's); it replaces
@@ -81,13 +82,9 @@ for a platform the host does not run natively, QEMU's emulators too.
 	}
 	// Also fetch the kernel if it is missing, so that a machine prepared
 	// with pull can run the image offline.
-	if os.Getenv("RUNWHP_KERNEL") == "" {
-		kernels := kernel.Open(root)
-		kernels.Progress = os.Stderr
-		if _, err := kernels.Ensure(ctx, kernel.Default, true); err != nil {
-			errorf("%v", err)
-			return 1
-		}
+	if err := vmm.FetchKernels(ctx, root, vmm.ExplicitKernel(""), img.Platform().OS == "freebsd"); err != nil {
+		errorf("%v", err)
+		return 1
 	}
 	fmt.Println(img.Digest)
 	return 0

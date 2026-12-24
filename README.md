@@ -2980,8 +2980,9 @@ alone. runwhp uses two of its modules too, fusefs and nullfs, for the host's
 folders, and the release's `/rescue` program, to make and check file
 systems. All come from `ghcr.io/quasidock/runwhp-freebsd`, pinned by digest
 in [`internal/kernel/pin.go`](internal/kernel/pin.go) as runwhp's own kernel
-is, 52 MB unpacked, which the first FreeBSD container fetches: FreeBSD's
-own server drops a release as it goes out of support.
+is, 52 MB unpacked, which the first FreeBSD container, or `pull` of a FreeBSD
+image, fetches: FreeBSD's own server drops a release as it goes out of
+support.
 
 [`freebsd/release`](freebsd/release) names the release and the checksums of
 its files, [`freebsd/fetch.sh`](freebsd/fetch.sh) downloads, checks and

@@ -84,9 +84,24 @@ func ResolveFreeBSD(ctx context.Context, root string, policy image.Policy) (*ker
 	store.Progress = os.Stderr
 	f, err := store.EnsureFreeBSD(ctx, kernel.FreeBSDDefault, policy != image.PullNever)
 	if errors.Is(err, kernel.ErrNotPresent) {
-		return nil, fmt.Errorf("%w, and --pull=never was given; run a FreeBSD image once without it to fetch it", err)
+		return nil, fmt.Errorf("%w, and --pull=never was given; run 'runwhp pull IMAGE' once to fetch it", err)
 	}
 	return f, err
+}
+
+// FetchKernels fetches the kernels a container's guests boot, should they be
+// missing, for what starts later without the network: runwhp's own, or none
+// if path names another, and, for a FreeBSD container, whose image's root
+// a Linux guest helps to make, FreeBSD's too.
+func FetchKernels(ctx context.Context, root, path string, freebsd bool) error {
+	if _, err := ResolveKernel(ctx, root, path, image.PullMissing); err != nil {
+		return err
+	}
+	if !freebsd {
+		return nil
+	}
+	_, err := ResolveFreeBSD(ctx, root, image.PullMissing)
+	return err
 }
 
 // freebsdInit is the init of FreeBSD's guests: the one next to runwhp.exe.

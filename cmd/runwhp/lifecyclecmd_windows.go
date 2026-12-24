@@ -301,9 +301,9 @@ func startContainerIO(ctx context.Context, store *container.Store, ref string, o
 		if c.Config.AutoRemove {
 			return fmt.Errorf("container %s was run with --rm, and cannot be started again", c.Short())
 		}
-		// Fetch runwhp's kernel here, should it be missing, where its
-		// progress shows; the background runwhp never uses the network.
-		if _, err := vmm.ResolveKernel(ctx, root, c.Config.Kernel, image.PullMissing); err != nil {
+		// Fetch its kernel here, should it be missing, where its progress
+		// shows; the background runwhp never uses the network.
+		if err := vmm.FetchKernels(ctx, root, c.Config.Kernel, c.Config.FreeBSD()); err != nil {
 			return err
 		}
 		if rep, err = spawnSupervisor(ctx, root, c, false, ownIO); err != nil {
@@ -382,7 +382,7 @@ func startAttached(ctx context.Context, done func(), store *container.Store, ref
 		if c.Config.AutoRemove {
 			return fail, fmt.Errorf("container %s was run with --rm, and cannot be started again", c.Short())
 		}
-		if _, err := vmm.ResolveKernel(ctx, root, c.Config.Kernel, image.PullMissing); err != nil {
+		if err := vmm.FetchKernels(ctx, root, c.Config.Kernel, c.Config.FreeBSD()); err != nil {
 			return fail, err
 		}
 		// Its input comes through the attach, not from this process.

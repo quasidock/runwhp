@@ -493,8 +493,8 @@ type runSpec struct {
 	// platform is the image's platform asked for, with --platform or
 	// DOCKER_DEFAULT_PLATFORM; nil takes the tag's image, of any platform.
 	platform *ocispec.Platform
-	// artifactPolicy is how runwhp's own artifacts, the emulators, are
-	// fetched, if not as the image is: the API's create pulls no image,
+	// artifactPolicy is how runwhp's own artifacts, the emulators and
+	// FreeBSD's kernel, are fetched, if not as the image is: the API's create pulls no image,
 	// its client does, but fetches them. Empty means as the image.
 	artifactPolicy image.Policy
 	command        []string // replaces the image's Cmd when not empty
@@ -879,6 +879,7 @@ func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Poli
 	// The kernel is fetched now, if it has to be, so that booting later
 	// needs no network. Only a kernel named explicitly is recorded.
 	if cfg.FreeBSD() {
+		policy := cmp.Or(s.artifactPolicy, policy)
 		if _, err := vmm.ResolveFreeBSD(ctx, root, policy); err != nil {
 			return nil, err
 		}

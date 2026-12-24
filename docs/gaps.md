@@ -535,6 +535,10 @@
   `--timestamps` prints UTC times, where Docker Compose's are local.
 - `compose`'s containers boot runwhp's kernel, or `RUNWHP_KERNEL`'s, never
   with `--module`.
+- `docker start -a` of a container that has stopped is refused, "unable to
+  upgrade to tcp, received 409", though Docker does it: the CLI attaches
+  first, and the Engine API attaches to no stopped container. `docker start`
+  works, as does `start -a` of a created container, and runwhp's own of both.
 - The Engine API is tested with the docker CLI 29, Docker Compose 5.7,
   testcontainers-go 0.45, Testcontainers for Java 2.0 and for Node 12.2,
   Traefik 3.8, Docker's Go SDK, docker-py 7.2 and the Dev Containers CLI
