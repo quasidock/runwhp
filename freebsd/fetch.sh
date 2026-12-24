@@ -1,8 +1,9 @@
 #!/bin/sh
-# Takes FreeBSD's kernel and rescue program from the release that the file
-# release names, unchanged, and leaves them in DIR with its copyright notice
-# and its source, for kernel/push -freebsd to publish. Give DIR to runwhp as
-# RUNWHP_FREEBSD to boot them before they are published.
+# Takes FreeBSD's kernel, its modules fusefs and nullfs, and its rescue
+# program from the release that the file release names, unchanged, and leaves
+# them in DIR with its copyright notice and its source, for
+# kernel/push -freebsd to publish. Give DIR to runwhp as RUNWHP_FREEBSD to
+# boot them before they are published.
 #
 #	freebsd/fetch.sh DIR [SETS]
 #
@@ -29,11 +30,14 @@ wait $k && wait $b && wait $s
 
 # /rescue's programs are one file by many names, the first of which, in the
 # set's order, is "[".
-xz -dc "$sets/kernel.txz" | tar -xOf - ./boot/kernel/kernel > "$dir/kernel"
+for f in kernel fusefs.ko nullfs.ko; do
+	xz -dc "$sets/kernel.txz" | tar -xOf - "./boot/kernel/$f" > "$dir/$f" &
+done
+wait
 xz -dc "$sets/base.txz" | tar -xOf - './rescue/[' > "$dir/rescue"
 xz -dc "$sets/base.txz" | tar -xOf - ./COPYRIGHT > "$dir/COPYRIGHT"
 cp "$sets/src.txz" "$dir/src.txz"
-for f in kernel rescue COPYRIGHT; do
+for f in kernel fusefs.ko nullfs.ko rescue COPYRIGHT; do
 	[ -s "$dir/$f" ] || { echo "$f is not in the release's sets" >&2; exit 1; }
 done
 cat > "$dir/build-info.json" <<INFO

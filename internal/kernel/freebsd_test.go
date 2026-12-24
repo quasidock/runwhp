@@ -44,8 +44,8 @@ func fakePVH() []byte {
 }
 
 func testFreeBSD() *FreeBSDArtifact {
-	return &FreeBSDArtifact{Kernel: fakePVH(), Rescue: bytes.Repeat([]byte("rescue "), 1000), Licence: []byte("COPYRIGHT"), Source: []byte("src"),
-		Annotations: map[string]string{"org.opencontainers.image.version": "15.2-1"}}
+	return &FreeBSDArtifact{Kernel: fakePVH(), Rescue: bytes.Repeat([]byte("rescue "), 1000), Fuse: []byte("fuse"), Null: []byte("null"),
+		Licence: []byte("COPYRIGHT"), Source: []byte("src"), Annotations: map[string]string{"org.opencontainers.image.version": "15.2-1"}}
 }
 
 func publishFreeBSD(t *testing.T, host string, a *FreeBSDArtifact) Pin {
@@ -75,7 +75,7 @@ func TestEnsureFreeBSD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for p, want := range map[string][]byte{f.Kernel: a.Kernel, f.Rescue: a.Rescue} {
+	for p, want := range map[string][]byte{f.Kernel: a.Kernel, f.Rescue: a.Rescue, f.Fuse: a.Fuse, f.Null: a.Null} {
 		if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("%s is not what was published: %v", p, err)
 		}
@@ -145,10 +145,10 @@ func TestFreeBSDManifest(t *testing.T) {
 	}
 	again, _, _ := testFreeBSD().Manifest()
 	var m v1.Manifest
-	if err := json.Unmarshal(raw, &m); err != nil || !bytes.Equal(raw, again) || len(m.Layers) != 4 || len(blobs) != 5 {
+	if err := json.Unmarshal(raw, &m); err != nil || !bytes.Equal(raw, again) || len(m.Layers) != 6 || len(blobs) != 7 {
 		t.Errorf("%d layers, %d blobs, %v", len(m.Layers), len(blobs), err)
 	}
-	for _, k := range []string{FreeBSDKernelSum, FreeBSDRescueSum} {
+	for _, k := range FreeBSDSums {
 		if len(m.Annotations[k]) != 64 {
 			t.Errorf("annotation %s is %q", k, m.Annotations[k])
 		}
@@ -158,10 +158,12 @@ func TestFreeBSDManifest(t *testing.T) {
 	if _, _, err := bad.Manifest(); err == nil {
 		t.Error("what is no kernel was taken")
 	}
-	bad = testFreeBSD()
-	bad.Source = nil
-	if _, _, err := bad.Manifest(); err == nil {
-		t.Error("an artifact without its source was taken")
+	for _, drop := range []func(*FreeBSDArtifact){func(a *FreeBSDArtifact) { a.Source = nil }, func(a *FreeBSDArtifact) { a.Fuse = nil }, func(a *FreeBSDArtifact) { a.Null = nil }} {
+		bad = testFreeBSD()
+		drop(bad)
+		if _, _, err := bad.Manifest(); err == nil {
+			t.Error("an artifact that lacks a file was taken")
+		}
 	}
 }
 

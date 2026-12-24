@@ -216,7 +216,8 @@ func runFreeBSD(dir, repo, project string, dryRun bool) error {
 	for _, f := range []struct {
 		name string
 		dst  *[]byte
-	}{{kernel.FreeBSDKernel, &a.Kernel}, {kernel.FreeBSDRescue, &a.Rescue}, {"COPYRIGHT", &a.Licence}, {"src.txz", &a.Source}} {
+	}{{kernel.FreeBSDKernel, &a.Kernel}, {kernel.FreeBSDRescue, &a.Rescue}, {kernel.FreeBSDFuse, &a.Fuse}, {kernel.FreeBSDNull, &a.Null},
+		{"COPYRIGHT", &a.Licence}, {"src.txz", &a.Source}} {
 		data, err := os.ReadFile(filepath.Join(dir, f.name))
 		if err != nil {
 			return err
@@ -234,7 +235,7 @@ func runFreeBSD(dir, repo, project string, dryRun bool) error {
 	const ns = "io.github.quasidock.runwhp.freebsd."
 	a.Annotations = map[string]string{
 		"org.opencontainers.image.title":       "FreeBSD kernel for runwhp",
-		"org.opencontainers.image.description": "FreeBSD " + info.Release + "-RELEASE's GENERIC kernel and rescue program, unchanged, which runwhp's FreeBSD guests boot",
+		"org.opencontainers.image.description": "FreeBSD " + info.Release + "-RELEASE's GENERIC kernel, two of its modules and the rescue program, unchanged, which runwhp's FreeBSD guests boot",
 		"org.opencontainers.image.version":     tagName,
 		"org.opencontainers.image.created":     info.Created,
 		"org.opencontainers.image.source":      project,
@@ -244,7 +245,7 @@ func runFreeBSD(dir, repo, project string, dryRun bool) error {
 		ns + "base.txz.sha256":                 info.BaseSet,
 		ns + "src.txz.sha256":                  info.SourceSet,
 	}
-	return push(tag, a, dryRun, "raise REVISION in freebsd/release", []string{kernel.FreeBSDKernelSum, kernel.FreeBSDRescueSum})
+	return push(tag, a, dryRun, "raise REVISION in freebsd/release", kernel.FreeBSDSums)
 }
 
 func readJSON(path string, v any) error {
