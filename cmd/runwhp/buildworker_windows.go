@@ -49,6 +49,9 @@ type workerReq struct {
 	Config   *container.Config `json:"config,omitempty"`
 	Process  bool              `json:"process,omitempty"`
 	Writable bool              `json:"writable,omitempty"`
+	// Keep, with close, are the layers of the image that the step's root is
+	// that of: see vmm.Guest.Keep.
+	Keep []string `json:"keep,omitempty"`
 }
 
 type workerRes struct {
@@ -209,6 +212,9 @@ func (w *buildWorker) do(ctx context.Context, r workerReq) workerRes {
 		w.g = nil
 		w.mu.Unlock()
 		if g != nil {
+			if r.Keep != nil {
+				g.Keep(r.Keep)
+			}
 			g.Close()
 		}
 		return workerRes{OK: true}
@@ -385,7 +391,7 @@ func (h *workerHost) Boot(ctx context.Context, s vmm.Step) (build.StepGuest, err
 		}
 		return nil, err
 	}
-	return &workerGuest{h}, nil
+	return &workerGuest{h: h}, nil
 }
 
 // Close is build.GuestHost's: the worker ends as its stdin closes, or with
@@ -402,7 +408,10 @@ func (h *workerHost) Close() error {
 }
 
 // workerGuest is a guest in a build worker.
-type workerGuest struct{ h *workerHost }
+type workerGuest struct {
+	h    *workerHost
+	keep []string
+}
 
 func (g *workerGuest) Dial(ctx context.Context) (io.ReadWriteCloser, error) {
 	return winpipe.Dial(ctx, g.h.pipe)
@@ -422,7 +431,9 @@ func (g *workerGuest) Run(ctx context.Context) (int, error) {
 	return res.Code, nil
 }
 
+func (g *workerGuest) Keep(layers []string) { g.keep = layers }
+
 func (g *workerGuest) Close() {
-	g.h.request(context.Background(), workerReq{Op: "close"})
+	g.h.request(context.Background(), workerReq{Op: "close", Keep: g.keep})
 	g.h.out.Store(nil)
 }

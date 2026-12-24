@@ -267,3 +267,12 @@ func Native(p ocispec.Platform) bool {
 	n := Normalize(p)
 	return n.OS == "linux" && (n.Architecture == "amd64" || n.Architecture == "386") || n.OS == "freebsd" && n.Architecture == "amd64"
 }
+
+// Buildable reports whether runwhp builds images of p, and Builds says of
+// which it does.
+func Buildable(p ocispec.Platform) bool {
+	n := Normalize(p)
+	return n.OS == "linux" || n.OS == "freebsd" && n.Architecture == "amd64"
+}
+
+const Builds = "runwhp builds images of linux and freebsd/amd64 only"

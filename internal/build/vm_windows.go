@@ -4,6 +4,7 @@ package build
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,10 +41,12 @@ type VM struct {
 	Images *image.Store
 	Policy image.Policy
 	// Memory, CPUs and StorageSize size each RUN step's guest and its
-	// writable layer.
-	Memory      uint64
-	CPUs        int
-	StorageSize int64
+	// writable layer. A FreeBSD guest, which has all its memory from its
+	// boot, has FreeBSDMemory, or vmm's own default if that is 0.
+	Memory        uint64
+	FreeBSDMemory uint64
+	CPUs          int
+	StorageSize   int64
 	// Kernel is the kernel to boot, if not runwhp's own.
 	Kernel string
 	Debug  bool
@@ -72,6 +75,9 @@ type StepGuest interface {
 	Dial(ctx context.Context) (io.ReadWriteCloser, error)
 	// Run runs the guest's process, and returns its exit code.
 	Run(ctx context.Context) (int, error)
+	// Keep has what a FreeBSD guest's step made kept as the root of an
+	// image with layers, once Close has stopped it.
+	Keep(layers []string)
 	// Close stops the guest.
 	Close()
 }
@@ -98,7 +104,7 @@ func (v *VM) Fork(ctx context.Context) (Worker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("starting a build worker: %w", err)
 	}
-	return &VM{Root: v.Root, Images: v.Images, Policy: v.Policy, Memory: v.Memory, CPUs: v.CPUs, StorageSize: v.StorageSize,
+	return &VM{Root: v.Root, Images: v.Images, Policy: v.Policy, Memory: v.Memory, FreeBSDMemory: v.FreeBSDMemory, CPUs: v.CPUs, StorageSize: v.StorageSize,
 		Kernel: v.Kernel, Debug: v.Debug, Spawn: v.Spawn, host: h}, nil
 }
 
@@ -264,6 +270,11 @@ func client(g StepGuest, name string) *rootfs.Client {
 // changes read back as a layer, by the same guest.
 func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 	cfg := v.config(s.Layers)
+	bsd := s.Platform.OS == "freebsd"
+	if bsd {
+		cfg.Platform = platform.Format(s.Platform)
+		cfg.Memory = cmp.Or(v.FreeBSDMemory, vmm.FreeBSDMemory)
+	}
 	if s.Run != nil {
 		if err := v.process(cfg, s.Run); err != nil {
 			return Layer{}, err
@@ -320,6 +331,9 @@ func (v *VM) Step(ctx context.Context, s *Step) (Layer, error) {
 	d, empty, err := v.Images.ImportDiff(rec.Reader(diff, "diff-wait"))
 	if err != nil {
 		return Layer{}, fmt.Errorf("storing the step's layer: %w", err)
+	}
+	if bsd && !empty {
+		g.Keep(append(cfg.Layers[:len(cfg.Layers):len(cfg.Layers)], d))
 	}
 	end()
 	end = func() {}
@@ -442,6 +456,10 @@ func (v *VM) process(cfg *container.Config, p *Process) error {
 // source, with no target yet. A layers mount's layers are numbered among
 // the guest's: the root's, or after them, cfg's ExtraLayers.
 func sourceMount(cfg *container.Config, m Mount) (guestspec.Mount, error) {
+	if m.Kind == "layers" && cfg.FreeBSD() {
+		cfg.ExtraRoots = append(cfg.ExtraRoots, m.Layers)
+		return guestspec.Mount{Kind: guestspec.MountLayers, Path: m.Source, ReadOnly: true, Layers: []int{len(cfg.ExtraRoots) - 1}}, nil
+	}
 	if m.Kind == "layers" {
 		gm := guestspec.Mount{Kind: guestspec.MountLayers, Path: m.Source, ReadOnly: m.ReadOnly, Discard: !m.ReadOnly}
 		for _, d := range m.Layers {

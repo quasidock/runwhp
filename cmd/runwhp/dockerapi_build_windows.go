@@ -81,6 +81,7 @@ type buildArgs struct {
 	HostNetwork bool     `json:"hostNetwork,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`
 	Memory      uint64   `json:"memory,omitempty"`
+	MemoryGiven bool     `json:"memoryGiven,omitempty"`
 	CPUs        int      `json:"cpus,omitempty"`
 	Quiet       bool     `json:"quiet,omitempty"`
 	// Remote is a git or URL context to fetch, in place of the body's.
@@ -162,6 +163,7 @@ func (s *apiServer) postBuild(w http.ResponseWriter, r *http.Request) error {
 	if m := q.Get("memory"); m != "" && m != "0" {
 		memory = m
 	}
+	a.MemoryGiven = memory != ""
 	if a.Memory, err = parseMemory(memory); err != nil {
 		return badRequest("%v", err)
 	}
@@ -307,7 +309,7 @@ func jobBuild(ctx context.Context, root string, args json.RawMessage, in io.Read
 	for _, ref := range a.CacheFrom {
 		from = append(from, buildcache.Spec{Type: "registry", Ref: ref})
 	}
-	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: a.Pull, memory: a.Memory, cpus: a.CPUs, cacheFrom: from}, progress)
+	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: a.Pull, memory: a.Memory, memoryGiven: a.MemoryGiven, cpus: a.CPUs, cacheFrom: from}, progress)
 	if err != nil {
 		var le *rbuild.LocatedError
 		if errors.As(err, &le) && !a.Quiet {

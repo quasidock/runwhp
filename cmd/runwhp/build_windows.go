@@ -75,7 +75,8 @@ COPY and ADD in a guest of its own. PATH is the build context, a directory;
       --platform P       the image's platform, as os/arch[/variant]; the
                          host's, or DOCKER_DEFAULT_PLATFORM's, by default.
                          RUN steps of another run under QEMU
-  -m, --memory SIZE      each RUN step's memory; half this machine's by default
+  -m, --memory SIZE      each RUN step's memory; half this machine's by default,
+                         and 2g for a FreeBSD image
       --cpus N           each RUN step's vCPUs; the host's, up to 4, by default
       --progress MODE    plain (the default), auto, or quiet, as -q
       --debug            the guests' kernel consoles and runwhp's steps
@@ -318,7 +319,7 @@ func cmdBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *quiet {
 		out = nil
 	}
-	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: *pull, memory: mem, cpus: ncpu, debug: *debug,
+	res, err := buildImage(ctx, root, buildRequest{opts: opts, refs: refs, pull: *pull, memory: mem, memoryGiven: *memory != "", cpus: ncpu, debug: *debug,
 		outputs: outs, stdout: stdout, cacheFrom: importing, cacheTo: exporting}, out)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -402,8 +403,11 @@ type buildRequest struct {
 	refs   []string // the names to give the image, normalized
 	pull   bool     // pull every FROM image, though it is in the store
 	memory uint64   // each step's guest
-	cpus   int
-	debug  bool
+	// memoryGiven says that memory was asked for, and is not the default,
+	// which a FreeBSD step's guest has another of.
+	memoryGiven bool
+	cpus        int
+	debug       bool
 	// outputs are -o's; stdout is where a tar to stdout goes.
 	outputs []buildOutput
 	stdout  io.Writer
@@ -443,7 +447,11 @@ func buildVM(root string, req buildRequest) *build.VM {
 	if req.pull {
 		policy = image.PullAlways
 	}
-	return &build.VM{Root: root, Images: image.Open(root), Policy: policy, Memory: req.memory, CPUs: req.cpus,
+	var bsd uint64
+	if req.memoryGiven {
+		bsd = req.memory
+	}
+	return &build.VM{Root: root, Images: image.Open(root), Policy: policy, Memory: req.memory, FreeBSDMemory: bsd, CPUs: req.cpus,
 		StorageSize: defaultDiskSize, Kernel: vmm.ExplicitKernel(""), Debug: req.debug,
 		Spawn: func(ctx context.Context) (build.GuestHost, error) { return spawnBuildWorker(ctx, root) }}
 }

@@ -54,8 +54,8 @@ func buildPlatform(platforms ...string) (*ocispec.Platform, error) {
 			if err != nil {
 				return nil, err
 			}
-			if p.OS != "linux" {
-				return nil, fmt.Errorf("platform %s is not supported: runwhp builds linux images only", s)
+			if !platform.Buildable(p) {
+				return nil, fmt.Errorf("platform %s is not supported: %s", s, platform.Builds)
 			}
 			if !slices.ContainsFunc(ps, func(q ocispec.Platform) bool { return platform.Format(q) == platform.Format(p) }) {
 				ps = append(ps, p)

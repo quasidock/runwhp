@@ -84,7 +84,7 @@ func TestAPIImagePlatforms(t *testing.T) {
 	for _, c := range []struct{ platform, want string }{
 		{"bogus", `\"bogus\": unknown operating system or architecture`},
 		{"linux/amd64,linux/arm64", "Multi-platform build is not supported for the docker driver."},
-		{"windows/amd64", "runwhp builds linux images only"},
+		{"windows/amd64", "runwhp builds images of linux and freebsd/amd64 only"},
 	} {
 		if rec := do("POST", "/build?platform="+url.QueryEscape(c.platform), nil); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), c.want) {
 			t.Errorf("build for %s: %d %s", c.platform, rec.Code, rec.Body.String())

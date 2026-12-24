@@ -454,8 +454,21 @@ func TestFreeBSDDocker(t *testing.T) {
 	}
 	d.dok("pause", "bsd")
 	d.dok("unpause", "bsd")
-	if r := d.docker1("diff", "bsd"); r.code == 0 || !strings.Contains(r.stderr, "FreeBSD containers") {
-		t.Errorf("docker diff: %+v", r)
+	d.dok("exec", "bsd", "sh", "-c", "echo c > /committed")
+	if out := d.dok("diff", "bsd"); out != "A /committed\nA /v\n" {
+		t.Errorf("docker diff: %q", out)
+	}
+	d.dok("commit", "bsd", "bsd:committed")
+	if out := d.dok("run", "--rm", "bsd:committed", "cat", "/committed"); out != "c\n" {
+		t.Errorf("the image docker commit made: %q", out)
+	}
+	built := buildDir(t, map[string]string{"Dockerfile": "FROM " + img + "\nRUN uname -s > /s\nCOPY c /c\n", "c": "c\n"})
+	cmd := d.cmd(nil, "build", "--platform", "freebsd/amd64", "-t", "bsd:built", built)
+	cmd.Env = append(cmd.Env, "DOCKER_BUILDKIT=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("docker build: %v\n%s", err, out)
+	} else if out := d.dok("run", "--rm", "bsd:built", "cat", "/s", "/c"); out != "FreeBSD\nc\n" {
+		t.Errorf("the image docker build made: %q", out)
 	}
 	if r := d.docker1("run", "--rm", "--privileged", img, "true"); r.code == 0 || !strings.Contains(r.stderr, "FreeBSD containers do not take --privileged") {
 		t.Errorf("docker run --privileged: %+v", r)

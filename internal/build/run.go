@@ -91,6 +91,14 @@ func (b *builder) dispatchRun(ctx context.Context, s *stage, c *instructions.Run
 	if slices.Contains(c.FlagsUsed, "device") {
 		return errors.New("RUN --device is not supported by runwhp build")
 	}
+	if s.platform.OS == "freebsd" {
+		if host {
+			return errors.New("RUN --network=host is not supported for FreeBSD images")
+		}
+		if instructions.GetSecurity(c) == instructions.SecurityInsecure {
+			return errors.New("RUN --security=insecure is not supported for FreeBSD images")
+		}
+	}
 
 	env := s.env.list()
 	netKey := strconv.FormatBool(network)
@@ -151,6 +159,7 @@ func (b *builder) runMounts(ctx context.Context, s *stage, c *instructions.RunCo
 	var out []Mount
 	var key, env []string
 	sshIndex, sshTarget := 0, ""
+	bsd := s.platform.OS == "freebsd"
 	for i, m := range instructions.GetMounts(c) {
 		target := m.Target
 		if target != "" && !path.IsAbs(target) {
@@ -159,6 +168,16 @@ func (b *builder) runMounts(ctx context.Context, s *stage, c *instructions.RunCo
 		var src fromSource
 		if i < len(from) {
 			src = from[i]
+		}
+		if bsd {
+			switch {
+			case m.Type == instructions.MountTypeSSH:
+				return nil, nil, nil, errors.New("RUN --mount=type=ssh is not supported for FreeBSD images")
+			case m.Type == instructions.MountTypeBind && !m.ReadOnly:
+				return nil, nil, nil, errors.New("RUN --mount=type=bind,rw is not supported for FreeBSD images: nothing keeps its writes from the source")
+			case src.stage != nil && src.stage.platform.OS != "freebsd":
+				return nil, nil, nil, errors.New("RUN --mount with from= shows FreeBSD images the files of other FreeBSD ones only: use COPY --from")
+			}
 		}
 		switch m.Type {
 		case instructions.MountTypeCache:
@@ -185,7 +204,11 @@ func (b *builder) runMounts(ctx context.Context, s *stage, c *instructions.RunCo
 				key = append(key, "cache", id, target, fmt.Sprint(m.ReadOnly), "from", skey)
 				continue
 			}
-			out = append(out, Mount{Kind: "cache", Target: target, ID: CacheVolume(id), CacheID: id, Private: m.CacheSharing == instructions.MountSharingPrivate, ReadOnly: m.ReadOnly, UID: m.UID, GID: m.GID, Mode: m.Mode})
+			vol := CacheVolume(id)
+			if bsd {
+				vol = CacheVolume("freebsd:" + id) // of another file system
+			}
+			out = append(out, Mount{Kind: "cache", Target: target, ID: vol, CacheID: id, Private: m.CacheSharing == instructions.MountSharingPrivate, ReadOnly: m.ReadOnly, UID: m.UID, GID: m.GID, Mode: m.Mode})
 			key = append(key, "cache", id, target, fmt.Sprint(m.ReadOnly))
 		case instructions.MountTypeTmpfs:
 			if target == "" {

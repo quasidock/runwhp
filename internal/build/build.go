@@ -659,8 +659,8 @@ func (b *builder) plan(stages []instructions.Stage) (*stage, error) {
 			if err != nil {
 				return nil, parser.WithLocation(fmt.Errorf("failed to parse platform %s: %w", word, err), st.Location)
 			}
-			if p.OS != "linux" {
-				return nil, parser.WithLocation(fmt.Errorf("platform %s is not supported: runwhp builds linux images only", word), st.Location)
+			if !platform.Buildable(p) {
+				return nil, parser.WithLocation(fmt.Errorf("platform %s is not supported: %s", word, platform.Builds), st.Location)
 			}
 			stagePlatform, platformSet = platform.Normalize(p), true
 		}
