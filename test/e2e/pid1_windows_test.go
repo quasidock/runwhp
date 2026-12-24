@@ -36,7 +36,7 @@ func TestPID1(t *testing.T) {
 	// stop of a PID 1 with no handler takes the timeout, then SIGKILL.
 	start := time.Now()
 	expect(t, cli(t, "stop", "-t", "1", host), host+"\n", 0)
-	if d := time.Since(start); d < 900*time.Millisecond || d > 5*time.Second {
+	if d := time.Since(start); d < 900*time.Millisecond || d > endedItself {
 		t.Errorf("stop -t 1 of sleep took %v", d)
 	}
 	expect(t, cli(t, "wait", host), "137\n", 0)
@@ -46,7 +46,7 @@ func TestPID1(t *testing.T) {
 	waitLog(t, trapped, "ready")
 	start = time.Now()
 	cli(t, "stop", trapped)
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > endedItself {
 		t.Errorf("stop of a trapping PID 1 took %v", d)
 	}
 	expect(t, cli(t, "wait", trapped), "5\n", 0)
@@ -88,7 +88,7 @@ func TestInit(t *testing.T) {
 	}
 	start := time.Now()
 	cli(t, "stop", name)
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > endedItself {
 		t.Errorf("stop took %v", d)
 	}
 	expect(t, cli(t, "wait", name), "3\n", 0)
@@ -98,7 +98,7 @@ func TestInit(t *testing.T) {
 	detached(t, "--name", sleeper, "--init", alpine, "sleep", "600")
 	start = time.Now()
 	cli(t, "stop", sleeper)
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > endedItself {
 		t.Errorf("stop of sleep took %v", d)
 	}
 	expect(t, cli(t, "wait", sleeper), "143\n", 0)
@@ -132,7 +132,7 @@ func TestInitClients(t *testing.T) {
 	expect(t, p.ok("exec", "-T", "a", "cat", "/proc/1/comm"), "docker-init\n", 0)
 	start := time.Now()
 	p.ok("stop", "a")
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > endedItself {
 		t.Errorf("stop took %v", d)
 	}
 }
@@ -163,7 +163,7 @@ func TestSystemdBoot(t *testing.T) {
 	if r := cli(t, "stop", name); r.code != 0 {
 		t.Fatalf("stop: %+v", r)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > endedItself {
 		t.Errorf("stop took %v", d)
 	}
 }
@@ -193,7 +193,7 @@ func TestS6Overlay(t *testing.T) {
 	if r := cli(t, "stop", name); r.code != 0 {
 		t.Fatalf("stop: %+v", r)
 	}
-	if d := time.Since(start); d > 9*time.Second {
+	if d := time.Since(start); d > endedItself {
 		t.Errorf("stop took %v", d)
 	}
 	expect(t, cli(t, "wait", name), "0\n", 0)

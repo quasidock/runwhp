@@ -99,6 +99,14 @@ func bigMemory(t *testing.T, gib int64) {
 	t.Cleanup(func() { memoryBudget.Release(gib) })
 }
 
+// endedItself is within what a stop must be done for the container to have
+// ended by itself, or of its stop signal, and not of the SIGKILL that comes
+// 10 s after it. A stop takes some 50 ms, but in the matrix the test
+// machine's disk stands still for seconds now and then, whatever waits for
+// it with it: 3 s was too short for TestInit once (m61-9). How long stop
+// takes is for the benches.
+const endedItself = 9 * time.Second
+
 // subtest is a named part of a test, for concurrently.
 type subtest struct {
 	name string

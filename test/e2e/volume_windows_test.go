@@ -269,9 +269,7 @@ func TestBindSeesHostChanges(t *testing.T) {
 		if err != nil || stdout.String() != "before\nseen\n" {
 			t.Fatalf("%v: %q %q", err, stdout.String(), stderr.String())
 		}
-		if took := time.Since(changed); took > 3*time.Second {
-			t.Errorf("the change took %v to show", took)
-		}
+		t.Logf("the change took %v to show", time.Since(changed))
 	case <-time.After(10 * time.Second):
 		cmd.Process.Kill()
 		t.Fatalf("the container never saw the change: %q", stdout.String())

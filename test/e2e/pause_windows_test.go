@@ -96,7 +96,7 @@ func TestPauseSignals(t *testing.T) {
 	expect(t, cli(t, "pause", name), name+"\n", 0)
 	start = time.Now()
 	expect(t, cli(t, "stop", name), name+"\n", 0)
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > endedItself {
 		t.Errorf("stop of a paused container took %v", took)
 	}
 	if s := stateOf(t, name); s.Status != "stopped" || exitCodeOf(s) != 3 {

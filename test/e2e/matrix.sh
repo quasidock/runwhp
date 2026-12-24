@@ -34,8 +34,8 @@ mkdir -p "$out"
 "$GO" build -o out/hostperf.exe ./test/e2e/internal/hostperf || exit 1
 export RUNWHP_E2E=1
 
-# How the host fares, every 2 s, for when something stalls.
-out/hostperf.exe >"$out/host.csv" &
+# How the host fares, its disk included, every 2 s, for when something stalls.
+out/hostperf.exe "$out/host.disk" >"$out/host.csv" &
 hostperf=$!
 trap 'kill $hostperf 2>/dev/null' EXIT
 

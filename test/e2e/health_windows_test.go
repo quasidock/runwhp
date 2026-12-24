@@ -130,14 +130,11 @@ func TestHealthcheck(t *testing.T) {
 		subtest{"image", func(t *testing.T) {
 			s := store.in(t)
 			dir := t.TempDir()
-			os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM "+base+"\nHEALTHCHECK --interval=1s --start-period=5s --start-interval=200ms CMD [\"true\"]\n"), 0o644)
+			os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM "+base+"\nHEALTHCHECK --interval=1m --start-period=30s --start-interval=200ms CMD [\"true\"]\n"), 0o644)
 			s.ok("build", "-q", "-t", "healthy:1", dir)
 			run(s, "--name", "h3", "healthy:1", "sleep", "300")
-			start := time.Now()
-			s.waitHealth("h3", "healthy", 10*time.Second)
-			if d := time.Since(start); d > 3*time.Second {
-				t.Errorf("the image's start interval: healthy after %v", d)
-			}
+			// By its start interval: its interval is a minute.
+			s.waitHealth("h3", "healthy", 20*time.Second)
 			run(s, "--name", "h4", "--no-healthcheck", "healthy:1", "sleep", "300")
 			time.Sleep(1500 * time.Millisecond)
 			if h := s.healthOf("h4"); h != nil {
