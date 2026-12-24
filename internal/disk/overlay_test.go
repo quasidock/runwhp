@@ -16,6 +16,8 @@ type memory struct {
 	now   []byte
 	disk  []byte // as of the last Sync
 	dirty map[int64]bool
+	// zeroed is how much Zero gave back.
+	zeroed int64
 }
 
 const sector = 512
@@ -50,6 +52,20 @@ func (m *memory) Sync() error {
 		copy(m.disk[s*sector:(s+1)*sector], m.now[s*sector:])
 	}
 	clear(m.dirty)
+	return nil
+}
+
+// Zero is on the disk at once, as the space a file gives back may be, though
+// what was written before it is not.
+func (m *memory) Zero(off, n int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.now[off : off+n])
+	clear(m.disk[off : off+n])
+	for s := off / sector; s < (off+n)/sector; s++ {
+		delete(m.dirty, s)
+	}
+	m.zeroed += n
 	return nil
 }
 
@@ -238,7 +254,17 @@ func FuzzOverlay(f *testing.F) {
 			off := int64(in[1])<<8 | int64(in[2])
 			off = off * sector % testSize
 			n := min((int64(in[3])+1)*sector, testSize-off)
-			switch in[0] % 5 {
+			switch in[0] % 6 {
+			case 5: // whole clusters are free, and read as they like
+				if err := o.Zero(off, n); err != nil {
+					t.Fatal(err)
+				}
+				c, end := (off+overlayCluster-1)/overlayCluster*overlayCluster, (off+n)/overlayCluster*overlayCluster
+				if c < end {
+					if _, err := o.ReadAt(model[c:end], c); err != nil {
+						t.Fatal(err)
+					}
+				}
 			case 0:
 				p := bytes.Repeat([]byte{byte(i + 1)}, int(n))
 				o.WriteAt(p, off)
@@ -251,7 +277,7 @@ func FuzzOverlay(f *testing.F) {
 			case 2:
 				o.Sync()
 			default:
-				if in[0]%5 == 4 { // Windows restarts, in good order
+				if in[0]%6 == 4 { // Windows restarts, in good order
 					o.Sync()
 					boot += 100
 				}
@@ -264,6 +290,14 @@ func FuzzOverlay(f *testing.F) {
 		got := make([]byte, testSize)
 		if _, err := o.ReadAt(got, 0); err != nil || !bytes.Equal(got, model) {
 			t.Fatalf("the disk differs, %v", err)
+		}
+		// Only to be read, once it is synced.
+		o.Sync()
+		if o, err = ReadOverlay(bytes.NewReader(base), testSize, file, [32]byte{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.ReadAt(got, 0); err != nil || !bytes.Equal(got, model) {
+			t.Fatalf("opened to be read, the disk differs, %v", err)
 		}
 	})
 }

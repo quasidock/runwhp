@@ -29,9 +29,11 @@ const (
 	fsFpg        = 188
 	fsClean      = 209
 	fsMetackhash = 1308
+	fsFlags      = 1312
 	fsMagic      = 1372
 
-	ckCylgrp = 2 // in fs_metackhash: groups have a check-hash
+	ckCylgrp = 2     // in fs_metackhash: groups have a check-hash
+	flagTrim = 0x400 // in fs_flags: the disk is told what is freed
 
 	// And in struct cg.
 	cgMagicAt    = 4
@@ -66,6 +68,16 @@ func Clean(r io.ReaderAt) (bool, error) {
 		return false, err
 	}
 	return sb[fsClean] != 0, nil
+}
+
+// Trims reads whether the file system on a disk tells the disk what it has
+// freed, as newfs -t or tunefs -t enable has it.
+func Trims(r io.ReaderAt) (bool, error) {
+	sb, err := readSuper(r)
+	if err != nil {
+		return false, err
+	}
+	return le.Uint32(sb[fsFlags:])&flagTrim != 0, nil
 }
 
 // Disk is what InitInodes changes.

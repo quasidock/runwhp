@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -396,6 +397,17 @@ func TestBlkDiscard(t *testing.T) {
 	}
 }
 
+// freedFile notes what is freed of it.
+type freedFile struct {
+	BlockFile
+	freed []int64 // offsets and lengths
+}
+
+func (f *freedFile) Free(off, n int64) error {
+	f.freed = append(f.freed, off, n)
+	return nil
+}
+
 func TestBlkFeatures(t *testing.T) {
 	file := newMemFile(512)
 	for i, c := range []struct {
@@ -416,6 +428,18 @@ func TestBlkFeatures(t *testing.T) {
 	plain := struct{ BlockFile }{file}
 	if (&Blk{File: plain, Discard: true}).Features()&blkFeatDiscard != 0 {
 		t.Error("discard offered by a file without Zero")
+	}
+	// One that gives space back when it likes gets no zeros to write.
+	lazy := &freedFile{BlockFile: file}
+	d := &Blk{File: lazy, Sectors: 1, Discard: true}
+	if got := d.Features() &^ (FeatVersion1 | blkFeatSegMax); got != blkFeatDiscard {
+		t.Errorf("a file that frees has features %#x", got)
+	}
+	if cfg := d.Config(); le.Uint32(cfg[36:]) != blkMaxZeroes || le.Uint32(cfg[48:]) != 0 || cfg[56] != 0 {
+		t.Errorf("its configuration is % x", cfg)
+	}
+	if st, _ := d.serve(&blkReq{kind: blkDiscard, segs: []blkSeg{{8, 16, 0}, {100, 1, 0}}}); st != blkOK || !slices.Equal(lazy.freed, []int64{8 * 512, 16 * 512, 100 * 512, 512}) {
+		t.Errorf("DISCARD: %d, %v", st, lazy.freed)
 	}
 
 	cfg := (&Blk{File: file, Sectors: 1 << 20, Discard: true}).Config()

@@ -50,6 +50,14 @@ type BlockFile interface {
 	Sync() error
 }
 
+// Freer is a BlockFile that can give a range's space back to the host, when
+// it likes: what the range reads as from then on, until it is written, is not
+// said. A disk of one offers DISCARD, but not WRITE_ZEROES.
+type Freer interface {
+	BlockFile
+	Free(off, n int64) error
+}
+
 // Zeroer is a BlockFile that can make a range read as zeros and give its
 // space back to the host.
 type Zeroer interface {
@@ -70,7 +78,8 @@ type Blk struct {
 	// for the host's disk: right for a disk thrown away after the run.
 	Flush bool
 	// Discard offers DISCARD and WRITE_ZEROES, which free the host's space.
-	// File must be a Zeroer, and the disk writable.
+	// File must be a Zeroer, or for DISCARD alone a Freer, and the disk
+	// writable.
 	Discard bool
 	Serial  string // returned by VIRTIO_BLK_T_GET_ID; at most 20 bytes
 	// Workers caps the requests served at once. Zero means 16.
@@ -127,8 +136,14 @@ func (d *Blk) QueueVectors() bool { return d.Queues > 1 }
 func (d *Blk) Reset() { d.gen++ }
 
 func (d *Blk) discards() bool {
+	_, zeroes := d.File.(Zeroer)
+	_, frees := d.File.(Freer)
+	return d.Discard && (zeroes || frees) && !d.ReadOnly
+}
+
+func (d *Blk) writesZeroes() bool {
 	_, ok := d.File.(Zeroer)
-	return d.Discard && ok && !d.ReadOnly
+	return ok && d.discards()
 }
 
 func (d *Blk) Features() uint64 {
@@ -143,7 +158,10 @@ func (d *Blk) Features() uint64 {
 		f |= blkFeatFlush
 	}
 	if d.discards() {
-		f |= blkFeatDiscard | blkFeatWriteZeroes
+		f |= blkFeatDiscard
+	}
+	if d.writesZeroes() {
+		f |= blkFeatWriteZeroes
 	}
 	return f
 }
@@ -157,9 +175,11 @@ func (d *Blk) Config() []byte {
 		le.PutUint32(cfg[36:], blkMaxZeroes)         // max_discard_sectors
 		le.PutUint32(cfg[40:], blkMaxSegs)           // max_discard_seg
 		le.PutUint32(cfg[44:], DiscardAlignment/512) // discard_sector_alignment
-		le.PutUint32(cfg[48:], blkMaxZeroes)         // max_write_zeroes_sectors
-		le.PutUint32(cfg[52:], blkMaxSegs)           // max_write_zeroes_seg
-		cfg[56] = 1                                  // write_zeroes_may_unmap
+	}
+	if d.writesZeroes() {
+		le.PutUint32(cfg[48:], blkMaxZeroes) // max_write_zeroes_sectors
+		le.PutUint32(cfg[52:], blkMaxSegs)   // max_write_zeroes_seg
+		cfg[56] = 1                          // write_zeroes_may_unmap
 	}
 	return cfg
 }
@@ -330,7 +350,7 @@ func (d *Blk) parse(c Chain, chainErr error) (r blkReq, status byte, ready bool)
 		copy(r.data[0].Data, id)
 		return r, blkOK, true
 	case blkDiscard, blkWriteZeroes:
-		if !d.discards() {
+		if !d.discards() || r.kind == blkWriteZeroes && !d.writesZeroes() {
 			return r, blkUnsupported, true
 		}
 		if total == 0 || total%blkSegLen != 0 || total/blkSegLen > blkMaxSegs {
@@ -412,7 +432,6 @@ func (d *Blk) serve(r *blkReq) (byte, uint32) {
 		}
 		return blkOK, 0
 	case blkDiscard, blkWriteZeroes:
-		z := d.File.(Zeroer)
 		for _, s := range r.segs {
 			d.Discards.Add(1)
 			off, n := int64(s.sector*512), int64(s.num)*512
@@ -423,8 +442,10 @@ func (d *Blk) serve(r *blkReq) (byte, uint32) {
 				for done := int64(0); done < n && err == nil; done += int64(len(z)) {
 					_, err = d.File.WriteAt(z[:min(int64(len(z)), n-done)], off+done)
 				}
+			} else if f, ok := d.File.(Freer); ok && r.kind == blkDiscard {
+				err = f.Free(off, n)
 			} else {
-				err = z.Zero(off, n)
+				err = d.File.(Zeroer).Zero(off, n)
 			}
 			if err != nil {
 				return blkErr, 0

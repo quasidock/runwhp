@@ -368,6 +368,32 @@ func (o *Overlay) mark(c, n int64) error {
 	return nil
 }
 
+// zeroer is a Backing that makes a range read as zeros, and gives its space
+// back: a File.
+type zeroer interface{ Zero(off, n int64) error }
+
+// Zero gives back the space of the clusters that lie whole within the n
+// bytes at off, whose contents are of no more use: those the file has read
+// as zeros from then on, and those of the base as they did. Nothing may be
+// written there meanwhile.
+func (o *Overlay) Zero(off, n int64) error {
+	z, ok := o.f.(zeroer)
+	if !ok || !o.inside(0, off) || n < 0 || n > o.size-off {
+		return nil
+	}
+	first, end := (off+overlayCluster-1)/overlayCluster, (off+n)/overlayCluster
+	for c := first; c < end; {
+		run, has := o.span(c*overlayCluster, (end-c)*overlayCluster)
+		if has {
+			if err := z.Zero(o.at(c*overlayCluster), run); err != nil {
+				return err
+			}
+		}
+		c += run / overlayCluster
+	}
+	return nil
+}
+
 // Sync makes what was written durable.
 func (o *Overlay) Sync() error {
 	if !o.keep {
