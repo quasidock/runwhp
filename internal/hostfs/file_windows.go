@@ -5,6 +5,7 @@ package hostfs
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -32,7 +33,7 @@ func dataAccess(flags uint32) uint32 {
 // Windows refuse that, and 0 otherwise.
 func (fs *FS) openAccess(flags uint32) (access, fallback uint32) {
 	access = dataAccess(flags)
-	if fs.Writeback && flags&fuse.OAccMode == fuse.OWronly {
+	if (fs.Writeback || fs.FreeBSD) && flags&fuse.OAccMode == fuse.OWronly {
 		return dataAccess(flags&^fuse.OAccMode | fuse.ORdwr), access
 	}
 	return access, 0
@@ -91,12 +92,53 @@ func (fs *FS) addHandle(h windows.Handle, key fileID, p path, sh *share, write, 
 	return fh, o
 }
 
-func (fs *FS) file(fh uint64) (windows.Handle, error) {
-	h, err := fs.openFile(fh)
-	if err != nil {
-		return 0, err
+// withFile calls f with the open file fh, whose Windows handle stays open
+// until f returns.
+func (fs *FS) withFile(fh uint64, f func(h *handle) error) error {
+	for {
+		h, err := fs.openFile(fh)
+		if err != nil {
+			return err
+		}
+		if ok, err := h.use(func(windows.Handle) error { return f(h) }); ok {
+			return err
+		}
+		// Parked, and closed, since: it is opened anew.
 	}
-	return h.h, nil
+}
+
+// parkAfter is how long a FreeBSD guest's handle for reading may go unread
+// before it is parked.
+const parkAfter = 100 * time.Millisecond
+
+// park closes the Windows handle of a FreeBSD guest's open file fh, which
+// is opened again should it be used, by openStandIn. Windows refuses to have
+// a file that is open replaced by another, as many an editor saves one,
+// whoever has it open: and a program that watches files with kqueue keeps
+// each open, without ever reading it, and has the guest's kernel keep the
+// handles of those that have read it. So a handle is parked as a program
+// closes the file, and, with idle, one that was only opened, a while on.
+func (fs *FS) park(fh uint64, idle bool) {
+	fs.mu.Lock()
+	h := fs.handles[fh]
+	if h == nil || h.h == 0 || idle && (h.write || h.used.Load()) {
+		fs.mu.Unlock()
+		return
+	}
+	fs.handles[fh] = &handle{standIn: true, key: h.key, share: h.share}
+	fs.closedLocked(h)
+	fs.mu.Unlock()
+	fs.closeLater(h)
+}
+
+// closedLocked counts h, which was open, as closed.
+func (fs *FS) closedLocked(h *handle) {
+	if fs.opens[h.key]--; fs.opens[h.key] <= 0 {
+		delete(fs.opens, h.key)
+	}
+	if fs.fresh[h.key] == h {
+		delete(fs.fresh, h.key)
+	}
 }
 
 // openFile returns the open file fh.
@@ -115,10 +157,10 @@ func (fs *FS) openFile(fh uint64) (*handle, error) {
 	return h, nil
 }
 
-// openStandIn opens h, a handle the replayer has. FreeBSD's kernel keeps a
-// handle for as long as the file is in use, and uses it for another process
-// that has none of its own, as one that inherited the open file: the
-// replayer's then reads and writes as any would.
+// openStandIn opens h, a handle that was parked, or that the replayer has.
+// FreeBSD's kernel keeps a handle for as long as the file is in use, and uses
+// it for another process that has none of its own, as one that inherited the
+// open file: the replayer's then reads and writes as any would.
 func (fs *FS) openStandIn(fh uint64, h *handle) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -134,7 +176,7 @@ func (fs *FS) openStandIn(fh uint64, h *handle) error {
 		return nil // meanwhile
 	}
 	if gone {
-		return fuse.EBADF
+		return fuse.ESTALE
 	}
 	modes := []uint32{fuse.ORdwr, fuse.ORdonly, fuse.OWronly}
 	if h.share.ReadOnly {
@@ -153,7 +195,7 @@ func (fs *FS) openStandIn(fh uint64, h *handle) error {
 	}
 	if st, err := statHandle(wh); err != nil || st.key != h.key {
 		closeHandle(wh)
-		return fuse.EBADF // another file has its name now
+		return fuse.ESTALE // another file has its name now
 	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -208,6 +250,9 @@ func (fs *FS) Open(c fuse.Context, id uint64, flags uint32) (uint64, error) {
 		}
 	}
 	fh, _ := fs.addHandle(h, n.key, p, n.share, writes(flags), false)
+	if fs.FreeBSD && !writes(flags) {
+		time.AfterFunc(parkAfter, func() { fs.park(fh, true) })
+	}
 	return fh, nil
 }
 
@@ -285,61 +330,63 @@ func (fs *FS) Create(c fuse.Context, parent uint64, name string, flags, mode uin
 
 func (fs *FS) Read(c fuse.Context, id, fh uint64, off int64, buf []byte) (int, error) {
 	defer traceRead.Since(fstrace.Start())
-	h, err := fs.file(fh)
-	if err != nil {
-		return 0, err
-	}
 	n := 0
-	for n < len(buf) {
-		at := off + int64(n)
-		ov := windows.Overlapped{Offset: uint32(at), OffsetHigh: uint32(at >> 32)}
-		var done uint32
-		err := windows.ReadFile(h, buf[n:], &done, &ov)
-		n += int(done)
-		if errors.Is(err, windows.ERROR_HANDLE_EOF) || (err == nil && done == 0) {
-			break
+	err := fs.withFile(fh, func(h *handle) error {
+		h.used.Store(true)
+		for n < len(buf) {
+			at := off + int64(n)
+			ov := windows.Overlapped{Offset: uint32(at), OffsetHigh: uint32(at >> 32)}
+			var done uint32
+			err := windows.ReadFile(h.h, buf[n:], &done, &ov)
+			n += int(done)
+			if errors.Is(err, windows.ERROR_HANDLE_EOF) || (err == nil && done == 0) {
+				break
+			}
+			if err != nil {
+				return errno(err)
+			}
 		}
-		if err != nil {
-			return n, errno(err)
-		}
-	}
-	return n, nil
+		return nil
+	})
+	return n, err
 }
 
 func (fs *FS) Write(c fuse.Context, id, fh uint64, off int64, data []byte) (int, error) {
 	defer traceWrite.Since(fstrace.Start())
-	of, err := fs.openFile(fh)
-	if err != nil {
-		return 0, err
-	}
-	h := of.h
-	defer fs.mineFile(of.key, of.path)()
 	n := 0
-	for n < len(data) {
-		at := off + int64(n)
-		ov := windows.Overlapped{Offset: uint32(at), OffsetHigh: uint32(at >> 32)}
-		var done uint32
-		err := windows.WriteFile(h, data[n:], &done, &ov)
-		n += int(done)
-		if err != nil {
-			return n, errno(err)
+	err := fs.withFile(fh, func(h *handle) error {
+		defer fs.mineFile(h.key, h.path)()
+		for n < len(data) {
+			at := off + int64(n)
+			ov := windows.Overlapped{Offset: uint32(at), OffsetHigh: uint32(at >> 32)}
+			var done uint32
+			err := windows.WriteFile(h.h, data[n:], &done, &ov)
+			n += int(done)
+			if err != nil {
+				return errno(err)
+			}
+			if done == 0 {
+				return fuse.EIO
+			}
 		}
-		if done == 0 {
-			return n, fuse.EIO
-		}
-	}
-	return n, nil
+		return nil
+	})
+	return n, err
 }
 
-func (fs *FS) Flush(c fuse.Context, id, fh uint64) error { return nil }
+// Flush is a program's close of the file: others may still have it open.
+func (fs *FS) Flush(c fuse.Context, id, fh uint64) error {
+	if fs.FreeBSD {
+		fs.park(fh, false)
+	}
+	return nil
+}
 
 func (fs *FS) Fsync(c fuse.Context, id, fh uint64, datasync bool) error {
-	h, err := fs.openFile(fh)
-	if err != nil {
-		return err
-	}
-	fs.settle(h.key)
-	return errno(windows.FlushFileBuffers(h.h))
+	return fs.withFile(fh, func(h *handle) error {
+		fs.settle(h.key)
+		return errno(windows.FlushFileBuffers(h.h))
+	})
 }
 
 func (fs *FS) Release(id, fh uint64) {
@@ -347,12 +394,7 @@ func (fs *FS) Release(id, fh uint64) {
 	h := fs.handles[fh]
 	delete(fs.handles, fh)
 	if h != nil && h.h != 0 {
-		if fs.opens[h.key]--; fs.opens[h.key] <= 0 {
-			delete(fs.opens, h.key)
-		}
-		if fs.fresh[h.key] == h {
-			delete(fs.fresh, h.key)
-		}
+		fs.closedLocked(h)
 	}
 	fs.mu.Unlock()
 	if h != nil && h.h != 0 {

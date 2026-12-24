@@ -50,11 +50,7 @@ func (fs *FS) Setattr(c fuse.Context, id uint64, in fuse.SetattrIn) (fuse.Attr, 
 		}
 		// The file is open but no longer has a name, as after unlink:
 		// change it through the guest's handle.
-		fh, ferr := fs.file(in.Handle)
-		if ferr != nil {
-			return fuse.Attr{}, errno(err)
-		}
-		if h, err = dup(fh); err != nil {
+		if fs.withFile(in.Handle, func(o *handle) (err error) { h, err = dup(o.h); return err }) != nil {
 			return fuse.Attr{}, errno(err)
 		}
 	}

@@ -195,6 +195,7 @@ func openFreeBSDShares(root string, cfg *container.Config, logf func(string, ...
 	if s.fs, err = hostfs.New(shares, logf); err != nil {
 		return nil, err
 	}
+	s.fs.FreeBSD = true
 	s.server = &fuse.Server{FS: s.fs, Logf: logf, FreeBSD: true}
 	return s, nil
 }

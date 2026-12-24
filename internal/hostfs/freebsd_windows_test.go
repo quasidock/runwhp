@@ -4,10 +4,12 @@ package hostfs
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -43,6 +45,97 @@ func TestFreeBSDCreateKeeps(t *testing.T) {
 	if b, err := os.ReadFile(path); string(b) != "the host's" || err != nil {
 		t.Errorf("the host's file has %q, %v", b, err)
 	}
+}
+
+// TestPark has a FreeBSD guest keep a file open as a watcher does, and as
+// its kernel does for a program that has closed it: Windows programs replace
+// the file all the same, and the guest reads and writes it as before.
+func TestPark(t *testing.T) {
+	dir := testDir(t)
+	path, tmp := filepath.Join(dir, "f"), filepath.Join(dir, "tmp")
+	write(t, path, "one")
+	fs := newFS(t, Share{Path: dir})
+	fs.FreeBSD = true
+	replace := func(what, content string) {
+		t.Helper()
+		write(t, tmp, content)
+		fs.drainCloses()
+		if err := os.Rename(tmp, path); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	open := func(flags uint32) (uint64, uint64) {
+		t.Helper()
+		n := walk(t, fs, "0/f").Node
+		fh, err := fs.Open(ctx, n, flags)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, fh
+	}
+	buf := make([]byte, 100)
+	read := func(what string, n, fh uint64, want string) {
+		t.Helper()
+		if k, err := fs.Read(ctx, n, fh, 0, buf); err != nil || string(buf[:k]) != want {
+			t.Errorf("%s: %q, %v, want %q", what, buf[:k], err, want)
+		}
+	}
+
+	// Opened, and never read: a watcher's.
+	n, watch := open(fuse.ORdonly)
+	time.Sleep(parkAfter + 200*time.Millisecond)
+	read("a parked file", n, watch, "one")
+	fs.Release(n, watch)
+	n, watch = open(fuse.ORdonly)
+	time.Sleep(parkAfter + 200*time.Millisecond)
+	replace("a file watched", "two")
+	if k, err := fs.Read(ctx, n, watch, 0, buf); !errors.Is(err, fuse.ESTALE) {
+		t.Errorf("a file replaced reads %q, %v", buf[:k], err)
+	}
+	fs.Release(n, watch)
+
+	// Read, and in use: it stays the file it was.
+	n, fh := open(fuse.ORdonly)
+	read("a file read", n, fh, "two")
+	time.Sleep(parkAfter + 200*time.Millisecond)
+	os.Remove(path)
+	read("a file removed as it is read", n, fh, "two")
+	write(t, path, "three")
+	// Closed by who read it, but kept by the kernel.
+	fs.Flush(ctx, n, fh)
+	replace("a file read and closed", "four")
+	fs.Release(n, fh)
+
+	// Written, and closed, by one program, as another reads and writes
+	// through the same handle.
+	n, fh = open(fuse.OWronly)
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Go(func() {
+			buf := make([]byte, 1)
+			for range 200 {
+				if _, err := fs.Write(ctx, n, fh, int64(4+i), []byte{byte('a' + i)}); err != nil {
+					t.Error(err)
+				}
+				if k, err := fs.Read(ctx, n, fh, 0, buf); err != nil || string(buf[:k]) != "f" {
+					t.Errorf("read %q, %v", buf[:k], err)
+				}
+			}
+		})
+	}
+	for range 50 {
+		fs.Flush(ctx, n, fh)
+	}
+	wg.Wait()
+	fs.Flush(ctx, n, fh)
+	fs.drainCloses()
+	if b, err := os.ReadFile(path); string(b) != "fourabcd" || err != nil {
+		t.Errorf("the file has %q, %v", b, err)
+	}
+	if len(fs.opens) != 0 {
+		t.Errorf("left open: %v", fs.opens)
+	}
+	fs.Release(n, fh)
 }
 
 // TestReplayStandIn has other processes use what the replayer opened, as

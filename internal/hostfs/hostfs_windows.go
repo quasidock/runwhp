@@ -87,16 +87,18 @@ type nodeKey struct {
 
 type handle struct {
 	h windows.Handle // 0 for a directory, or a stand-in not opened yet
-	// standIn says the replayer opened the file, and h is opened once
-	// another uses the handle; see openStandIn.
+	// standIn says h is opened once the handle is used: the replayer
+	// opened the file, or it was parked. See openStandIn and park.
 	standIn bool
-	dir     *dirHandle
-	key     fileID // the file's
-	path    string // the lower-cased host path it was opened at, while a watcher runs
-	write   bool   // opened for writing
-	lower   string // the lower-cased host path it was opened at
-	share   *share
-	pend    *pending // what is pending of the file, if anything; see pending
+	// used is set once the file was read through h.
+	used  atomic.Bool
+	dir   *dirHandle
+	key   fileID // the file's
+	path  string // the lower-cased host path it was opened at, while a watcher runs
+	write bool   // opened for writing
+	lower string // the lower-cased host path it was opened at
+	share *share
+	pend  *pending // what is pending of the file, if anything; see pending
 	// mu is held, shared, while h is used outside the guest's requests on
 	// it, and closed is set once a closer has closed h; see closeLater.
 	mu     sync.RWMutex
@@ -110,6 +112,10 @@ type FS struct {
 	// opened for reading as well, where Windows allows it, since the guest
 	// reads the pages it writes in part.
 	Writeback bool
+	// FreeBSD, set likewise, serves FreeBSD's kernel. It reads the pages it
+	// writes in part whatever its cache, and keeps the handles of programs
+	// that have closed a file for as long as another has it open: see park.
+	FreeBSD bool
 
 	shares []*share
 	root   *node
