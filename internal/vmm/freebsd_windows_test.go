@@ -5,6 +5,7 @@ package vmm
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/quasidock/runwhp/internal/container"
@@ -65,4 +66,48 @@ func TestFreeBSDShares(t *testing.T) {
 		t.Errorf("without folders: %+v, %v", none, err)
 	}
 	none.close(t.Logf)
+}
+
+// Slots are shared out among a guest's sessions, by its vCPUs, and take no
+// more of its memory than it can spare.
+func TestSlotsOf(t *testing.T) {
+	names := []string{guestspec.StreamShares}
+	for i := range 12 {
+		names = append(names, guestspec.VolumeStream(i))
+	}
+	slices.Sort(names)
+	if names[0] != guestspec.StreamShares {
+		t.Fatalf("a volume's stream sorts before the host folders': %q", names)
+	}
+	count := func(of []string) (shares, volumes, all int) {
+		seen := map[string]bool{}
+		for _, name := range of {
+			if seen[name] = true; name == guestspec.StreamShares {
+				shares++
+			}
+		}
+		return shares, len(seen) - min(shares, 1), len(of)
+	}
+	for _, c := range []struct {
+		sessions, cpus       int
+		memory               uint64
+		shares, volumes, all int
+	}{
+		{0, 4, 2 << 30, 0, 0, 0},
+		{1, 1, 2 << 30, 1, 0, 1},
+		{1, 4, 2 << 30, 4, 0, 4},
+		{1, 16, 2 << 30, maxShareSlots, 0, maxShareSlots},
+		{3, 2, 2 << 30, 2, 2, 6},
+		{3, 16, 2 << 30, maxShareSlots, 2, maxShareSlots + 2*maxVolumeSlots},
+		{13, 16, 2 << 30, maxShareSlots, 8, maxSlots},
+		// A slot takes a little over half a MiB.
+		{13, 16, 64 << 20, 7, 0, 7},
+		{13, 1, 64 << 20, 1, 6, 7},
+		{1, 4, 8 << 20, 0, 0, 0},
+	} {
+		of := slotsOf(names[:c.sessions], c.cpus, c.memory)
+		if s, v, n := count(of); s != c.shares || v != c.volumes || n != c.all {
+			t.Errorf("%d sessions, %d vCPUs, %d MiB: %d slots, %d for host folders, %d volumes with some: %q", c.sessions, c.cpus, c.memory>>20, n, s, v, of)
+		}
+	}
 }

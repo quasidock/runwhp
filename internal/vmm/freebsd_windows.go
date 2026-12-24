@@ -387,10 +387,7 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	if err := prep.PlaceKernel(k); err != nil {
 		return none, err
 	}
-	doorbell, err := g.openSlots(prep)
-	if err != nil {
-		return none, err
-	}
+	doorbell := g.openSlots(prep)
 	// The root the kernel mounts, now that init's spec is whole.
 	if bootDisk.File, err = g.bootDisk(init); err != nil {
 		return none, err
@@ -467,33 +464,46 @@ const (
 	maxShareSlots  = 8
 	maxVolumeSlots = 3
 	maxSlots       = 32
+	// slotsShare is what part of a guest's memory they may take.
+	slotsShare = 16
 )
 
 // openSlots gives the guest slots for its sessions, if it has any, in memory
 // its kernel is not told of, unless RUNWHP_FREEBSD_SLOTS is 0, and returns
-// what answers them. A session left without uses its stream alone.
-func (g *freebsdGuest) openSlots(prep *vm.Prepared) (func(virtio.Memory, uint32), error) {
-	if len(g.sessions) == 0 || os.Getenv("RUNWHP_FREEBSD_SLOTS") == "0" {
-		return nil, nil
+// what answers them. A session left without uses its stream alone, as they
+// all do in a guest with no memory to spare.
+func (g *freebsdGuest) openSlots(prep *vm.Prepared) func(virtio.Memory, uint32) {
+	spec, slots := &guestspec.Slots{Of: slotsOf(slices.Sorted(maps.Keys(g.sessions)), g.cpus, g.memory)}, &fuse.Slots{}
+	if len(spec.Of) == 0 || os.Getenv("RUNWHP_FREEBSD_SLOTS") == "0" {
+		return nil
 	}
-	spec, slots := &guestspec.Slots{}, &fuse.Slots{}
-	// The host folders first: they sort before the volumes.
-	for _, name := range slices.Sorted(maps.Keys(g.sessions)) {
+	for _, name := range spec.Of {
+		slots.Sessions = append(slots.Sessions, g.sessions[name])
+	}
+	at, err := prep.Reserve((uint64(len(spec.Of))*fuse.SlotSize + vm.ChunkSize - 1) &^ (vm.ChunkSize - 1))
+	if err != nil {
+		g.logf("no shared memory for the requests of host folders and volumes: %v", err)
+		return nil
+	}
+	spec.At, slots.Base, g.spec.FreeBSD.Slots = at, at, spec
+	return func(mem virtio.Memory, v uint32) { slots.Ring(mem, v) }
+}
+
+// slotsOf says whose each slot is, of the sessions named, for a guest with
+// that many vCPUs and that much memory. The host folders come first: they
+// sort before the volumes.
+func slotsOf(sessions []string, cpus int, memory uint64) (of []string) {
+	most := min(maxSlots, int(memory/slotsShare/fuse.SlotSize))
+	for _, name := range sessions {
 		n := maxVolumeSlots
 		if name == guestspec.StreamShares {
 			n = maxShareSlots
 		}
-		for range min(n, max(g.cpus, 1), maxSlots-len(spec.Of)) {
-			spec.Of = append(spec.Of, name)
-			slots.Sessions = append(slots.Sessions, g.sessions[name])
+		for range min(n, max(cpus, 1), most-len(of)) {
+			of = append(of, name)
 		}
 	}
-	at, err := prep.Reserve((uint64(len(spec.Of))*fuse.SlotSize + vm.ChunkSize - 1) &^ (vm.ChunkSize - 1))
-	if err != nil {
-		return nil, err
-	}
-	spec.At, slots.Base, g.spec.FreeBSD.Slots = at, at, spec
-	return func(mem virtio.Memory, v uint32) { slots.Ring(mem, v) }, nil
+	return of
 }
 
 // bootDisk is the disk the kernel mounts as its root: init, its spec, the
