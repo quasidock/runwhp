@@ -29,8 +29,8 @@ var Default = Pin{
 // README.md describes how to publish a new release and move this to it.
 var FreeBSDDefault = Pin{
 	Repository: "ghcr.io/quasidock/runwhp-freebsd",
-	Tag:        "15.2-1",
-	Digest:     "sha256:649122d66efe80cd375dd841f3eacb38ba62a940eba43a576b7fc66d95ff1be7",
+	Tag:        "15.2-2",
+	Digest:     "sha256:47cdeeb091792802f19a22d6d8e2fc0ace0553debb614ea09422556afb962620",
 }
 
 func (p Pin) String() string { return p.Tag }

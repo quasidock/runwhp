@@ -916,8 +916,6 @@
   - A volume that `volume create`, or a compose, made for nobody in
     particular is FreeBSD's from its first FreeBSD container on, though its
     options do not say so; nothing makes it Linux's again.
-  - `export` needs FreeBSD's nullfs module, in runwhp's artifact from
-    15.2-2 on, as host folders need it and fusefs.
   - The kernel is 15.2-RELEASE's, with none of the security patches issued
     for it since: a new build of runwhp's artifact has to bring them, and
     `freebsd-update` in a container does not touch it. Images of 14.3 and

@@ -45,12 +45,12 @@ func fakePVH() []byte {
 
 func testFreeBSD() *FreeBSDArtifact {
 	return &FreeBSDArtifact{Kernel: fakePVH(), Rescue: bytes.Repeat([]byte("rescue "), 1000), Fuse: []byte("fuse"), Null: []byte("null"),
-		Licence: []byte("COPYRIGHT"), Source: []byte("src"), Annotations: map[string]string{"org.opencontainers.image.version": "15.2-1"}}
+		Licence: []byte("COPYRIGHT"), Source: []byte("src"), Annotations: map[string]string{"org.opencontainers.image.version": "15.2-2"}}
 }
 
 func publishFreeBSD(t *testing.T, host string, a *FreeBSDArtifact) Pin {
 	t.Helper()
-	tag, err := name.NewTag(host + "/runwhp-freebsd:15.2-1")
+	tag, err := name.NewTag(host + "/runwhp-freebsd:15.2-2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func publishFreeBSD(t *testing.T, host string, a *FreeBSDArtifact) Pin {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Pin{Repository: host + "/runwhp-freebsd", Tag: "15.2-1", Digest: d.String()}
+	return Pin{Repository: host + "/runwhp-freebsd", Tag: "15.2-2", Digest: d.String()}
 }
 
 func TestEnsureFreeBSD(t *testing.T) {
@@ -88,10 +88,12 @@ func TestEnsureFreeBSD(t *testing.T) {
 	if ds, err := s.List(); err != nil || len(ds) != 1 || ds[0] != pin.Digest {
 		t.Errorf("the store lists %v, %v", ds, err)
 	}
-	// A build whose kernel never arrived is fetched again.
-	os.Remove(f.Kernel)
-	if _, err := s.EnsureFreeBSD(ctx, pin, true); err != nil || !fileExists(f.Kernel) {
-		t.Errorf("the kernel was not fetched again: %v", err)
+	// A build that lacks a file is fetched again.
+	for _, p := range []string{f.Kernel, f.Rescue, f.Fuse, f.Null} {
+		os.Remove(p)
+		if _, err := s.EnsureFreeBSD(ctx, pin, true); err != nil || !fileExists(p) {
+			t.Errorf("%s was not fetched again: %v", filepath.Base(p), err)
+		}
 	}
 	// Its own kernel's store takes no artifact of the other kind.
 	if _, err := s.Ensure(ctx, pin, true); err == nil {
@@ -174,7 +176,10 @@ func TestFreeBSDEnv(t *testing.T) {
 	if _, err := s.EnsureFreeBSD(context.Background(), FreeBSDDefault, true); err == nil {
 		t.Error("an empty directory was taken")
 	}
-	for _, n := range []string{FreeBSDKernel, FreeBSDRescue} {
+	for _, n := range []string{FreeBSDKernel, FreeBSDRescue, FreeBSDFuse, FreeBSDNull} {
+		if _, err := s.EnsureFreeBSD(context.Background(), FreeBSDDefault, false); err == nil {
+			t.Errorf("a directory without %s was taken", n)
+		}
 		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644)
 	}
 	f, err := s.EnsureFreeBSD(context.Background(), FreeBSDDefault, false)

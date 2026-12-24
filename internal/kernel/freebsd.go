@@ -138,8 +138,7 @@ func (a *FreeBSDArtifact) Manifest() ([]byte, []v1.Layer, error) {
 	return raw, blobs, err
 }
 
-// FreeBSD is where a FreeBSD guest's files are. Those of a build made
-// before the modules were in it, 15.2-1, are without them.
+// FreeBSD is where a FreeBSD guest's files are.
 type FreeBSD struct{ Kernel, Rescue, Fuse, Null string }
 
 func freeBSDIn(dir string) *FreeBSD {
@@ -148,7 +147,7 @@ func freeBSDIn(dir string) *FreeBSD {
 }
 
 func (f *FreeBSD) check() error {
-	for _, p := range []string{f.Kernel, f.Rescue} {
+	for _, p := range []string{f.Kernel, f.Rescue, f.Fuse, f.Null} {
 		if _, err := os.Stat(p); err != nil {
 			return err
 		}
@@ -210,10 +209,6 @@ func (s *Store) EnsureFreeBSD(ctx context.Context, p Pin, allowFetch bool) (*Fre
 		{MediaFreeBSDNull, f.Null, FreeBSDNullSum},
 		{MediaFreeBSDKernel, f.Kernel, FreeBSDKernelSum},
 	} {
-		sum := m.Annotations[part.sum]
-		if sum == "" && (part.dst == f.Fuse || part.dst == f.Null) {
-			continue // 15.2-1
-		}
 		layer, err := onlyLayer(&m, part.media, filepath.Base(part.dst), maxFreeBSDFile)
 		if err != nil {
 			return fail(err)
@@ -224,7 +219,7 @@ func (s *Store) EnsureFreeBSD(ctx context.Context, p Pin, allowFetch bool) (*Fre
 			return fail(err)
 		}
 		if err := s.retry(ctx, layer, func() error {
-			return s.save(blob, layer, part.dst, func(data []byte) ([]byte, error) { return gunzip(data, sum) })
+			return s.save(blob, layer, part.dst, func(data []byte) ([]byte, error) { return gunzip(data, m.Annotations[part.sum]) })
 		}); err != nil {
 			return fail(err)
 		}

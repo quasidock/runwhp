@@ -302,9 +302,6 @@ func (g *freebsdGuest) run(ctx context.Context, root string) (vm.Result, error) 
 	}
 	for name, path := range modules {
 		data, err := storefile.Read(path)
-		if errors.Is(err, fs.ErrNotExist) && g.spec.Serve == "" && modules[guestspec.FuseModule] == "" {
-			continue // 15.2-1, which has none: export alone is without it
-		}
 		if err != nil {
 			return none, fmt.Errorf("FreeBSD's kernel modules: %w", err)
 		}
