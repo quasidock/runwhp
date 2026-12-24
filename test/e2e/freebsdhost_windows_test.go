@@ -643,7 +643,9 @@ func TestFreeBSDComposeBuild(t *testing.T) {
 	parallel(t)
 	img := freebsd(t, 1)
 	p := newComposeProject(t, &ownStore{t, storeDir(t)}, map[string]string{
-		"compose.yaml": `services:
+		// A name of its own, as TestFreeBSDCompose has a project in this store.
+		"compose.yaml": `name: bsdbuild
+services:
   bsd:
     build: {context: ., dockerfile: bsd.Dockerfile, platforms: [freebsd/amd64]}
     platform: freebsd/amd64

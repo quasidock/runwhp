@@ -212,7 +212,9 @@ func TestRestarting(t *testing.T) {
 // else has taken: each boot fails, and is tried again until it is free.
 func TestRestartPortTaken(t *testing.T) {
 	parallel(t)
-	setEnv(t, "RUNWHP_RESTART_BACKOFF", "200ms,400ms")
+	// Long enough for the test to take the port between two runs, though
+	// the host be busy.
+	setEnv(t, "RUNWHP_RESTART_BACKOFF", "3s,3s")
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
