@@ -60,7 +60,18 @@ func TestDirCacheMissing(t *testing.T) {
 	dir := testDir(t)
 	fs := newFS(t, Share{Path: dir})
 	share := walk(t, fs, "0")
-	watching(t, fs)
+	changes := watching(t, fs)
+	// told waits until the watcher has told of all that was done so far. A
+	// name it tells of once the guest has removed it could be another
+	// program's, and has the directory forgotten.
+	marks := 0
+	told := func() {
+		t.Helper()
+		marks++
+		name := fmt.Sprintf("mark%d", marks)
+		write(t, filepath.Join(dir, name), "x")
+		expect(t, changes, guestspec.WatchCreate, name)
+	}
 
 	d, err := fs.Mkdir(ctx, share.Node, "d", 0o755)
 	if err != nil {
@@ -86,6 +97,7 @@ func TestDirCacheMissing(t *testing.T) {
 	if !known(t, fs, "0/d/sub", "x") || known(t, fs, "0/d", "sub") {
 		t.Fatal("a new subdirectory is not known")
 	}
+	told()
 	if err := fs.Unlink(ctx, d.Node, "A"); err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +110,7 @@ func TestDirCacheMissing(t *testing.T) {
 	if _, err := fs.Link(ctx, b.Node, d.Node, "c"); err != nil {
 		t.Fatal(err)
 	}
+	told()
 	if err := fs.Rename(ctx, d.Node, "b", d.Node, "e", 0); err != nil {
 		t.Fatal(err)
 	}
