@@ -5,7 +5,6 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 // Block device feature bits, request types and statuses (virtio spec 5.2).
@@ -103,9 +102,6 @@ type Blk struct {
 	active   atomic.Int64
 
 	gen int // guarded by the queues' locks; bumped by Reset
-
-	heldMu sync.Mutex
-	held   []blkReq // discards noted, and not answered yet; see hold
 }
 
 // blkReq is one request. Its header and segments are copies, taken once,
@@ -269,78 +265,12 @@ func (d *Blk) take(t *Transport, qi int) []blkReq {
 			continue
 		}
 		r.t, r.gen, r.q = t, d.gen, qi
-		if f, ok := d.File.(Freer); ok && r.kind == blkDiscard && free(f, r.segs) == nil {
-			d.Discards.Add(uint64(len(r.segs)))
-			d.hold(r)
-			continue
-		}
 		pending = append(pending, r)
 	}
 	if done {
 		t.Interrupt(qi)
 	}
 	return pending
-}
-
-func free(f Freer, segs []blkSeg) error {
-	for _, s := range segs {
-		if err := f.Free(int64(s.sector*512), int64(s.num)*512); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-const (
-	// holdFor is how long the discards of a Freer's disk are held before they
-	// are answered, together, and holdMost how many at most.
-	holdFor  = 2 * time.Millisecond
-	holdMost = 32
-)
-
-// hold keeps a discard, which the disk has taken note of, to answer it with
-// those that follow. FreeBSD's UFS frees a file's blocks as their discards
-// are answered, on a thread of its own, which needs what the thread that
-// removes files is using: answered one by one, each has the two wait for
-// each other, and removing files took half as long again.
-func (d *Blk) hold(r blkReq) {
-	d.track()
-	r.status[0] = blkOK
-	d.heldMu.Lock()
-	defer d.heldMu.Unlock()
-	d.held = append(d.held, r)
-	switch len(d.held) {
-	case 1:
-		time.AfterFunc(holdFor, d.answerHeld)
-	case holdMost:
-		go d.answerHeld() // the queue's lock is held here
-	}
-}
-
-// answerHeld answers the discards held, with one interrupt for a queue.
-func (d *Blk) answerHeld() {
-	d.heldMu.Lock()
-	held := d.held
-	d.held = nil
-	d.heldMu.Unlock()
-	for len(held) > 0 {
-		t, qi, n := held[0].t, held[0].q, 0
-		t.DoQueue(qi, func() {
-			q := t.Queue(qi)
-			for ; n < len(held) && held[n].t == t && held[n].q == qi; n++ {
-				if q != nil && held[n].gen == d.gen {
-					q.Push(t.Memory(), held[n].head, 1)
-				}
-			}
-			if q != nil {
-				t.Interrupt(qi)
-			}
-		})
-		d.Requests.Add(uint64(n))
-		d.active.Add(-int64(n))
-		d.inflight.Add(-n)
-		held = held[n:]
-	}
 }
 
 // track counts a request as in flight until complete returns it.
