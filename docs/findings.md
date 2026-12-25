@@ -1556,7 +1556,7 @@
   MiB at 2.4 GiB, with its high watermarks, which `MemAvailable` already
   leaves out, but a `memory.high` held under `MemTotal` did not.
 - **`memory.high` lets a writer well past it:** Linux 6.18 delays a task
-  over `memory.high` by 64·f² seconds each time it returns to user space,
+  over `memory.high` by 64Â·fÂ² seconds each time it returns to user space,
   f being how far over it the cgroup is, and not at all while that is
   under 10 ms, f under 1.25 %; a writer whose pages cannot be reclaimed,
   as tmpfs's cannot without swap, goes about 3 % over before it is held.
@@ -2598,3 +2598,59 @@
   counted by hand four bytes off, onto a field of flags whose bit happened
   to say the same with soft updates on. The tests, which made their disks
   with the same constant, passed.
+- **FreeBSD's fusefs wakes a sleeping reader for every request,** with
+  `wakeup_one`, though another thread is polling `/dev/fuse` at that moment.
+  With a thread for each processor asleep there, each request cost 90 us more
+  than it took. One thread that polls for a moment before it sleeps, with the
+  others asleep somewhere else, brought a look-up from 112 us to 23-38.
+- **A program can have the host answer it in place.** FreeBSD's `/dev/io`
+  gives a thread the right to use I/O ports, and `/dev/mem` maps memory the
+  kernel was not told of: a write to a port exits to the VMM, which answers
+  in that memory before the program goes on, with no driver in the guest.
+- **UFS gives a file its new change time late if a program wrote it through a
+  mapping:** as its pages are written out, seconds later, or as it is
+  unmounted. `sync(2)` has that begin at once. Every other change moves the
+  time at once, and no program can set it, so with the file's number and
+  generation it tells a file that was not touched.
+- **`os.Root` opens every directory of a path anew** for each file it is
+  asked about, five system calls and more in a deep tree. Going from an open
+  directory to what is in it, with `openat` and `fstatat`, compares two trees
+  of 8,300 files in a third of the time.
+- **FreeBSD numbers the types of `fcntl` locks otherwise too:** read, unlock
+  and write are 1, 2 and 3, and Linux's 0, 2 and 1. fusefs passes its own on.
+  It keeps `flock` locks to itself, and appends at the size it last asked
+  for, not with `O_APPEND`.
+- **On FreeBSD a device joins a running guest by an ioctl on
+  `/dev/devctl2`:** `DEV_RESCAN` of `pci0` finds it, and `DEV_DELETE`, forced,
+  of `pci0:0:3:0` lets go of one, after which it must have left the bus
+  before the next rescan, or it is found again. An `RTM_DELETE` of a route
+  that names a gateway of 0.0.0.0 matches none: it has to name no gateway.
+- **pkg's first catalogue takes 130 s, and not on runwhp's account.** 99 s of
+  it is pkg 2.9 building an index of every package's files, on one processor,
+  with next to no system calls; it has no setting for that. Programs compute
+  as fast in a FreeBSD guest as on Windows.
+- **What a guest frees may be zeroed on the host only after a flush.** A sparse
+  file's zeros may last though the write that said the file was gone did not.
+- **Linux goes on without a processor that does not begin within 10 s,** and
+  sets up the next one, with the stack and number it hands over in one
+  place for all. If the late one begins after all, two processors run on one
+  stack: of 24 guests of 16 vCPUs, one to three of them held back by 10 s
+  or more, 4 hung, with two vCPUs spinning in `cpuhp_ap_sync_alive`, in an
+  oops's lock or in a call to all processors, 9 crashed, and one had 15
+  processors. On a host short of memory and processors Windows took that
+  long once. Neither command line nor `/proc` has the 10 s, so the vCPU that
+  sends the start-up interrupt has to be held until the other has begun.
+- **What is answered while the guest's processor waits must not wait for the
+  guest.** With one vCPU held in an exit, nothing in the guest goes on, and
+  what the host waits for may be stuck in it. Runs with one vCPU show that
+  soonest: with two it takes both to be held.
+- **WHP's run time of a vCPU says little of whether it has run:** making one,
+  setting its registers and requesting an interrupt for it add to it, some
+  100 us, and while it runs the number changes only every half millisecond
+  or so. The count of what the hypervisor intercepted, CPUID and control
+  registers, goes up 20 to 30 us after the start-up interrupt.
+- **Two UFS volumes, alike and fresh, differ more than two builds do.** `rm` of
+  1,000 files took a median of 245 to 405 ms from one volume to the next,
+  the same build each time. By rounds on one volume, answering discards
+  together seemed to save a fifth, and was built; over fresh volumes it cost
+  a tenth, and was taken out. A bench of a disk needs several of them.

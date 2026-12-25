@@ -480,7 +480,8 @@
   different `RUNWHP_ROOT`s do not meet.
 - A ping between containers takes about 1 ms, where Docker's takes 0.1 ms:
   each wakes two guests. For up to 2 s after a container stops, the others
-  may still find its address, and their frames for it are dropped; and
+  may still find its address, and their frames for it are dropped, as is the
+  first a peer sends one that has left a network and joined it again; and
   for up to 2 s after one starts, a name or alias others already find
   elsewhere, a scaled service's say, may be answered without it.
 - `compose up` makes a container's replacement first, as Docker Compose
@@ -882,19 +883,31 @@
     image's own.
   - nerdctl's `--platform` is left as it was: linux/amd64 only.
 - FreeBSD containers:
-  - What they do not take yet, or cannot, is refused by name; the README
-    lists it. `build`, `diff` and `commit`, networks joined while one runs,
-    and a volume for several at once are the ones to do next. nerdctl with
-    FreeBSD images is untried.
-  - Each request for a host folder takes about 0.5 ms, of which the host's
-    server has 0.1: the rest is its way through FreeBSD's fusefs, init and a
-    network device, with a sleeping thread to wake at each. FreeBSD reads no
-    attributes with a directory's names, and asks for each. 2,000 files are
-    unpacked in 8.6 s, against 4.2 in a Linux container, read in 4.2 s
-    against 0.45, and listed with `ls -lR` in 0.95 s against 0.06, or 0.1
-    once the guest has their attributes; 200 MB are written in 1.9 s against
-    0.3. Requests through shared memory, as shared volumes' go, would be the
-    way.
+  - What they do not take is refused by name; the README lists it. nerdctl
+    with FreeBSD images is untried.
+  - Listing a host folder of 2,000 files with `ls -lR` takes 0.11 s, against
+    0.06 in a Linux container, and writing 200 MB there 0.6 s against 0.3: a
+    request of FreeBSD's fusefs carries at most 128 KiB, and it asks for
+    each file's attributes by itself. A thread of init's looks for the next
+    request for 0.2 ms after each, and a processor of the guest's waits in
+    runwhp while the host's file system answers one, as in a Linux guest.
+  - `diff` finds a changed file by its change time, and reads no contents, so
+    a file that was opened and written with what it held counts as changed.
+    Flags that `chflags` sets are in no layer: an image committed or built
+    has them only in the store that made it, until its root is made anew.
+    Extended attributes of FreeBSD's `system` names, ACLs among them, are in
+    none either.
+  - A build's steps run in FreeBSD guests even where they only copy files,
+    so the first of them needs its base image's root, 1.3 s or more once.
+    BuildKit's builder cannot run a FreeBSD step.
+  - A FreeBSD container reads and writes a volume that another guest serves
+    there, each time, and caches nothing of it but the pages of a file it
+    maps or runs, until that is next opened. `flock` locks, which `lockf(1)`
+    takes, hold within one container alone, as FreeBSD's kernel does not ask
+    for them. It finds the end of a file before it appends to it, so what
+    two containers append at the same moment may overwrite each other. What
+    other containers change raises no events in it. A disk of FreeBSD's own
+    is not served to others while a container has it.
   - A file a program in the container has open, and has read, cannot be
     replaced by a rename on the host until the program closes it, as Windows
     refuses that for any open file. One that is only watched can, a tenth of
@@ -914,14 +927,16 @@
     `/etc/resolv.conf` names, not at 127.0.0.11. `netstat -r` in a container
     leaves the default route out, as a jail may not see it.
   - A volume that `volume create`, or a compose, made for nobody in
-    particular is FreeBSD's from its first FreeBSD container on, though its
-    options do not say so; nothing makes it Linux's again.
+    particular is FreeBSD's once its first FreeBSD container has started,
+    though its options do not say so; nothing makes it Linux's again.
   - The kernel is 15.2-RELEASE's, with none of the security patches issued
     for it since: a new build of runwhp's artifact has to bring them, and
     `freebsd-update` in a container does not touch it. Images of 14.3 and
     15.0 run on it; those of a newer release may not.
   - The first `pkg install` in a container takes about two minutes, a minute
-    and a half of it `pkg`'s own work on its catalogue.
+    and a half of it `pkg`'s own work on an index of every package's files,
+    which it has no setting to leave out. In a build, a cache mount keeps it:
+    see [FreeBSD containers](../README.md#freebsd-containers).
   - FreeBSD's UFS never has its disk flush. runwhp flushes a volume's, and
     a kept container's, a second after a write, so if Windows itself stops,
     what was synced in about the last second may be lost, and as the disk
@@ -932,8 +947,10 @@
     each writes its directory at once: 10,000 new files take 3.3 s, where
     a Linux volume takes 0.1. With soft updates they took 0.25, but files
     whose data was synced lost their names when runwhp was killed.
-  - What a container deletes does not give its space back to the host: a
-    volume or kept container keeps the size it once had.
+  - What a container deletes gives its space back in whole 64 KiB, aligned:
+    small files among others that stay give back nothing until those go too,
+    and what was freed of such a cluster is forgotten as the container
+    stops. A container kept from before iteration 62 gives nothing back.
   - A root and a volume have 64 GiB unless a volume is given `size`, and
     room for one file per 32 KiB, 2 million in 64 GiB.
   - The first start after a kill checks the file system, 0.75 s in all, and

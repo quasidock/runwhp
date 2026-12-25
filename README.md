@@ -36,7 +36,8 @@ loaded from archives Docker takes, with the same IDs. Images of other
 platforms than the host's, arm64, arm, riscv64, ppc64le and s390x, run,
 pull and build under QEMU, as on Docker Desktop, and 386 natively. FreeBSD
 images run on FreeBSD's own kernel, with the host's folders, on networks
-with Linux containers and in one compose project with them. A
+and volumes with Linux containers and in one compose project with them,
+and are built from Dockerfiles, whose stages may be of either system. A
 container's files
 can be copied in and out, running or stopped, exported, listed as its
 changes and committed to an image, and a container paused. Images are
@@ -2159,6 +2160,7 @@ FreeBSD 15.2's own kernel. This is newer than the rest, and does less.
 .\out\runwhp.exe run --rm -v ${PWD}:/src -w /src --platform freebsd/amd64 ghcr.io/freebsd/freebsd-toolchain:15.2 make
 .\out\runwhp.exe run -d --name db -v pgdata:/var/db -p 5432:5432 --platform freebsd/amd64 my/freebsd-postgres
 .\out\runwhp.exe exec -it db sh
+.\out\runwhp.exe build --platform freebsd/amd64 -t my/app .
 ```
 
 `--platform` is needed only to pull: an image that is there runs without it.
@@ -2170,26 +2172,55 @@ services or not.
   `logs`, `attach`, `exec`, healthchecks, `stop`, `kill`, `start`, `restart`,
   restart policies and runwhp's daemon, `stats`, `top`, `ps`, `inspect` and
   events; the default network and user-defined ones, with DNS, aliases,
-  links, IPv6, ping, `--add-host` and `-p`, or `--network none`; the host's
-  folders and files; `--tmpfs`; named volumes; `-m`, whole CPUs in `--cpus`,
-  and `--cpuset-cpus`; `--read-only`, and `--ulimit`, but for the limits
-  Linux alone has; `cp` and `export`, `pause`, and `update`. The Engine API
-  and compose make them as they make Linux ones. The images are listed,
+  links, IPv6, ping, `--add-host` and `-p`, or `--network none`, and
+  joining and leaving networks while it runs; the host's folders and files;
+  `--tmpfs`; volumes; `-m`, whole CPUs in `--cpus`, and `--cpuset-cpus`;
+  `--read-only`, and `--ulimit`, but for the limits Linux alone has; `cp`,
+  `export`, `diff` and `commit`, `pause`, and `update`. The Engine API and
+  compose make them as they make Linux ones. The images are built, listed,
   tagged, saved, loaded, pushed and removed as others are.
 - **What does not** is refused, by name, rather than ignored: the host's
-  sockets and pipes, `--network host` and `container:NAME`, joining or
-  leaving a network while it runs, `--privileged`, `--cap-add` and
-  `--cap-drop`, `--security-opt`, `--sysctl`, `--pids-limit`, `--shm-size`,
-  `--storage-opt`, `--volumes-from`, a volume two containers have at once,
-  and a fraction of a CPU; and `diff`, `commit` and `build`.
+  sockets and pipes, `--network host` and `container:NAME`, `--privileged`,
+  `--cap-add` and `--cap-drop`, `--security-opt`, `--sysctl`,
+  `--pids-limit`, `--shm-size`, `--storage-opt`, `--volumes-from`, and a
+  fraction of a CPU.
+- **Building.** `runwhp build --platform freebsd/amd64`, compose's builds and
+  `docker build` with `DOCKER_BUILDKIT=0` run a Dockerfile's steps in FreeBSD
+  guests, at about 0.5 s for one that does nothing. Stages of both systems
+  mix, so a program can be compiled on Linux and copied into a FreeBSD
+  image:
+
+  ```dockerfile
+  FROM --platform=linux/amd64 golang:1.26 AS build
+  WORKDIR /src
+  COPY . .
+  RUN GOOS=freebsd CGO_ENABLED=0 go build -o /app .
+
+  FROM ghcr.io/freebsd/freebsd-runtime:15.2
+  COPY --from=build /app /usr/local/bin/app
+  RUN app --version
+  CMD ["app"]
+  ```
+
+  `RUN` takes `cache`, `tmpfs`, `secret` and read-only `bind` mounts, the
+  last from the build context or another FreeBSD stage, but no `ssh` ones,
+  `--network=host` or `--security=insecure`. BuildKit, which buildx uses,
+  runs its steps on Linux: there a FreeBSD image can only be copied into,
+  and `RUN` is refused. A step has 2 GiB of memory unless `--memory` says
+  otherwise. `pkg` takes two minutes to make its catalogue the first time;
+  cache mounts keep it from one build to the next:
+
+  ```dockerfile
+  RUN --mount=type=cache,target=/var/db/pkg/repos \
+      --mount=type=cache,target=/var/cache/pkg pkg install -y nginx
+  ```
 - **Host folders** (`-v HOSTPATH:PATH`, compose's `configs` and `secrets`,
   and volumes that are host folders) are as a Linux container's are: a
   folder or a file, read-only or not, whose files without an owner of their
   own are the container's user's. What a Windows program changes wakes the
-  container's watchers, kqueue's and inotify's, about 25 ms on. Each request
-  takes about 0.4 ms more than in a Linux container, so work on many small
-  files is slower there: `tar -x` takes twice as long, and reading 2,000
-  files 4 s.
+  container's watchers, kqueue's and inotify's, about 25 ms on. They are
+  about as fast: `tar -x` of 2,000 files takes 2.2 s, against 3.5 in a Linux
+  container, and reading them 0.6 s, against 0.3.
 - **`--init`** changes nothing, as there is nothing left for it to do: a
   process in a jail is not PID 1, so signals act on it as on any, and
   runwhp's init reaps what is left behind.
@@ -2204,12 +2235,20 @@ services or not.
   3 s for the larger `freebsd-notoolchain`. It counts with the images in
   `system df`, and goes with the image. After that, `run --rm` takes about
   0.25 s.
-- **Volumes** of FreeBSD containers have FreeBSD's file system, so Linux
-  containers cannot use them, nor FreeBSD's a Linux volume. `-v NAME:/path`
-  makes one, and so does `runwhp volume create -o type=ufs [-o size=SIZE]
-  NAME`. One made without saying, by `volume create NAME` or by compose, is
-  the system's whose container uses it first. One container has a volume at
-  a time. A file a program has synced
+- **Volumes** are of two kinds. One that `-v NAME:/path` makes for a FreeBSD
+  container, or `runwhp volume create -o type=ufs [-o size=SIZE] NAME`, is a
+  disk with FreeBSD's file system: the fastest, and one FreeBSD container's
+  at a time. So is one that `volume create NAME` or a compose made, if a
+  FreeBSD container is the first to use it, unless another container is made
+  with it before that one starts, as when a compose project's services share
+  it. Any other volume is one for several containers at once, of either
+  system: one made with `--opt shared=true`, a tmpfs one, and one that Linux
+  containers use. Another guest serves a FreeBSD container its files, and it
+  reads and writes them there, so that it sees at once what the others do;
+  `fcntl` locks hold between them all, and `flock` ones within a container.
+- **Space** that a container frees in a volume, or among its own files, goes
+  back to the host about a second later.
+- **On a volume that is a disk,** a file a program has synced
   is there after runwhp or the container is killed; if Windows itself stops,
   about the last second may be lost, as FreeBSD's UFS never has its disk
   flush, and runwhp does so a second after a write.
@@ -2223,11 +2262,19 @@ How it works: FreeBSD has no drivers for virtio-fs, vsock or virtio-mem, and
 its virtio console loses input when it is behind. So the container's root is
 a disk, on which its writes go to a file of their own, and streams, `exec`
 and control messages are TCP connections over a second network device, which
-stays with init and ends in a small network stack in runwhp. Another such
-connection carries the requests for the host's folders: FreeBSD's fusefs
-hands them to init, init passes them to the server Linux guests have, and
-nullfs shows each folder where the container has it. Init, for
-FreeBSD, is [`guest/init-freebsd`](guest/init-freebsd).
+stays with init and ends in a small network stack in runwhp. FreeBSD's
+fusefs hands init the requests for the host's folders, and for volumes that
+other guests serve. Init puts each in memory that it shares with runwhp and
+writes to an I/O port, and runwhp has answered as that ends; nullfs shows
+each folder where the container has it. `RUNWHP_FREEBSD_SLOTS=0`, set where
+the container is started, has them go over the network device instead.
+
+What a container changed, for `diff` and `commit`, init finds by comparing
+its files with the image's, which the guest has as another disk: UFS gives a
+file a new time with every change. An image's root may lie over that of the
+image it was built from, with what its own layers change, and the disk a
+build's step leaves is the root of the next. Init, for FreeBSD, is
+[`guest/init-freebsd`](guest/init-freebsd).
 
 ### Building images
 

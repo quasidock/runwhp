@@ -1,5 +1,16 @@
 # Status
 
+- **Iteration 62** (2026-12-25): FreeBSD containers, part three. Their images
+  are built from Dockerfiles, whose stages may be of either system, a step in
+  0.5 s; `diff` and `commit` work; they join and leave networks as they run;
+  and they share volumes with Linux containers. The host's folders are about
+  as fast as in a Linux container: `tar -x` of 2,000 files takes 2.2 s rather
+  than 8.6, `ls -lR` 0.1 rather than 0.95, as init now asks runwhp through
+  memory they share. What a container deletes gives its space back. In 100
+  kills of a container as it wrote and deleted, none of 31,000 synced files
+  was lost. And a guest of several processors no longer hangs or crashes as
+  it boots if Windows is 10 s late with one of them.
+  See [Iteration 62 results](#iteration-62-results).
 - **Iteration 61** (2026-12-24): FreeBSD containers, part two. They have the
   host's folders and files, networks with Linux containers, names, aliases
   and IPv6 among them, and are made by Docker's CLI, Docker Compose and
@@ -5843,6 +5854,133 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 62 results
+
+Iteration 62 went on with FreeBSD containers once more, as the user chose, over
+release and install, images and registries, and what Docker's commands still
+lack. Of what was left the user chose all four parts, `build`, `diff` and
+`commit`, networks, volumes and faster host folders; that volumes be shared
+through the server Linux containers have, rather than UFS ones served live;
+and, on top, the slow first `pkg install` and giving deleted space back.
+
+- **Host folders.** A request no longer goes over a network device. Init puts
+  it in memory it shares with runwhp and writes to an I/O port, and the
+  answer is there as that ends: a look-up takes 0.03 ms rather than 0.35. The
+  kernel is FreeBSD's own still, and needs no driver for it. A directory's
+  listing brings its files' attributes with it, which the host answers the
+  look-ups that follow from. What may take long goes the old way.
+- **`diff` and `commit`.** The guest has the image's root as another disk, and
+  init compares the two trees by number, generation and change time.
+- **`build`.** Each step runs in a FreeBSD guest, and the disk it leaves is the
+  root of the next, over the one before: nothing is unpacked again. The image
+  built runs at once, and one built on another needs only its own layers
+  unpacked. `RUN` has cache, tmpfs, secret and read-only bind mounts.
+  BuildKit's own builder refuses a FreeBSD `RUN`, and says what to use.
+- **Volumes.** A FreeBSD container reaches a volume for Linux through whatever
+  guest serves it. Its open flags and lock types, which FreeBSD numbers
+  otherwise, are translated in runwhp beside it, as a server may be an older
+  runwhp's. A volume nothing has used yet is UFS, for one container, until a
+  second one is made with it.
+- **Networks.** The network device is found on the bus as it is plugged in,
+  given to the container's jail, and let go of again; default routes and
+  `/etc/resolv.conf` follow.
+- **Space.** UFS says what it has freed, and runwhp gives that back to the host
+  after the next flush, not before: if Windows stops in between, no file that
+  is still there reads as zeros. A volume from before learns to at its next
+  start.
+- **`pkg install`** is slow by its own work: 99 of its first 130 s it computes,
+  on one processor, an index it has no setting for. The README shows the cache
+  mount with which a build does that once: 140 s, then 15.
+- **Found, and fixed, on the way:**
+  - `commit`, `export` and `cp` of a Linux container failed if a socket was
+    among its files. Archives leave sockets out now, as Docker's do.
+  - `diff` missed what a FreeBSD program had changed through a mapping a
+    moment before.
+- **Found by the matrix, and fixed: a Linux guest that hung as it booted.**
+  Linux gives each processor it starts 10 s to begin, and then goes on
+  without it; one that begins later comes up on the stack of another. On a
+  host that crawled, short of memory and of processors, a `run` with 16 hung
+  for good. With vCPUs held back by 10 s on purpose guests hung in the same
+  way, crashed, or had a processor less. A vCPU that starts another is now
+  held until that one has begun, as only FreeBSD's were before, and by a
+  better sign of it, which has FreeBSD start faster too. The fault is as old
+  as guests of several processors.
+- **Found by the matrix too, and fixed:**
+  - One in 50 FreeBSD containers with `--cpus 1` and a host folder lost its
+    output, and started 5 s late: the guest's only processor was held in
+    runwhp, with a request for the folder, while runwhp waited for the guest
+    to say what another connection was for. That came with this iteration.
+  - A container whose runwhp was killed in its first milliseconds was listed
+    for a minute more.
+- **Tests.** Roots over roots, merged and swept, the flags and locks FreeBSD
+  numbers its own way, a create over a file that is there, ranges freed and
+  written to again before a flush, processors that begin late, streams that
+  wait for one another, and each refusal in unit tests; FuzzSlots, and
+  FuzzOverlay with what is freed; and TestFreeBSDDiff, Build, BuildRefused,
+  ComposeBuild, SharedVolume, VolumeOfLinux, VolumeCreated, NetworkLive and
+  Trim in the e2e suite. TestFreeBSDBinds and Watch ran without shared memory
+  too, once.
+
+Checks; the numbers are in `out/bench/i62/results.txt`:
+- Linux containers, against iteration 61's build: `run --rm` 109.2 ms against
+  108.3 (medians of 60), and `exec` 23.1 against 22.6 (of 100), for 1 ms
+  either way: met.
+- FreeBSD's `run --rm` 252.4 ms against 250.7 (medians of 300 pairs), 1.6 more
+  in the mean, give or take 2.0, for 3 more at most: met.
+- Host folders, 2,000 files: `tar -x` 2.2 s, for 5.5, and 3.5 in a Linux
+  container; `ls -lR` 0.1 s, for 0.3, and 0.06; reading them 0.6 s, for 1.3,
+  and 0.33; writing 200 MB 0.56 s, for 0.7, and 0.29: met.
+- A `RUN true` takes 0.47 s, for 0.8. An image just built runs as fast as
+  later, and one just committed in 0.43 s, for 1.5: met.
+- The first `diff` of a running container takes 0.2 s, for 1, and later ones
+  0.05. A network is joined in 53 ms and left in 49, for 500: met.
+- 1 GiB in 1,000 files, deleted, leaves 9 MiB on the host, for 100, where it
+  left all of it. Deleting takes 1 % longer than without TRIM in the mean of
+  40 rounds on ten volumes, and 11 in an earlier 20 on five, for 20: met.
+- 100 kills, half of a container with a volume and half of a kept one, as they
+  wrote and deleted: of 31,666 files said to be synced none was lost: met.
+- A volume that a Linux container serves was to be measured only. In a FreeBSD
+  container and a Linux one: `tar -x` of 2,000 files 2.3 s and 1.7, `ls -lR`
+  0.15 s and 0.03, reading them 0.49 s and 0.2, writing 200 MB 0.59 s and
+  0.56, reading it back 0.99 s and 0.16.
+- FuzzSlots, FuzzOverlay, FuzzStream and FuzzServer ran ten minutes each with
+  nothing found.
+
+The matrix ran clean three times in a row on the final code (m62-8 to
+m62-10), each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel,
+and nerdctl in each: 430 tests passed and 2 skipped with runwhp's kernel, 393
+and 39 with WSL's, where FreeBSD's tests have nothing to do, and nerdctl's 7
+every time. Runs took 564 to 605 s by default, 537 to 586 s with one vCPU, 763
+to 797 s with 16 and 478 to 486 s with WSL's kernel, against iteration 61's
+506 to 525, 475 to 482, 654 to 669 and 489 to 515: with WSL's kernel, which
+runs none of the new tests, they are no slower.
+
+The runs before them, and what they brought out:
+- m62-1, stopped after its first configuration, and m62-2: TestFreeBSDBuild
+  counted on an empty build cache in the store that the tests share, and two
+  compose tests had projects of one name there. The guest that hung as it
+  booted is above; in the same minute, with the host down to 650 MiB of
+  memory, TestRestartPortTaken missed the 0.2 to 0.4 s it had to take a
+  port, eight times. The test program itself had grown to 5 GiB; it keeps
+  to one now.
+- m62-3, TestRemovedWhenKilled, and m62-4, TestFreeBSDBinds with one vCPU: the
+  two finds above.
+- m62-5 to m62-7 were clean, on a build that answered discards together, which
+  was then found to be the slower way and taken out.
+
+**Not explained:** in m62-3, with WSL's kernel, two tests passed about 95 s later
+than in any run before, TestComposeDepends and MySQL's start in
+TestTestcontainersJava, the latter on a host with nothing else to do. It was
+the first run in which a vCPU is held as it starts another, which was looked
+into for that: 3,500 fresh guests, 50 million wake-ups between vCPUs beside
+other guests, and 72 starts of MySQL showed no difference, and the runs since
+have not had it again. The tests now tell of each command that takes over
+20 s, and what it wrote.
+
+The unit tests brought out two of their own that counted on time:
+TestPingRefused, beside those of all other packages, and TestDirCacheMissing,
+once in 60 runs.
 
 ## Iteration 61 results
 
