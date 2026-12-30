@@ -32,6 +32,7 @@ import (
 	"github.com/quasidock/runwhp/internal/dockerapi"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/hostcheck"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/netstack"
 	"github.com/quasidock/runwhp/internal/network"
@@ -133,6 +134,9 @@ func (s *apiServer) postContainerCreate(w http.ResponseWriter, r *http.Request) 
 	// pipe, whatever other pipes it serves.
 	spec.apiPipe = s.pipe
 	spec.platform, spec.artifactPolicy = want, image.PullMissing
+	if err := hostcheck.Need(); err != nil {
+		return err
+	}
 	// The image must be here already, the client pulls it; runwhp's kernel
 	// is fetched if it has to be, as run fetches it.
 	if _, err := vmm.ResolveKernel(r.Context(), s.root, "", image.PullMissing); err != nil {

@@ -24,6 +24,7 @@ import (
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/hostcheck"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/network"
 	"github.com/quasidock/runwhp/internal/volume"
@@ -324,6 +325,9 @@ func (c *composeCtx) plan(services []string, noDeps bool, scale map[string]int) 
 // prepare builds and pulls the images the services need, and makes their
 // networks and volumes.
 func (c *composeCtx) prepare(ctx context.Context, plan *upPlan, build, noBuild bool, pull string, quiet bool) error {
+	if err := hostcheck.Need(); err != nil {
+		return err
+	}
 	is := image.Open(c.root)
 	// A build may take others' images as contexts, of services up does
 	// not run: those are built too, as they are needed, first.

@@ -33,6 +33,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/boot"
 	"github.com/quasidock/runwhp/internal/boottrace"
+	"github.com/quasidock/runwhp/internal/hostcheck"
 	"github.com/quasidock/runwhp/internal/virtio"
 	"github.com/quasidock/runwhp/internal/whp"
 )
@@ -334,7 +335,7 @@ func Prepare(plan Plan) (_ *Prepared, err error) {
 
 	part, err := whp.CreatePartition()
 	if err != nil {
-		return nil, err
+		return nil, hostcheck.Explain(err)
 	}
 	p.held = append(p.held, func() {
 		deleted.Go(func() {

@@ -16,6 +16,7 @@ import (
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/buildtrace"
 	"github.com/quasidock/runwhp/internal/compose"
+	"github.com/quasidock/runwhp/internal/hostcheck"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
@@ -63,6 +64,9 @@ func (c *composeCtx) buildServices(ctx context.Context, builds []serviceBuild, o
 	defer release()
 	defer boottrace.Report(os.Stderr)
 	defer buildtrace.Report(os.Stderr)
+	if err := hostcheck.Need(); err != nil {
+		return err
+	}
 	// Once for all of them: the first build on a store fetches the kernel.
 	if _, err := vmm.ResolveKernel(ctx, c.root, vmm.ExplicitKernel(""), image.PullMissing); err != nil {
 		return err

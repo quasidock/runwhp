@@ -19,6 +19,7 @@ import (
 	"github.com/quasidock/runwhp/internal/build"
 	"github.com/quasidock/runwhp/internal/buildcache"
 	"github.com/quasidock/runwhp/internal/buildtrace"
+	"github.com/quasidock/runwhp/internal/hostcheck"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
@@ -428,6 +429,9 @@ func (e recordError) Unwrap() error { return e.err }
 func buildImage(ctx context.Context, root string, req buildRequest, out io.Writer) (*build.Result, error) {
 	defer boottrace.Report(os.Stderr)
 	defer buildtrace.Report(os.Stderr)
+	if err := hostcheck.Need(); err != nil {
+		return nil, recordError{err}
+	}
 	if _, err := vmm.ResolveKernel(ctx, root, vmm.ExplicitKernel(""), image.PullMissing); err != nil {
 		return nil, recordError{err}
 	}

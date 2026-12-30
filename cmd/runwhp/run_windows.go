@@ -28,6 +28,7 @@ import (
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/gc"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/hostcheck"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/vm"
 	"github.com/quasidock/runwhp/internal/vmm"
@@ -687,6 +688,10 @@ func parseRunOptions(o *runOptions, entrypointSet bool, args []string) (runSpec,
 // runwhp's kernel if it is missing, and resolves everything that depends on
 // this process, such as its working directory and environment.
 func resolveSpec(ctx context.Context, root string, s *runSpec, policy image.Policy, out io.Writer, logf func(string, ...any)) (_ *container.Config, err error) {
+	// Before anything is downloaded for nothing.
+	if err := hostcheck.Need(); err != nil {
+		return nil, err
+	}
 	network, err := planNetwork(root, s.network)
 	if err != nil {
 		return nil, err
