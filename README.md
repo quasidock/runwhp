@@ -3511,6 +3511,30 @@ What is installed, under `%LOCALAPPDATA%\Programs\runwhp`:
 A runwhp looks for its other files beside the file it runs, not beside the
 name it was started by, which another version may have by then.
 
+### Code signing policy
+
+runwhp's programs are not signed yet. Until they are, a release's
+`SHA256SUMS`, GitHub's attestation of who built it, and a build of one's own
+from the same commit are what tell a real one.
+
+- **What is released** is built by the `release` workflow, on GitHub's
+  machines, from a commit of this repository. Nothing built elsewhere is
+  published.
+- **Committers and reviewers:** the [members of
+  quasidock](https://github.com/orgs/quasidock/people). Changes by others are
+  reviewed before they are merged.
+- **Approvers:** the owners of quasidock. One of them looks at each release's
+  draft and publishes it by hand.
+- **Privacy:** runwhp sends nothing about you or your computer to anyone, and
+  does not look for updates. It talks to the registries whose images you name,
+  and, as you first use what needs them, fetches its kernels from `ghcr.io`,
+  and QEMU's emulators and BuildKit from Docker Hub. What a container sends is
+  up to what runs in it.
+- **Your system:** setup changes your `PATH` and the list of Installed apps,
+  and turns the Windows Hypervisor Platform on only once you have agreed.
+  `runwhp daemon enable` registers a scheduled task. Removing runwhp undoes
+  all but the Windows feature.
+
 ## Open questions
 
 - containerd and nerdctl can drive runwhp now, through its shim and
