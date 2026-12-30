@@ -5908,9 +5908,14 @@ GitHub's Windows. A find of the nightly fuzzing came first.
   depends on which tags a clone has, so runwhp has one of its own. GitHub's zip
   of 0a07dec was byte for byte the one built here. A tag `v*` makes a draft,
   with attestations, that a person publishes.
-- **Found, and fixed, on the way:** `run` on a PC without the hypervisor
-  downloaded the kernel and the image first, and then failed with the name of
-  a DLL.
+- **Found, and fixed, on the way:**
+  - `run` on a PC without the hypervisor downloaded the kernel and the image
+    first, and then failed with the name of a DLL.
+  - With runwhp in a folder of Žofie's, `runwhp check` said that an antivirus
+    had taken the daemon's program, and removal would have left its scheduled
+    task: `schtasks` prints a task in the console's code page, which has no Ž.
+    The Task Scheduler itself is asked now. TestInstallDaemon found it, which
+    the user ran, as it registers a real task.
 - **Tests.** Odd values of PATH, links repointed, each cause of the check from
   answers given it, sums that do not match and a tag against the version in
   unit tests; TestInstall, InstallUpgrade, Uninstall, InstallScript,
@@ -5935,7 +5940,8 @@ Checks; the numbers are in `out/bench/i63/results.txt`:
 - An upgrade with four containers running stops none, and one that its policy
   restarts then boots its own version's init, where the new version was built
   without one on purpose. Containers of both versions share a volume. The
-  Engine API is the new version's as setup ends: met. The daemon is below.
+  Engine API is the new version's as setup ends, and so is a daemon that a real
+  scheduled task started, with setup taking 2 s in all, for 5: met.
 - Removal leaves the store and the user's PATH byte for byte: met, for the
   stand-in key the tests use, and for the real PATH on GitHub's runner.
 - One commit built here, in WSL and on GitHub: the same files: met.
@@ -5943,7 +5949,8 @@ Checks; the numbers are in `out/bench/i63/results.txt`:
   in PowerShell 7 it installed by script, ran containers, installed setup.exe
   over that, was refused removal while a container ran, and removed runwhp.
 
-The matrix ran clean three times in a row on the final code (m63-4 to m63-6),
+The matrix ran clean three times in a row (m63-4 to m63-6), on the final code
+but for how a scheduled task is read, which `check` and removal alone do,
 each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel, and nerdctl
 in each: 435 tests passed and 3 skipped with runwhp's kernel, 398 and 40 with
 WSL's, and nerdctl's 7 every time. Runs took 601 to 634 s by default, 596 to 619
@@ -5967,9 +5974,7 @@ The runs before them, and what they brought out, all of it in the tests:
 
 **Not tried:** turning the Windows Hypervisor Platform on for real, and what
 follows the restart it needs. It is on already both here and on GitHub's
-runner; the tests have a stand-in answer that it is off. Nor has an upgrade
-with the daemon running been tried yet: TestInstallDaemon registers a real
-scheduled task, which a person has to ask for.
+runner; the tests have a stand-in answer that it is off.
 
 ## Iteration 62 results
 

@@ -2675,5 +2675,9 @@
   same commit gives other bytes in a shallow clone. With `-buildvcs=false`,
   `-trimpath`, no cgo and an empty build ID, Go 1.26 gives the same bytes on
   Windows and Linux.
+- **`schtasks /query /xml` prints a task in the console's code page**, though the
+  XML says UTF-16: with 437 a Ž comes out as Z, and a “ as a plain one, and
+  nothing says so. The Task Scheduler's COM interface, `IRegisteredTask`'s
+  `Xml`, gives it as it is, unelevated, in 12 ms.
 - **Go's fuzzer ends an input's process after 10 s**, saying only "fuzzing
   process hung or terminated unexpectedly: exit status 2".
