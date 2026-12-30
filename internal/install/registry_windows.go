@@ -165,6 +165,17 @@ func (k Keys) Register(l Layout, version string) error {
 	return nil
 }
 
+// Location is where the runwhp among Installed apps is, or empty.
+func (k Keys) Location() string {
+	u, err := registry.OpenKey(registry.CURRENT_USER, k.Uninstall, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer u.Close()
+	dir, _, _ := u.GetStringValue("InstallLocation")
+	return dir
+}
+
 // Unregister takes runwhp off the list of Installed apps.
 func (k Keys) Unregister() error {
 	err := registry.DeleteKey(registry.CURRENT_USER, k.Uninstall)

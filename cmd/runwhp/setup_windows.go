@@ -32,7 +32,8 @@ administrator's rights: into a folder of its version's own, beside the
 versions there, which containers that run go on using. Installing a newer
 release upgrades runwhp.
 
-      --dir DIR     install in DIR (default %LOCALAPPDATA%\Programs\runwhp)
+      --dir DIR     install in DIR (default where it is installed, or
+                    %LOCALAPPDATA%\Programs\runwhp)
       --no-path     do not put runwhp on your PATH
       --enable      turn the Windows Hypervisor Platform on if it is off,
                     which asks for an administrator's consent, without asking
@@ -83,6 +84,10 @@ func cmdSetup(args []string) int {
 	l, version, installed := install.Of(exe)
 	if o.dir != "" || !installed {
 		root := o.dir
+		if root == "" {
+			// Where it is, if it is installed: this is an upgrade.
+			root = install.UserKeys().Location()
+		}
 		if root == "" {
 			root, err = install.DefaultRoot()
 		} else {

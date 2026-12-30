@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,28 +40,37 @@ import (
 // end-to-end tests' sake, which build another version with the linker's -X.
 var runwhpVersion = "0.63.0"
 
+// releaseCommit and releaseTime are the commit a release was built from and
+// when it was made, which release/build.sh sets with the linker's -X: what
+// Go records of itself depends on the tags the builder's clone has, and a
+// release is to be the same bytes wherever it is built.
+var releaseCommit, releaseTime string
+
+// built is what the build recorded as key, vcs.revision or vcs.time, or
+// empty.
+func built(key string) string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == key {
+				return s.Value
+			}
+		}
+	}
+	return ""
+}
+
 // versionString is runwhpVersion with the commit it was built from, if
 // the build recorded one.
 func versionString() string {
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			if s.Key == "vcs.revision" && len(s.Value) >= 7 {
-				return runwhpVersion + "+" + s.Value[:7]
-			}
-		}
+	if c := gitCommit(); c != "" {
+		return runwhpVersion + "+" + c
 	}
 	return runwhpVersion
 }
 
 func gitCommit() string {
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			if s.Key == "vcs.revision" && len(s.Value) >= 7 {
-				return s.Value[:7]
-			}
-		}
-	}
-	return ""
+	c := cmp.Or(releaseCommit, built("vcs.revision"))
+	return c[:min(len(c), 7)]
 }
 
 const dockerAPIUsage = `Usage: runwhp docker-api start|stop|status
@@ -977,13 +987,4 @@ func (s *apiServer) ping(w http.ResponseWriter, r *http.Request) error {
 
 // buildTime is when the commit runwhp was built from was made, if the
 // build recorded it.
-func buildTime() string {
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			if s.Key == "vcs.time" {
-				return s.Value
-			}
-		}
-	}
-	return ""
-}
+func buildTime() string { return cmp.Or(releaseTime, built("vcs.time")) }

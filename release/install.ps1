@@ -9,7 +9,8 @@
 #   & ([scriptblock]::Create((irm https://github.com/quasidock/runwhp/releases/latest/download/install.ps1))) -Version 0.63.0
 #
 #   -Version V   that release, rather than the latest (or RUNWHP_VERSION)
-#   -Dir DIR     where to install it (default %LOCALAPPDATA%\Programs\runwhp)
+#   -Dir DIR     where to install it (default where it is installed, or
+#                %LOCALAPPDATA%\Programs\runwhp)
 #   -NoPath      do not put runwhp on your PATH
 #   -Enable      turn the Windows Hypervisor Platform on if it is off, without
 #                asking first; Windows asks for an administrator's consent
@@ -68,8 +69,8 @@ param(
 
         # This session finds it too, and those started from it.
         if (-not $NoPath) {
-            $root = if ($Dir) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir) } else { Join-Path $env:LOCALAPPDATA 'Programs\runwhp' }
-            $current = Join-Path $root 'current'
+            $keys = if ($env:RUNWHP_SETUP_KEY) { "HKCU:\$env:RUNWHP_SETUP_KEY\Uninstall\runwhp" } else { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\runwhp' }
+            $current = Join-Path (Get-ItemProperty -LiteralPath $keys).InstallLocation 'current'
             if (($env:Path -split ';') -notcontains $current) { $env:Path = $env:Path.TrimEnd(';') + ';' + $current }
         }
     } finally {

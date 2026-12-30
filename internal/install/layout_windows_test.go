@@ -164,6 +164,9 @@ func TestKeys(t *testing.T) {
 		if err := k.Register(l, "1"); err != nil {
 			t.Fatal(err)
 		}
+		if at := k.Location(); at != l.Root {
+			t.Errorf("%s: installed at %q, want %q", c.name, at, l.Root)
+		}
 		if v, kind, err := env.GetStringValue("Path"); err != nil || !strings.HasPrefix(v, c.old) || !strings.Contains(v, l.Current()) || c.kind != registry.NONE && kind != c.kind {
 			t.Errorf("%s: PATH is %q, of kind %d (%v)", c.name, v, kind, err)
 		}

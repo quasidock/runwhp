@@ -44,11 +44,17 @@ resource() { # PACKAGE FILE DESCRIPTION
 resource runwhp runwhp.exe "runwhp, containers without administrator rights"
 resource containerd-shim-runwhp-v1 containerd-shim-runwhp-v1.exe "runwhp's shim for containerd"
 
+# Go would record the commit too, but with a version made of whatever tags
+# this clone has.
+commit=$(git rev-parse HEAD)
+when=$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+stamp="-s -w -buildid= -X main.releaseCommit=$commit -X main.releaseTime=$when"
+
 pids=
 build() { # GOOS FILE PACKAGE [FLAGS...]
 	goos=$1 file=$2 pkg=$3
 	shift 3
-	GOOS=$goos go build -trimpath -buildvcs=true -ldflags='-s -w -buildid=' "$@" -o "$dir/$file" "$pkg" &
+	GOOS=$goos go build -trimpath -buildvcs=false -ldflags="$stamp" "$@" -o "$dir/$file" "$pkg" &
 	pids="$pids $!"
 }
 build windows runwhp.exe ./cmd/runwhp
@@ -56,7 +62,7 @@ build windows runwhp-compose.exe ./cmd/runwhp -tags compose
 build windows containerd-shim-runwhp-v1.exe ./cmd/containerd-shim-runwhp-v1
 build linux runwhp-init ./guest/init
 build freebsd runwhp-init-freebsd ./guest/init-freebsd
-(cd guest/buildkitd && GOOS=linux go build -trimpath -buildvcs=true -ldflags='-s -w -buildid=' -o "$dir/runwhp-buildkitd" .) &
+(cd guest/buildkitd && GOOS=linux go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$dir/runwhp-buildkitd" .) &
 pids="$pids $!"
 for p in $pids; do wait "$p"; done
 
@@ -64,5 +70,5 @@ text() { tr -d '\r' < "$1" | sed 's/$/\r/' > "$2"; }
 text LICENSE "$dir/LICENSE.txt"
 text release/uninstall.ps1 "$dir/uninstall.ps1"
 text release/install.ps1 "$out/install.ps1"
-GOOS=$host go run ./release/pack -dir "$dir" -zip "$out/runwhp-windows-amd64.zip" -time "$(git log -1 --format=%cI)"
+GOOS=$host go run ./release/pack -dir "$dir" -zip "$out/runwhp-windows-amd64.zip" -time "$when"
 echo "runwhp $version, of $(git rev-parse --short HEAD), is in $out"

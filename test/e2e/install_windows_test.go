@@ -457,7 +457,8 @@ func TestInstallScript(t *testing.T) {
 	if r := ps(with + "-Version 1.0.1; $ErrorActionPreference; runwhp version -f '{{.Client.Version}}'"); r.code != 0 || !strings.Contains(r.stdout, "Continue\r\n1.0.1") {
 		t.Errorf("a version: exit %d", r.code)
 	}
-	if r := ps(with); r.code != 0 || i.Installed() != "1.0.3" {
+	// An upgrade finds where it is.
+	if r := ps("irm $u | iex"); r.code != 0 || i.Installed() != "1.0.3" {
 		t.Errorf("the latest: exit %d, version %s", r.code, i.Installed())
 	}
 	if r := ps(with + "-Version v6.6.6"); r.code == 0 || !strings.Contains(r.stderr, "is not what") || i.Installed() != "1.0.3" {
