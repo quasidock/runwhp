@@ -310,6 +310,11 @@
   given without one: nerdctl says `0.0.0.0` either way, which runwhp
   cannot tell from one given, so `RUNWHP_PUBLISH_ADDRESS` does not apply
   to them, and a port given `0.0.0.0` listens on `::` too.
+- In a guest's first second, a connection the container closes first, made
+  from a source port it chose itself, keeps that port for 60 s: connecting
+  from it again gives `EADDRNOTAVAIL`. Linux reuses such a port only once
+  its uptime counts a whole second, and no Docker host is that young. Ports
+  the kernel picks are not affected.
 - A transfer between two containers on a user-defined network stalled once,
   unexplained: 200 MB took 59.7 s where it takes about 0.5, in
   TestUserNetworkThroughput during iteration 32, with no other test running.

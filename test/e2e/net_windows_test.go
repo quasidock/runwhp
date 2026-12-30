@@ -138,6 +138,9 @@ func TestNetworkPortReuse(t *testing.T) {
 	// counters that changed meanwhile, but for segments in and out.
 	r := run(t, "--add-host", hostGateway, alpine, "sh", "-c", `
 tcp() { awk '$1 == "Tcp:" || $1 == "TcpExt:" { if (k[$1]) { for (i = 2; i <= NF; i++) print n[$1, i], $i } else { for (i = 2; i <= NF; i++) n[$1, i] = $i; k[$1] = 1 } }' /proc/net/snmp /proc/net/netstat; }
+# Linux reuses a port in TIME-WAIT only if the connection's last timestamp
+# came at a whole second of uptime other than 0, so not in a guest's first.
+while awk '{ exit !($1 < 1.1) }' /proc/uptime; do sleep 0.05; done
 s=$(cut -d" " -f1 /proc/uptime)
 # Its input held open, nc leaves the server to close first.
 i=0
