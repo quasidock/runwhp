@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -107,13 +108,13 @@ func spawnHandOff(ctx context.Context, root string, rec *container.Container, lo
 // its ready pipe, and waits for its reply. While the store's daemon runs,
 // the daemon starts it.
 func startSupervisor(ctx context.Context, root string, rec *container.Container, extra func(handles []uint64) []string, ownIO bool, handles []windows.Handle) (container.Reply, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return container.Reply{}, err
-	}
+	exe, err := selfexe.Path()
 	if composeBuild {
 		// Containers' runwhps are runwhp.exe, which starts faster.
-		exe = filepath.Join(filepath.Dir(exe), "runwhp.exe")
+		exe, err = selfexe.File("runwhp.exe")
+	}
+	if err != nil {
+		return container.Reply{}, err
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {

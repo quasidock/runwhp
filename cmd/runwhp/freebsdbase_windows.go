@@ -19,6 +19,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/bsdroot"
 	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -41,7 +42,7 @@ func makeFreeBSDBase(ctx context.Context, root string, layers []string, policy i
 	if bsdroot.Has(root, bsdroot.Name(layers)) {
 		return nil
 	}
-	exe, err := os.Executable()
+	exe, err := selfexe.File("runwhp.exe")
 	if err != nil {
 		return err
 	}
@@ -49,7 +50,7 @@ func makeFreeBSDBase(ctx context.Context, root string, layers []string, policy i
 		return err
 	}
 	job, _ := json.Marshal(freebsdBaseJob{Root: root, Layers: layers, Policy: policy, Debug: debug})
-	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "runwhp.exe"), "__freebsd-base")
+	cmd := exec.CommandContext(ctx, exe, "__freebsd-base")
 	cmd.Dir = root
 	cmd.Stdin = bytes.NewReader(job)
 	var failure bytes.Buffer

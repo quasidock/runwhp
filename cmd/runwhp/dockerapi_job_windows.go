@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -161,7 +162,7 @@ type jobRunner struct {
 }
 
 func newJobRunner(s *apiServer) (*jobRunner, error) {
-	exe, err := os.Executable()
+	exe, err := selfexe.Path()
 	if err != nil {
 		return nil, err
 	}

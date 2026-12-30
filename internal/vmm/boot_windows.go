@@ -29,6 +29,7 @@ import (
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/hostfs"
 	"github.com/quasidock/runwhp/internal/image"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/virtio"
 	"github.com/quasidock/runwhp/internal/vm"
 	"github.com/quasidock/runwhp/internal/volume"
@@ -1229,8 +1230,17 @@ func initFile(path string) string {
 	if path != "" {
 		return path
 	}
-	exe, _ := os.Executable() // then the one in the working directory
-	return filepath.Join(filepath.Dir(exe), "runwhp-init")
+	return besideSelf("runwhp-init")
+}
+
+// besideSelf is the file called name next to runwhp.exe, or in the working
+// directory if Windows does not say where that is.
+func besideSelf(name string) string {
+	p, err := selfexe.File(name)
+	if err != nil {
+		return name
+	}
+	return p
 }
 
 // readInit reads runwhp-init: the one path names, for development, else the

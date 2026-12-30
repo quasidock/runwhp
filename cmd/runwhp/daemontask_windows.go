@@ -16,6 +16,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/quasidock/runwhp/internal/selfexe"
 )
 
 // runwhp's daemon starts as a scheduled task of the user's. Of the two
@@ -158,7 +160,7 @@ var errDeclined = errors.New("elevation was declined")
 // runElevated runs runwhp with args as an administrator, which UAC asks
 // the user for, and waits for it: it returns its exit code.
 func runElevated(args []string) (int, error) {
-	exe, err := os.Executable()
+	exe, err := selfexe.Path()
 	if err != nil {
 		return 0, err
 	}
@@ -285,7 +287,7 @@ func relaunchFiltered(root string, args []string) error {
 		return err
 	}
 	defer tok.Close()
-	exe, err := os.Executable()
+	exe, err := selfexe.Path()
 	if err != nil {
 		return err
 	}

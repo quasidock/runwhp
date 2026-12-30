@@ -24,6 +24,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/netstack"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -177,11 +178,10 @@ func runContainerd(address, dir, containerdExe string, debug bool) error {
 	if dir, err = filepath.Abs(dir); err != nil {
 		return err
 	}
-	exe, err := os.Executable()
+	shim, err := selfexe.File(shimExe)
 	if err != nil {
 		return err
 	}
-	shim := filepath.Join(filepath.Dir(exe), shimExe)
 	if _, err := os.Stat(shim); err != nil {
 		return fmt.Errorf("%s is not beside runwhp.exe: %w", shimExe, err)
 	}
@@ -253,7 +253,7 @@ func runContainerd(address, dir, containerdExe string, debug bool) error {
 	}
 
 	cd := exec.Command(containerdExe, "--config", configPath)
-	cd.Env = append(os.Environ(), "PATH="+filepath.Dir(exe)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cd.Env = append(os.Environ(), "PATH="+filepath.Dir(shim)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cd.Stdout, cd.Stderr = out, out
 	if err := startInJob(cd, job); err != nil {
 		snap.Process.Kill()

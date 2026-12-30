@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -27,6 +26,7 @@ import (
 	"github.com/quasidock/runwhp/internal/guestspec"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/netstack"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/vmm"
 )
 
@@ -60,11 +60,10 @@ type builderState struct {
 
 // builderDaemon is runwhp-buildkitd, beside runwhp.exe.
 func builderDaemon() (string, error) {
-	exe, err := os.Executable()
+	p, err := selfexe.File("runwhp-buildkitd")
 	if err != nil {
 		return "", err
 	}
-	p := filepath.Join(filepath.Dir(exe), "runwhp-buildkitd")
 	if _, err := os.Stat(p); err != nil {
 		return "", fmt.Errorf("BuildKit's daemon for runwhp, %s, is missing: %w", p, err)
 	}

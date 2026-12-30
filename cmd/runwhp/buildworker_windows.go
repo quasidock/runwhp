@@ -22,6 +22,7 @@ import (
 
 	"github.com/quasidock/runwhp/internal/build"
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/vmm"
 	"github.com/quasidock/runwhp/internal/winpipe"
 )
@@ -268,13 +269,12 @@ type workerHost struct {
 
 // spawnBuildWorker starts a build worker on the store at root.
 func spawnBuildWorker(ctx context.Context, root string) (build.GuestHost, error) {
-	exe, err := os.Executable()
+	// runwhp-compose.exe builds too; the worker is runwhp.exe, which
+	// starts faster.
+	exe, err := selfexe.File("runwhp.exe")
 	if err != nil {
 		return nil, err
 	}
-	// runwhp-compose.exe builds too; the worker is runwhp.exe, which
-	// starts faster.
-	exe = filepath.Join(filepath.Dir(exe), "runwhp.exe")
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err

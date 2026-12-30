@@ -47,10 +47,19 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// runwhpExe is the runwhp.exe the tests run, with the programs beside it:
+// out's, or the one RUNWHP_E2E_EXE names, such as an installed one.
+func runwhpExe() (string, error) {
+	if exe := os.Getenv("RUNWHP_E2E_EXE"); exe != "" {
+		return filepath.Abs(exe)
+	}
+	return filepath.Abs(filepath.Join("..", "..", "out", "runwhp.exe"))
+}
+
 // warmDefaultStore pulls the default images the store lacks. It asks no
 // registry about the images the store has.
 func warmDefaultStore() error {
-	exe, err := filepath.Abs(filepath.Join("..", "..", "out", "runwhp.exe"))
+	exe, err := runwhpExe()
 	if err != nil {
 		return err
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/quasidock/runwhp/internal/dockerapi"
 	"github.com/quasidock/runwhp/internal/image"
 	"github.com/quasidock/runwhp/internal/network"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/volume"
 )
 
@@ -346,7 +347,7 @@ func writeDockerContext(name, host string) error {
 // spawnAPIServer starts runwhp docker-api serve in the background, as a
 // container's runwhp is started, and waits until it serves.
 func spawnAPIServer(root string, extra []string) error {
-	exe, err := os.Executable()
+	exe, err := selfexe.Path()
 	if err != nil {
 		return err
 	}

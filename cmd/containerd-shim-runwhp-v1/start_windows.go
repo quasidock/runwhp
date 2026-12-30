@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/quasidock/runwhp/internal/container"
+	"github.com/quasidock/runwhp/internal/selfexe"
 )
 
 const (
@@ -70,7 +71,7 @@ func cmdStart(o options) int {
 	if o.namespace == "" || o.id == "" {
 		return fail(errors.New("start needs -namespace and -id"))
 	}
-	exe, err := os.Executable()
+	exe, err := selfexe.Path()
 	if err != nil {
 		return fail(err)
 	}

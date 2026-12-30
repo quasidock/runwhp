@@ -25,6 +25,7 @@ import (
 	"github.com/quasidock/runwhp/internal/container"
 	"github.com/quasidock/runwhp/internal/fuse"
 	"github.com/quasidock/runwhp/internal/guestspec"
+	"github.com/quasidock/runwhp/internal/selfexe"
 	"github.com/quasidock/runwhp/internal/volume"
 	"github.com/quasidock/runwhp/internal/winpipe"
 )
@@ -226,13 +227,12 @@ func spawnVolumeServer(ctx context.Context, root, name string, cfg *container.Co
 // startVolumeServer starts `runwhp __volume` for the volume called name,
 // and returns it, with the pipe it says on as it starts serving.
 func startVolumeServer(root, name string, cfg *container.Config) (*exec.Cmd, *os.File, error) {
-	exe, err := os.Executable()
+	// runwhp-compose.exe and the containerd shim run containers too; the
+	// server is runwhp.exe, which starts faster.
+	exe, err := selfexe.File("runwhp.exe")
 	if err != nil {
 		return nil, nil, err
 	}
-	// runwhp-compose.exe and the containerd shim run containers too; the
-	// server is runwhp.exe, which starts faster.
-	exe = filepath.Join(filepath.Dir(exe), "runwhp.exe")
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, nil, err

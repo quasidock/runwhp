@@ -8,8 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"syscall"
+
+	"github.com/quasidock/runwhp/internal/selfexe"
 )
 
 // composeBuild says this is runwhp-compose.exe; see composecmd_windows.go.
@@ -22,12 +23,11 @@ const composeExe = "runwhp-compose.exe"
 // a plugin, and exits with its exit code. Ctrl+C reaches it as it reaches
 // this process, which leaves it to the child.
 func cmdCompose(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	exe, err := os.Executable()
+	path, err := selfexe.File(composeExe)
 	if err != nil {
 		errorf("%v", err)
 		return 1
 	}
-	path := filepath.Join(filepath.Dir(exe), composeExe)
 	cmd := exec.Command(path, append([]string{"compose"}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	sigs := make(chan os.Signal, 4)

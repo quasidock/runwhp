@@ -50,7 +50,7 @@ func runwhp(t *testing.T) string {
 	if os.Getenv("RUNWHP_E2E") != "1" {
 		t.Skip("set RUNWHP_E2E=1 to run end-to-end tests")
 	}
-	exe, err := filepath.Abs(filepath.Join("..", "..", "out", "runwhp.exe"))
+	exe, err := runwhpExe()
 	if err != nil {
 		t.Fatal(err)
 	}

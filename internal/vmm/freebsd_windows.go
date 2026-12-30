@@ -113,8 +113,7 @@ func FetchKernels(ctx context.Context, root, path string, freebsd bool) error {
 
 // freebsdInit is the init of FreeBSD's guests: the one next to runwhp.exe.
 func freebsdInit() string {
-	exe, _ := os.Executable()
-	return filepath.Join(filepath.Dir(exe), "runwhp-init-freebsd")
+	return besideSelf("runwhp-init-freebsd")
 }
 
 // LayerFor starts opening the writable layer of rec's container. A FreeBSD
