@@ -63,6 +63,7 @@ const usage = `Usage:
   runwhp info [-f FORMAT]                       describe runwhp and its store, as Docker's info
   runwhp version [-f FORMAT]                    print runwhp's version, as Docker's version
   runwhp check [--enable]                       say whether this computer can run containers
+  runwhp setup [--remove]                       install this release, upgrade to it, or remove runwhp
   runwhp events [--since T] [-f F] [--format F] print what happens to containers, as Docker's events
   runwhp system prune [-a] [--volumes] [-f]     remove what nothing uses
   runwhp containerd [--address PIPE]            run a containerd of your own for nerdctl, through runwhp
@@ -155,6 +156,8 @@ func realMain(args []string) int {
 		return cmdVersion(args[1:], os.Stdout)
 	case "check":
 		return cmdCheck(args[1:], os.Stdout)
+	case "setup":
+		return cmdSetup(args[1:])
 	case "__enable-hypervisor":
 		return cmdElevatedDism()
 	case "events":

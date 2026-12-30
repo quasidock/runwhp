@@ -162,11 +162,10 @@ func daemonTrouble(root string) string {
 	if _, err := os.Stat(daemonSettingsPath(root)); err != nil {
 		return "" // never enabled, or disabled
 	}
-	out, err := exec.Command("schtasks.exe", "/query", "/tn", daemonTaskName(root), "/xml").Output()
-	if err != nil {
+	if !taskRegistered(root) {
 		return "It was enabled, but its scheduled task, " + daemonTaskName(root) + ", is gone.\n" + taken + "\n'runwhp daemon enable' registers it again."
 	}
-	exe := taskCommand(out)
+	exe := taskProgram(root)
 	if exe == "" {
 		return ""
 	}

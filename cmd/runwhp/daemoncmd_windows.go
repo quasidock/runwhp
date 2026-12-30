@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/quasidock/runwhp/internal/install"
+	"github.com/quasidock/runwhp/internal/selfexe"
 )
 
 func writeDaemonSettings(root string, s daemonSettings) error {
@@ -22,8 +25,16 @@ func writeDaemonSettings(root string, s daemonSettings) error {
 }
 
 // daemonExe is the runwhp the daemon's task starts: runwhp.exe, beside
-// runwhp-compose.exe in a compose build.
+// runwhp-compose.exe in a compose build, and of an installed runwhp's, the
+// one of whichever version is installed as the task starts it.
 func daemonExe() (string, error) {
+	real, err := selfexe.Path()
+	if err != nil {
+		return "", err
+	}
+	if l, _, ok := install.Of(real); ok {
+		return filepath.Join(l.Current(), "runwhp.exe"), nil
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -186,12 +197,9 @@ func daemonDisableCmd(args []string) int {
 	}
 	name := daemonTaskName(root)
 	if taskRegistered(root) {
-		if _, err := schtasks("/delete", "/tn", name, "/f"); err != nil {
-			// An administrator registered it: one removes it.
-			if _, err := schtasksElevated(root, "/delete", "/tn", name, "/f"); err != nil {
-				errorf("removing the scheduled task %s: %v", name, err)
-				return 1
-			}
+		if err := deleteTask(root); err != nil {
+			errorf("removing the scheduled task %s: %v", name, err)
+			return 1
 		}
 	}
 	os.Remove(daemonSettingsPath(root))

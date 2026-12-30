@@ -34,9 +34,10 @@ import (
 	"github.com/quasidock/runwhp/internal/volume"
 )
 
-// runwhpVersion is runwhp's own version, which the Engine API reports as
-// its engine's.
-const runwhpVersion = "0.20.0"
+// runwhpVersion is runwhp's own version: its iteration's. A release's tag is
+// v and this, which release/build.sh checks. It is a variable for the
+// end-to-end tests' sake, which build another version with the linker's -X.
+var runwhpVersion = "0.63.0"
 
 // versionString is runwhpVersion with the commit it was built from, if
 // the build recorded one.
@@ -313,16 +314,24 @@ func dockerConfigDir() (string, error) {
 	return filepath.Join(home, ".docker"), nil
 }
 
+// dockerContextDir is the folder of the docker context called name.
+func dockerContextDir(name string) (string, error) {
+	dir, err := dockerConfigDir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(name))
+	return filepath.Join(dir, "contexts", "meta", hex.EncodeToString(sum[:])), nil
+}
+
 // writeDockerContext writes a docker context named name whose endpoint is
 // host, as 'docker context create' would, leaving the current context as
 // it is.
 func writeDockerContext(name, host string) error {
-	dir, err := dockerConfigDir()
+	metaDir, err := dockerContextDir(name)
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256([]byte(name))
-	metaDir := filepath.Join(dir, "contexts", "meta", hex.EncodeToString(sum[:]))
 	if err := os.MkdirAll(metaDir, 0o755); err != nil {
 		return err
 	}
@@ -411,19 +420,9 @@ func dockerAPIStop(args []string) int {
 		fmt.Printf("runwhp's Docker Engine API is not serving %s.\n", pipe)
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://runwhp/runwhp/shutdown", nil)
-	resp, err := apiClient(pipe).Do(req)
-	if err != nil {
+	if err := stopAPI(pipe, st); err != nil {
 		errorf("%v", err)
 		return 1
-	}
-	resp.Body.Close()
-	// It has stopped once its process has.
-	if h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(st.Pid)); err == nil {
-		windows.WaitForSingleObject(h, 35_000)
-		windows.CloseHandle(h)
 	}
 	fmt.Printf("runwhp's Docker Engine API no longer serves %s.\n", pipe)
 	return 0

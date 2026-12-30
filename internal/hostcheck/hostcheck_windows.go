@@ -71,6 +71,9 @@ const (
 
 func processorHas(feature uint32) bool { return windows.IsProcessorFeaturePresent(feature) }
 
+// IsArm64 reports whether Windows is Arm64's, which runwhp does not run on.
+func IsArm64() bool { return arm64() }
+
 // arm64 reports whether Windows is Arm64's.
 func arm64() bool {
 	var process, native uint16
