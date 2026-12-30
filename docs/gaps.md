@@ -27,7 +27,26 @@
   machine has no hibernation.
 - Windows Defender flagged `runwhp.exe` as `Behavior:Win32/Persistence.A!ml`
   right after `daemon enable` on the test machine, and quarantined it and the
-  scheduled task. What to do about it is open.
+  scheduled task. `runwhp check` and `daemon status` say so when either is
+  gone, and the README what to do; nothing keeps it from happening again, as
+  releases are not signed.
+- runwhp has no command that upgrades it, and does not look for newer
+  releases: installing one is the upgrade. There is no package for winget or
+  Scoop, and no runwhp for Windows on Arm.
+- Turning the Windows Hypervisor Platform on was not tried here with a real
+  administrator's consent, nor followed through a restart: the test machine
+  has it on.
+- While setup gives `bin\runwhp.exe` to another version, there is no such file
+  for about 0.1 ms, and a runwhp started just then is not found.
+- An upgrade restarts the Engine API, which ends its execs, attached clients
+  and builder. The servers of shared volumes stay the old version's for as
+  long as they have a client, and so does the old version's folder. A daemon
+  or an Engine API of another store, or on a pipe of its own, is left running
+  the old version, and `daemon serve` run by hand is too.
+- runwhp is installed for one user, on NTFS or ReFS, as its place on PATH is a
+  hard link; on FAT and exFAT setup fails, saying so.
+- Without its `runwhp.exe`, as when an antivirus took it, `uninstall.ps1`
+  leaves the daemon's scheduled task, and names it.
 - The daemon was not running two minutes after the restart that followed, with
   nothing in its log. The cause is not known; iteration 27's check of the same
   passed.
@@ -38,7 +57,8 @@
   network drive, or a drive `subst` made, is started in the session that
   asked, as without the daemon, as only that logon has the drive. A UNC
   path works from the daemon's.
-- The daemon's task names the `runwhp.exe` it was enabled with: a runwhp
+- The daemon's task names the `runwhp.exe` it was enabled with, or for an
+  installed runwhp the one on `PATH`, whichever version's that is: a runwhp
   moved elsewhere needs `daemon enable` again. The daemon holds that
   `runwhp.exe` open, as a container in the background does.
 - The daemon that runs whether or not you are logged on runs in an S4U

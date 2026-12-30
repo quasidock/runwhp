@@ -2654,3 +2654,26 @@
   the same build each time. By rounds on one volume, answering discards
   together seemed to save a fifth, and was built; over fresh volumes it cost
   a tenth, and was taken out. A bench of a disk needs several of them.
+- **A program started through a junction starts 3 ms later.** `CreateProcess`
+  took 6.6 ms for `current\runwhp.exe`, `current` a junction, against 3.7 for
+  the file itself, on NTFS and ReFS alike, which made an installed `exec` 13 %
+  slower. A hard link costs nothing.
+- **Windows gives a process's path by its file's name, follows a renaming, and
+  not a replacement.** `QueryFullProcessImageName` gives the new name of a
+  program that was renamed as it runs. If another file took its name in one
+  step, with `MoveFileEx` or `os.Rename`, which Windows allows if the program
+  has another hard link, it still gives the old path, which is the other file
+  by then. So runwhp renames the old link first. A hard link to a program that
+  runs can be deleted, the last name of it not.
+- **`FindFirstFileNameW` lists a file's hard links**, in 0.2 to 0.6 ms, on
+  ReFS too.
+- **The optional features' choices are in the registry**, readable by anyone,
+  under `Component Based Servicing\Notifications\OptionalFeatures`, `Selection`
+  1 or 0, for those that can be chosen; DISM wants an administrator, and
+  WMI's `Win32_OptionalFeature` takes 2 to 4 s, for one feature or all.
+- **Go stamps a program with a version made of the tags its clone has**, so the
+  same commit gives other bytes in a shallow clone. With `-buildvcs=false`,
+  `-trimpath`, no cgo and an empty build ID, Go 1.26 gives the same bytes on
+  Windows and Linux.
+- **Go's fuzzer ends an input's process after 10 s**, saying only "fuzzing
+  process hung or terminated unexpectedly: exit status 2".

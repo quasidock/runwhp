@@ -89,15 +89,85 @@ What was observed on the test machine (Windows 11 Home build 26300, AMD Ryzen 7
 - The HCS and HNS services (`vmcompute`, `hns`) are running. `vmms.exe`, the
   Hyper-V management service, is absent.
 
-Not yet known: whether a clean Home install needs the "Windows Hypervisor
-Platform" optional feature enabled first. Enabling a feature takes
-administrator rights and a reboot, once. The test machine cannot answer this
-because WSL2 had already turned the hypervisor on.
+The Windows Hypervisor Platform is an optional feature of Windows, which may
+be off. Turning it on takes an administrator's consent and a restart, once;
+setup offers to, and `runwhp check` says what a computer lacks: the feature,
+virtualization in the firmware's settings, a restart that is due, or nested
+virtualization, in a virtual machine. Without a hypervisor, commands that
+need one say so before they download anything.
 
 runwhp boots a kernel of its own, which its first `run` or `pull` fetches
 from `ghcr.io/quasidock/runwhp-kernel` (about 8 MB). WSL is not needed.
 
-## Usage
+## Installing
+
+In PowerShell, for you alone, with no administrator's rights:
+
+```powershell
+irm https://github.com/quasidock/runwhp/releases/latest/download/install.ps1 | iex
+runwhp run --rm alpine echo hello
+```
+
+The script downloads the release's zip, checks it against the release's
+`SHA256SUMS`, and has the runwhp in it install itself. `runwhp-setup.exe`,
+from the [releases](https://github.com/quasidock/runwhp/releases), is a
+wizard that does the same. It is not signed, so Windows SmartScreen warns of
+it as an unrecognized app when a browser downloaded it: "More info", then
+"Run anyway". The zip can be unpacked by hand too, and used from where it is,
+or installed with `runwhp setup`:
+
+| Flag of `runwhp setup` | What it does |
+| --- | --- |
+| `--dir DIR` | Installs in `DIR`, on NTFS or ReFS, rather than in `%LOCALAPPDATA%\Programs\runwhp` |
+| `--no-path` | Leaves your `PATH` as it is |
+| `--enable`, `--no-enable` | Turns the Windows Hypervisor Platform on if it is off, or leaves it, rather than ask |
+
+`install.ps1` takes the same, as `-Dir`, `-NoPath`, `-Enable` and `-NoEnable`,
+and `-Version`, when it is run as its first lines say.
+
+**Upgrading** is installing a newer release, any of the ways above, with
+containers running or not. Each version has a folder of its own, so
+containers go on with the files of the version that started them, restarts by
+their policy included; `runwhp restart` moves one to the new version. The
+daemon and the Engine API start again as the new version, which ends the
+execs and attached clients that the API serves. A version's folder goes at
+the next setup once nothing runs from it.
+
+**Removing** it: in Settings, under Installed apps, or
+
+```powershell
+powershell -ExecutionPolicy Bypass -File $env:LOCALAPPDATA\Programs\runwhp\uninstall.ps1
+```
+
+This refuses while containers run, unless given `-Stop`. The store,
+`%LOCALAPPDATA%\runwhp`, stays, with your images, containers and volumes;
+`-Purge` deletes it too, after asking.
+
+### Windows Defender
+
+runwhp's programs are not signed yet, and Windows Defender has taken one for
+malware: once, on the machine runwhp is developed on, it named `runwhp.exe`
+`Behavior:Win32/Persistence.A!ml`, a guess of its machine learning's, right
+after `runwhp daemon enable` had registered the daemon's scheduled task, and
+quarantined both. Another antivirus may do as much.
+
+`runwhp check` and `runwhp daemon status` say so when a file of runwhp's, or
+the daemon's task, is gone. What Defender took is in Windows Security, under
+Virus & threat protection, Protection history, where it can be restored;
+installing runwhp again puts its files back, and `runwhp daemon enable` the
+task. To know first that a file is runwhp's, compare it with the release's
+`SHA256SUMS`, or ask GitHub who built it:
+
+```powershell
+gh attestation verify runwhp-windows-amd64.zip --repo quasidock/runwhp
+```
+
+If it happens to you, please [open an
+issue](https://github.com/quasidock/runwhp/issues) with the name Defender gave
+it, and report the file to Microsoft as [incorrectly
+detected](https://www.microsoft.com/wdsi/filesubmission).
+
+### Building
 
 Build, from the repository root in PowerShell. This produces `out\runwhp.exe`,
 `out\runwhp-compose.exe`, which runs `runwhp compose`, and the guest inits
@@ -108,7 +178,12 @@ them:
 .\build.ps1
 ```
 
-Then:
+[Releases](#releases) says how a release's files are built.
+
+## Usage
+
+An installed runwhp is on your `PATH`, as `runwhp`; the examples here run one
+that was built:
 
 ```powershell
 .\out\runwhp.exe run alpine:3.20 echo hello
@@ -3339,6 +3414,9 @@ night.
 | [`internal/storefile`](internal/storefile) | Reading and replacing records while other runwhps read them |
 | [`internal/kernel`](internal/kernel) | The kernel artifact's format, the pinned build, and fetching it into the store |
 | [`kernel`](kernel) | The kernel's configuration and build; [`kernel/push`](kernel/push) publishes it |
+| [`internal/install`](internal/install), [`internal/selfexe`](internal/selfexe) | Where runwhp is installed: its versions, the link on `PATH`, checksums, the user's `PATH` and Installed apps; and which version's files a running program goes by |
+| [`internal/hostcheck`](internal/hostcheck) | Whether the computer can run guests, and why not |
+| [`release`](release) | What builds, installs, tries and removes a release |
 | [`internal/hosttest`](internal/hosttest) | What tests of the host share: a removal of a file that ReFS reports for certain |
 | [`internal/guestspec`](internal/guestspec) | The contract between host and guest: the spec, control messages and events, exec's and the file servers' protocols |
 | [`internal/passwd`](internal/passwd) | User and group resolution |
@@ -3396,10 +3474,42 @@ elsewhere, nerdctl's tests then running apart with the TMP the script was
 given, and `RUNWHP_E2E_BASE` compares each run with an earlier one's
 JSON. Arguments go to the test binary, as `-test.run=Volume`.
 
-TestDaemonEnable registers a real scheduled task, for a store of its
-own, and removes it: it runs only with `RUNWHP_E2E_DAEMON_TASK=1`, the
+TestDaemonEnable and TestInstallDaemon each register a real scheduled task,
+for a store of their own, and remove it: they run only with `RUNWHP_E2E_DAEMON_TASK=1`, the
 logon-only task, or `s4u`, the task that outlives a logoff, for which UAC
 asks consent twice, to register it and to remove it.
+
+### Releases
+
+`release/build.sh` builds a release from a commit: the six files a runwhp is
+made of, with the licences of what they link and `SHA256SUMS`, in
+`runwhp-windows-amd64.zip`. It runs from Git Bash or on Linux, and the same
+commit gives the same bytes on both, so that anyone can check a release
+against its source:
+
+```sh
+git clone --branch v0.63.0 https://github.com/quasidock/runwhp && cd runwhp
+sh release/build.sh out/release && sha256sum out/release/runwhp-windows-amd64.zip
+```
+
+The `release` workflow does so for a tag, `v` and the version in
+`cmd/runwhp/dockerapi_windows.go`, or that with `-rc.N`; makes
+`runwhp-setup.exe` of the same files, with Inno Setup and `release/setup.iss`;
+tries both on a clean Windows with `release/try.ps1`, in Windows PowerShell
+and PowerShell 7: installs, runs, upgrades and removes them; attests them; and
+puts them in a draft, which a person publishes. Each push that touches what a
+release is made of does all but the last two.
+
+What is installed, under `%LOCALAPPDATA%\Programs\runwhp`:
+
+| Path | Contents |
+| --- | --- |
+| `bin\runwhp.exe` | What is on `PATH`, and in the daemon's task: a hard link to the `runwhp.exe` of the version in use |
+| `versions\0.63.0\` | A version's files |
+| `uninstall.ps1` | Removes all of it, with `runwhp setup --remove` |
+
+A runwhp looks for its other files beside the file it runs, not beside the
+name it was started by, which another version may have by then.
 
 ## Open questions
 
@@ -3422,8 +3532,6 @@ asks consent twice, to register it and to remove it.
   proposed upstream, with invalidations that raise inotify events, would
   do it more simply, but it is not merged, and runwhp boots an unmodified
   kernel. Should runwhp carry a patch for it, as its kernel's only one?
-- Is a one-time administrator step acceptable on machines where the hypervisor
-  is off, or must there be a fallback that needs none?
 - What protection does the guest kernel owe a container from itself? The VM
   is the boundary with the host, and the container is the guest's only
   tenant, so KASLR is off; CPU mitigations are on, at a cost to system
