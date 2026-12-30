@@ -518,7 +518,7 @@ func TestVsockListenCredit(t *testing.T) {
 }
 
 func TestVsockListenBacklogAndDrain(t *testing.T) {
-	g := newVsockGuest(t, 64, 4096)
+	g := newVsockGuest(t, 16, 4096)
 	l, err := g.dev.Listen(1027)
 	if err != nil {
 		t.Fatal(err)

@@ -85,8 +85,30 @@ func TestChainTooLong(t *testing.T) {
 	}
 }
 
-// TestQueueOverrun offers one chain far more often than a queue has
-// descriptors: only as many are taken as could be out at once.
+// TestQueueIndexTooFar has the guest's index pass more chains than the queue
+// has room for, all of them bad, which a device answers at once: none is
+// taken, and the queue goes on once the index makes sense.
+func TestQueueIndexTooFar(t *testing.T) {
+	blk := &Blk{File: newMemFile(1 << 16), Sectors: 128, Workers: 1}
+	d := newDriver(t, blk)
+	size := d.queues[0].size
+	d.describe(0, 0, buf{0x8000, 1, false}, false)
+	for _, n := range []uint16{size + 1, 40000 - size - 1} { // 17 on, then 40,000
+		if d.offer(0, n); blk.Requests.Load() != 0 {
+			t.Fatalf("%d chains were taken of a queue of %d", blk.Requests.Load(), size)
+		}
+	}
+	d.offer(0, size-40000) // back to a whole queue's worth
+	if n := blk.Requests.Load(); n != uint64(size) {
+		t.Fatalf("%d chains were taken, want %d", n, size)
+	}
+	if !blk.Drain(context.Background()) {
+		t.Error("not drained")
+	}
+}
+
+// TestQueueOverrun offers more chains than a queue has descriptors: only as
+// many are taken as could be out at once.
 func TestQueueOverrun(t *testing.T) {
 	release := make(chan struct{})
 	served := make(chan struct{}, 1<<17)
@@ -98,11 +120,11 @@ func TestQueueOverrun(t *testing.T) {
 	d := newDriver(t, f)
 	size := d.queues[fsRequestQueue].size
 	d.describe(fsRequestQueue, 0, buf{0x8000, 64, false}, false)
-	go d.offer(fsRequestQueue, 40000) // the vCPU serves the first itself
+	go d.offer(fsRequestQueue, size) // the vCPU serves the first itself
 	waitFor(t, "two requests served at once", func() bool { return len(served) == 2 })
 	returnsIn(t, 5*time.Second, "more kicks", func() {
 		for range 4 {
-			go d.offer(fsRequestQueue, 40000)
+			go d.offer(fsRequestQueue, size)
 		}
 		d.tr.lock()
 		held := d.tr.queues[fsRequestQueue].held
@@ -179,12 +201,16 @@ func TestVsockUntaken(t *testing.T) {
 	h := vsockHeader{srcCID: guestCID, dstCID: vsockHostCID, typ: vsockTypeStream, op: vsockOpRW, srcPort: 1, dstPort: 2}
 	h.put(g.d.mem[0x80000:])
 	g.d.describe(vsockTxQueue, 0, buf{0x80000, vsockHeaderLen, false}, false)
-	const sent = 4000
-	g.d.offer(vsockTxQueue, sent)
+	size := g.d.queues[vsockTxQueue].size
 	waiting := func() int {
 		g.d.tr.lock()
 		defer g.d.tr.unlock()
 		return len(g.dev.ctrl)
+	}
+	sent := uint64(0)
+	for range vsockMaxCtrl/int(size) + 1 { // the last are not taken yet
+		g.d.offer(vsockTxQueue, size)
+		sent += uint64(size)
 	}
 	if n := waiting(); n != vsockMaxCtrl {
 		t.Errorf("%d resets wait, want %d", n, vsockMaxCtrl)
@@ -241,7 +267,9 @@ func TestConsoleReadyAgain(t *testing.T) {
 	le.PutUint16(d.mem[0x80004:], ctrlDeviceReady)
 	le.PutUint16(d.mem[0x80006:], 1)
 	d.describe(ctrlTxQueue, 0, buf{0x80000, 8, false}, false)
-	d.offer(ctrlTxQueue, 30000)
+	for range 1000 {
+		d.offer(ctrlTxQueue, d.queues[ctrlTxQueue].size)
+	}
 	d.tr.lock()
 	defer d.tr.unlock()
 	if n := len(con.pending); n != 2 {

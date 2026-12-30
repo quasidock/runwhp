@@ -51,6 +51,10 @@ for x in $targets; do
 		else
 			echo "FAIL $t"
 			grep -v '^fuzz: elapsed' "$logs/$t" | head -60
+			# Go ends the process of an input that runs for 10 s, and
+			# says no more of it than this.
+			grep -q 'hung or terminated unexpectedly: exit status 2' "$logs/$t" &&
+				echo "     $t: that input most likely ran for over 10 s: time it with go test -run"
 			touch "$logs/failed"
 		fi
 	) &

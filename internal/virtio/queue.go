@@ -133,8 +133,11 @@ func (q *Queue) next(mem Memory) (head uint16, ok bool) {
 		return 0, false
 	}
 	// Only now: a ring all of whose chains are out is an empty one, and the
-	// driver has to be asked for the next chain as at any other time.
-	if q.held >= q.Size {
+	// driver has to be asked for the next chain as at any other time. One
+	// whose index is further on than the ring is long has no chains either:
+	// each entry would be read many times over, up to 65,535 for one kick,
+	// and a device answers bad ones at once, with the queue's lock held.
+	if q.held >= q.Size || uint32(loadIdx(avail)-q.lastAvail) > q.Size {
 		return 0, false
 	}
 	head = le.Uint16(avail[4+2*(uint64(q.lastAvail)%n):])
