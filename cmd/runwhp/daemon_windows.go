@@ -488,6 +488,9 @@ func daemonStatusCmd(args []string) int {
 			task += "; it starts the Engine API"
 		}
 	}
+	if trouble := daemonTrouble(root); trouble != "" {
+		defer fmt.Println("\n" + trouble)
+	}
 	st, err := askDaemon(root)
 	if err != nil {
 		fmt.Printf("runwhp's daemon is not running for %s.\n  task     %s\n", root, task)
