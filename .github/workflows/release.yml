@@ -1,4 +1,4 @@
-# Builds a release and tries it on a clean Windows: on each push to main that
+# Builds a release and tries it on a clean Windows: on each push that
 # touches what it is made of, and for a tag vX.Y.Z or vX.Y.Z-rc.N, whose files
 # it then attests and puts in a draft release, for a person to publish. See
 # "Releases" in README.md.
@@ -6,7 +6,7 @@ name: release
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ["v*"]
     paths: ["**.go", "**/go.mod", "**/go.sum", "release/**", .github/workflows/release.yml]
   workflow_dispatch:
