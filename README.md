@@ -2937,8 +2937,8 @@ containerd 2.4 and nerdctl 2.4 must be installed, `containerd.exe` on
 PATH or given with `--containerd`. runwhp works with neither unless asked.
 
 - **What runs.** containerd runs runwhp's shim,
-  `containerd-shim-runwhp-v1.exe`, which build.ps1 builds beside
-  runwhp.exe, for each task of the runtime `io.containerd.runwhp.v1`. The
+  `containerd-shim-runwhp-v1.exe`, which is among the files of a release and
+  of a build, for each task of the runtime `io.containerd.runwhp.v1`. The
   shim is the task's VMM: it boots the container's VM, as runwhp does,
   in its own process, which outlives containerd, and serves containerd the
   task API. `nerdctl run`, `create`, `start`, `stop`, `kill`, `rm`, `ps`,

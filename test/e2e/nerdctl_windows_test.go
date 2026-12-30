@@ -27,6 +27,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/types/known/anypb"
+
+	"github.com/quasidock/runwhp/internal/selfexe"
 )
 
 // The nerdctl tests run Linux containers through containerd and runwhp's
@@ -71,7 +73,7 @@ func newNerdctl(t *testing.T) *nerdctlEnv {
 	if nerdctl == "" || containerd == "" {
 		t.Skip("nerdctl.exe and containerd.exe are not in RUNWHP_E2E_CONTAINERD_DIR or on PATH")
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "containerd-shim-runwhp-v1.exe")); err != nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(selfexe.Real(exe)), "containerd-shim-runwhp-v1.exe")); err != nil {
 		t.Fatalf("%v; run build.ps1", err)
 	}
 	e := &nerdctlEnv{t: t, nerdctl: nerdctl, dir: t.TempDir(), address: "runwhp-e2e-" + strconv.FormatInt(time.Now().UnixNano(), 36),

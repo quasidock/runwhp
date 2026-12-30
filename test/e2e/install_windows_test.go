@@ -40,7 +40,7 @@ type releaseDir struct {
 // cannot boot.
 func releaseOf(t *testing.T, version string) string {
 	t.Helper()
-	from := filepath.Dir(runwhp(t))
+	from := filepath.Dir(selfexe.Real(runwhp(t)))
 	releases.Lock()
 	if releases.dirs == nil {
 		releases.dirs = map[string]*releaseDir{}
