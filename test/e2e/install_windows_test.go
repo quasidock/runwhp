@@ -474,6 +474,30 @@ func TestInstallScript(t *testing.T) {
 	}
 }
 
+// tasksOf counts runwhp's scheduled tasks that start a program in dir. The
+// Task Scheduler itself says, as schtasks prints a folder of Žofie's as one
+// of Zofie's.
+func tasksOf(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-Command", `$ErrorActionPreference = 'Stop'
+$s = New-Object -ComObject Schedule.Service
+$s.Connect()
+$n = 0
+foreach ($f in $s.GetFolder('\').GetFolders(0)) {
+	if ($f.Path -ne '\runwhp') { continue }
+	foreach ($t in $f.GetTasks(1)) {
+		foreach ($a in $t.Definition.Actions) { if ($a.Path.Trim('"').StartsWith($env:TASKS_OF, 'OrdinalIgnoreCase')) { $n++ } }
+	}
+}
+$n`)
+	cmd.Env = append(os.Environ(), "TASKS_OF="+dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("listing scheduled tasks: %v\n%s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // TestInstallDaemon upgrades runwhp as its daemon runs, from a scheduled
 // task: the daemon and the Engine API it starts are then the new version's,
 // from the same task, and go with the rest. It registers a real task, as
@@ -495,6 +519,9 @@ func TestInstallDaemon(t *testing.T) {
 	i.now("pull", img)
 	i.now(append([]string{"run", "-d", "--name", "web"}, withFlags([]string{img, "sleep", "3600"})...)...)
 	web := i.state("web").Pid
+	if n := tasksOf(t, i.Root); n != "1" {
+		t.Fatalf("%s tasks start a program of it, want 1", n)
+	}
 	start := time.Now()
 	i.setup(releaseOf(t, "1.0.3"))
 	if d := time.Since(start); d > 5*time.Second {
@@ -515,8 +542,8 @@ func TestInstallDaemon(t *testing.T) {
 	if r := i.uninstall("", "-Stop"); r.code != 0 {
 		t.Errorf("uninstall: exit %d", r.code)
 	}
-	if out, err := exec.Command("schtasks.exe", "/query", "/tn", `\runwhp\`).CombinedOutput(); strings.Contains(string(out), i.Root) {
-		t.Errorf("the task is left (%v):\n%s", err, out)
+	if n := tasksOf(t, i.Root); n != "0" {
+		t.Errorf("%s tasks that start a program of it are left", n)
 	}
 	if _, err := os.Stat(i.Root); err == nil {
 		t.Errorf("%s is left", i.Root)

@@ -406,7 +406,11 @@ func removeSetup(l install.Layout, o setupOptions) int {
 	}
 	// The task first: an administrator who registered it has to consent, and
 	// without it nothing else goes either.
-	if task := taskProgram(root); task != "" && within(task, l.Root) {
+	task, err := taskProgram(daemonTaskName(root))
+	if _, never := os.Stat(daemonSettingsPath(root)); err != nil && never == nil {
+		return fail("%v\nNothing was removed", err)
+	}
+	if task != "" && within(task, l.Root) {
 		if d, err := askDaemon(root); err == nil {
 			if err := stopDaemonProcess(root, d); err != nil {
 				return fail("stopping runwhp's daemon: %v", err)
@@ -502,16 +506,6 @@ func waitGone(l install.Layout, d time.Duration) ([]install.Process, error) {
 			fmt.Println("Waiting for the last of runwhp's processes to end...")
 		}
 	}
-}
-
-// taskProgram is the program the store's daemon's task starts, or empty
-// without a task.
-func taskProgram(root string) string {
-	out, err := exec.Command("schtasks.exe", "/query", "/tn", daemonTaskName(root), "/xml").Output()
-	if err != nil {
-		return ""
-	}
-	return taskCommand(out)
 }
 
 // deleteTask removes the store's daemon's task, as an administrator if one

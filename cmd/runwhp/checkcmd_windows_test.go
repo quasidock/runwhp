@@ -3,30 +3,13 @@
 package main
 
 import (
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf16"
 
 	"github.com/quasidock/runwhp/internal/hostcheck"
 )
-
-func TestTaskCommand(t *testing.T) {
-	const exe = `C:\Tools & Co\runwhp.exe`
-	doc := daemonTaskXML(tierLogon, "S-1-5-21-1-2-3-1002", exe, `E:\a store`)[2:]
-	u := make([]uint16, len(doc)/2)
-	for i := range u {
-		u[i] = binary.LittleEndian.Uint16(doc[2*i:])
-	}
-	if got := taskCommand([]byte(string(utf16.Decode(u)))); got != exe {
-		t.Errorf("the task starts %q, want %q", got, exe)
-	}
-	if got := taskCommand([]byte("ERROR: no such task")); got != "" {
-		t.Errorf("no task starts %q", got)
-	}
-}
 
 // TestDaemonTrouble: a daemon that was enabled, and whose task is gone.
 func TestDaemonTrouble(t *testing.T) {

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -165,7 +164,10 @@ func daemonTrouble(root string) string {
 	if !taskRegistered(root) {
 		return "It was enabled, but its scheduled task, " + daemonTaskName(root) + ", is gone.\n" + taken + "\n'runwhp daemon enable' registers it again."
 	}
-	exe := taskProgram(root)
+	exe, err := taskProgram(daemonTaskName(root))
+	if err != nil {
+		return "What its scheduled task starts cannot be told: " + err.Error() + "."
+	}
 	if exe == "" {
 		return ""
 	}
@@ -173,22 +175,6 @@ func daemonTrouble(root string) string {
 		return "Its scheduled task starts " + exe + ", which is not there.\n" + taken + "\n'runwhp daemon enable' has the task start this runwhp."
 	}
 	return ""
-}
-
-// taskCommand is the program a scheduled task starts, from its definition
-// as schtasks prints it: it says UTF-16, but writes the console's code page.
-func taskCommand(def []byte) string {
-	text := string(def)
-	if i := strings.Index(text, "?>"); i >= 0 {
-		text = text[i+2:]
-	}
-	var task struct {
-		Command string `xml:"Actions>Exec>Command"`
-	}
-	if xml.Unmarshal([]byte(text), &task) != nil {
-		return ""
-	}
-	return strings.Trim(strings.TrimSpace(task.Command), `"`)
 }
 
 // dismRestart is DISM's exit code for a change a restart will finish.
