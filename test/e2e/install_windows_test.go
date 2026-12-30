@@ -310,7 +310,8 @@ func TestInstallUpgrade(t *testing.T) {
 	if r := i.with(i.Program(), "", runArgs(img, "true")...); r.code == 0 {
 		t.Fatal("the version without an init ran a container: the test proves nothing")
 	}
-	i.now("exec", "policy", "kill", "1")
+	// The container may end before the exec has said that it did.
+	i.with(i.Program(), "", "exec", "policy", "kill", "1")
 	for deadline := time.Now().Add(30 * time.Second); i.state("policy").RestartCount == 0 || i.state("policy").Status != "running"; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("policy did not restart: %+v", i.state("policy"))

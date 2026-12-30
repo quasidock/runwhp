@@ -35,7 +35,8 @@
   Scoop, and no runwhp for Windows on Arm.
 - Turning the Windows Hypervisor Platform on was not tried here with a real
   administrator's consent, nor followed through a restart: the test machine
-  has it on.
+  has it on, and so have GitHub's runners. What a computer without it is told
+  was tried only with a build that takes it to be off.
 - While setup gives `bin\runwhp.exe` to another version, there is no such file
   for about 0.1 ms, and a runwhp started just then is not found.
 - An upgrade restarts the Engine API, which ends its execs, attached clients
@@ -1123,8 +1124,9 @@
 - With `RUNWHP_CLOCK_SYNC=0`, the guest keeps the CMOS stub's whole
   seconds, up to a second behind the host's clock.
 - String port I/O is not handled and stops the VMM with an error.
-- It is unknown whether hosted Windows CI runners expose WHP, so the
-  end-to-end tests run only by hand.
+- The end-to-end tests run only by hand. GitHub's hosted `windows-2025`
+  runners do have a hypervisor, as of 30 December 2026, though GitHub does not
+  promise it: the `release` workflow runs containers there.
 - `cp` of many small files out to Windows takes about 0.9 ms a file, 9.1 s
   for 10,000 on E: (ReFS) and 11.1 s on C:, nearly all of it Defender
   scanning each new file as runwhp closes it, one at a time, however many
