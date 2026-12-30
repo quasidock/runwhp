@@ -3,3 +3,5 @@ kernel/** text eol=lf
 freebsd/** text eol=lf
 # A guest's own files, as its kernel writes them, for tests to read.
 internal/memplug/testdata/** text eol=lf
+# So that a release is built the same from any checkout.
+release/*.sh text eol=lf
