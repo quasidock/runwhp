@@ -1,5 +1,17 @@
 # Status
 
+- **Iteration 63** (2026-12-30): release and install. One line of PowerShell,
+  or `runwhp-setup.exe`, installs runwhp for you alone, without administrator
+  rights: it checks its files, puts itself on PATH, and offers to turn on the
+  Windows Hypervisor Platform if that is off. `runwhp check` and every command
+  that starts a container say in plain words why a PC cannot run one, before
+  anything is downloaded. An upgrade goes beside the version in use, whose
+  containers run on, and removal leaves only your containers, images and
+  volumes. Releases are built on GitHub to the byte as anyone builds them, and
+  tried there on a Windows that never had runwhp. And a guest that broke the
+  rules of its disk's queue can no longer keep a processor of the host busy
+  for seconds.
+  See [Iteration 63 results](#iteration-63-results).
 - **Iteration 62** (2026-12-25): FreeBSD containers, part three. Their images
   are built from Dockerfiles, whose stages may be of either system, a step in
   0.5 s; `diff` and `commit` work; they join and leave networks as they run;
@@ -5854,6 +5866,110 @@ them, m54-1 failed the `--rm` lock and image order tests and m54-3 the
 BuildKit host network test, each fixed as above, and m54-2 ran clean.
 One attempt at m54-5 was stopped with the shell that started it, with
 no test failed, and was run again.
+
+## Iteration 63 results
+
+Iteration 63 was about release and install, as the user chose, over images and
+registries, what Docker's commands still lack, and a fourth part of FreeBSD.
+Of the ways to ship it the user chose a GitHub release with a zip, a line of
+PowerShell and a setup.exe, and neither winget nor Scoop; that releases stay
+unsigned for now, with what an antivirus may do about it explained; that the
+installer offer to turn the hypervisor on; and that releases be tried on
+GitHub's Windows. A find of the nightly fuzzing came first.
+
+- **The fuzz find.** FuzzDevice had ended with nothing but "exit status 2",
+  which is how Go ends an input that takes over 10 s. A guest says how far it
+  has filled a queue by a counter, and the block device believed one that was
+  further ahead than the queue is long: it went over the same requests up to
+  65,535 times, 4.7 s for the input found. Such a queue is refused now, as
+  Linux's own devices refuse it. Only that guest's own runwhp was kept busy.
+- **The layout.** Each version has a folder of its own, since a container's
+  runwhp reads its guest's init from beside itself at every restart, and an old
+  runwhp must not boot a new init. `bin\runwhp.exe`, which is on PATH and in
+  the daemon's task, is a hard link to the version in use. The plan had a
+  junction there, which made every start of a process 3 ms slower: `exec` took
+  2.9 ms more. A hard link costs nothing, and is changed by two renames, about
+  0.1 ms apart.
+- **`runwhp setup`** does all the installing; the script and setup.exe bring
+  the files and call it. It checks them against `SHA256SUMS`, adds one entry to
+  the user's PATH, leaving the rest and its variables as they are, starts an
+  older version's daemon and Engine API anew, says which containers are on
+  older versions still, and deletes versions nothing runs from.
+- **Removal** refuses while containers run, unless told to stop them, and
+  keeps the store unless told `-Purge`, since volumes are in it.
+- **The check** tells apart the feature being off, on but waiting for a
+  restart, virtualization off in the firmware, a hypervisor that did not start,
+  a virtual machine without nested virtualization, and Windows on Arm. It asks
+  the registry first, as WMI takes 2 to 4 s. `runwhp check` also names files
+  that are gone from beside runwhp, and says that an antivirus may have taken
+  them. Nothing in runwhp was changed to avoid being detected.
+- **The release.** `release/build.sh` makes the same bytes on Windows and on
+  Linux, from a full clone or a shallow one. Go's own stamp of the commit
+  depends on which tags a clone has, so runwhp has one of its own. GitHub's zip
+  of 0a07dec was byte for byte the one built here. A tag `v*` makes a draft,
+  with attestations, that a person publishes.
+- **Found, and fixed, on the way:** `run` on a PC without the hypervisor
+  downloaded the kernel and the image first, and then failed with the name of
+  a DLL.
+- **Tests.** Odd values of PATH, links repointed, each cause of the check from
+  answers given it, sums that do not match and a tag against the version in
+  unit tests; TestInstall, InstallUpgrade, Uninstall, InstallScript,
+  InstallDaemon and NoHypervisor in the e2e suite, each with a folder and a
+  registry key of its own, never the user's PATH; and `RUNWHP_E2E_EXE`, with
+  which any test runs from an installed copy.
+
+Checks; the numbers are in `out/bench/i63/results.txt`:
+- The fuzz input takes 0.00 s, for 4.7, and is in the corpus. FuzzDevice ran 30
+  minutes, 3.8 million inputs, with nothing found: met.
+- Against iteration 62's build, in pairs: `run --rm` 0.34 ms more in the mean,
+  give or take 1.55, and installed 0.58 less, give or take 1.50 (150 pairs);
+  `exec` 0.02 less in both, give or take 0.24 (250). For 1 ms: met for `exec`;
+  for `run` the means are within it, and the spread is wider than it.
+- Setup from an unpacked zip takes 0.5 s, for 5: met. Among the matrix's tests
+  it mostly takes 1 to 2 s with an Engine API to start anew, 4.4 at most in the
+  clean runs, and 7.8 once in m63-3 with 16 vCPUs a guest, on a host with no
+  processor to spare.
+- With the hypervisor taken to be off, `run`, `create`, `build`, compose and
+  `check` each say what is wrong and what to do within 3 s, and nothing is
+  downloaded: met.
+- An upgrade with four containers running stops none, and one that its policy
+  restarts then boots its own version's init, where the new version was built
+  without one on purpose. Containers of both versions share a volume. The
+  Engine API is the new version's as setup ends: met. The daemon is below.
+- Removal leaves the store and the user's PATH byte for byte: met, for the
+  stand-in key the tests use, and for the real PATH on GitHub's runner.
+- One commit built here, in WSL and on GitHub: the same files: met.
+- GitHub's `windows-2025` runner has a hypervisor. In Windows PowerShell 5.1 and
+  in PowerShell 7 it installed by script, ran containers, installed setup.exe
+  over that, was refused removal while a container ran, and removed runwhp.
+
+The matrix ran clean three times in a row on the final code (m63-4 to m63-6),
+each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel, and nerdctl
+in each: 435 tests passed and 3 skipped with runwhp's kernel, 398 and 40 with
+WSL's, and nerdctl's 7 every time. Runs took 601 to 634 s by default, 596 to 619
+s with one vCPU, 830 to 855 s with 16 and 527 to 538 s with WSL's kernel,
+against iteration 62's 564 to 605, 537 to 586, 763 to 797 and 478 to 486: the
+install tests build several runwhps, and run containers of them, beside the
+others. The default configuration then ran clean from an installed release too,
+once the tests looked for its files among its version's.
+
+The runs before them, and what they brought out, all of it in the tests:
+- m63-1, TestInstallUpgrade with one vCPU: it ends a container by an `exec`,
+  and the container may be gone before that `exec` has said so.
+- m63-3, TestNetworkPortReuse with 16 vCPUs, which earlier iterations saw fail
+  for other reasons: the container had closed its connection first, 0.58 s
+  after its guest booted. Linux marks a connection's last timestamp in whole
+  seconds of uptime, takes 0 for none, and does not reuse a port for 60 s
+  without one. Closing first within the first second has the next connection
+  refused every time, 16 of 16, and after it never. The test starts later now,
+  and [gaps](gaps.md) has it.
+- m63-2 was clean.
+
+**Not tried:** turning the Windows Hypervisor Platform on for real, and what
+follows the restart it needs. It is on already both here and on GitHub's
+runner; the tests have a stand-in answer that it is off. Nor has an upgrade
+with the daemon running been tried yet: TestInstallDaemon registers a real
+scheduled task, which a person has to ask for.
 
 ## Iteration 62 results
 
