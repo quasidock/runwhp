@@ -5948,17 +5948,21 @@ Checks; the numbers are in `out/bench/i63/results.txt`:
 - GitHub's `windows-2025` runner has a hypervisor. In Windows PowerShell 5.1 and
   in PowerShell 7 it installed by script, ran containers, installed setup.exe
   over that, was refused removal while a container ran, and removed runwhp.
+- A tag, v0.63.0-rc.1, made a draft there whose zip was the one built here, with
+  attestations that name its commit. Fetched from it, `install.ps1` took 2.7 s
+  and setup.exe over it 4.9 s, and removal left the PATH it had found.
 
-The matrix ran clean three times in a row (m63-4 to m63-6), on the final code
-but for how a scheduled task is read, which `check` and removal alone do,
-each with the default kernel, one vCPU, 16 vCPUs and WSL's kernel, and nerdctl
-in each: 435 tests passed and 3 skipped with runwhp's kernel, 398 and 40 with
-WSL's, and nerdctl's 7 every time. Runs took 601 to 634 s by default, 596 to 619
-s with one vCPU, 830 to 855 s with 16 and 527 to 538 s with WSL's kernel,
-against iteration 62's 564 to 605, 537 to 586, 763 to 797 and 478 to 486: the
-install tests build several runwhps, and run containers of them, beside the
-others. The default configuration then ran clean from an installed release too,
-once the tests looked for its files among its version's.
+The matrix ran clean four times in a row (m63-4 to m63-7), the last on the final
+code; the three before it lack the fix to how a scheduled task is read, which
+only `check`, `daemon status` and removal use. Each ran with the default kernel,
+one vCPU, 16 vCPUs and WSL's kernel, and nerdctl in each: 435 tests passed and 3
+skipped with runwhp's kernel, 398 and 40 with WSL's, and nerdctl's 7 every time.
+Runs took 601 to 634 s by default, 571 to 619 s with one vCPU, 759 to 855 s with
+16 and 521 to 538 s with WSL's kernel, against iteration 62's 564 to 605, 537 to
+586, 763 to 797 and 478 to 486: the install tests build several runwhps, and run
+containers of them, beside the others. The default configuration then ran clean
+from an installed release too, once the tests looked for its files among its
+version's.
 
 The runs before them, and what they brought out, all of it in the tests:
 - m63-1, TestInstallUpgrade with one vCPU: it ends a container by an `exec`,
