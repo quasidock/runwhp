@@ -3,6 +3,7 @@
 package install
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/quasidock/runwhp/internal/selfexe"
 )
 
 // Layout is where a runwhp is installed.
@@ -33,51 +36,105 @@ func DefaultRoot() (string, error) {
 }
 
 // Versions is the folder of the versions' own.
-func (l Layout) Versions() string { return filepath.Join(l.Root, "versions") }
+func (l Layout) Versions() string { return filepath.Join(l.Root, versions) }
 
 // Version is the folder that has version.
 func (l Layout) Version(name string) string { return filepath.Join(l.Versions(), name) }
 
-// Current is the junction that leads to the version in use.
-func (l Layout) Current() string { return filepath.Join(l.Root, "current") }
+// Bin is the folder that is on PATH.
+func (l Layout) Bin() string { return filepath.Join(l.Root, "bin") }
 
-// Of returns the layout that the program at path, a version's, is installed
-// in, and the name of its version's folder.
+// Program is the runwhp.exe there, whichever version's it is.
+func (l Layout) Program() string { return filepath.Join(l.Bin(), program) }
+
+const (
+	program  = "runwhp.exe"
+	versions = "versions"
+)
+
+// Of returns the layout that the program at path is installed in, and the
+// name of its version's folder.
 func Of(path string) (l Layout, version string, ok bool) {
-	dir := filepath.Dir(path)
-	versions := filepath.Dir(dir)
-	if !strings.EqualFold(filepath.Base(versions), "versions") {
+	dir := filepath.Dir(selfexe.Real(path))
+	if !strings.EqualFold(filepath.Base(filepath.Dir(dir)), versions) {
 		return l, "", false
 	}
-	l = Layout{filepath.Dir(versions)}
-	if _, err := junctionTarget(l.Current()); err != nil {
+	l = Layout{filepath.Dir(filepath.Dir(dir))}
+	if fi, err := os.Stat(l.Bin()); err != nil || !fi.IsDir() {
 		return l, "", false
 	}
 	return l, filepath.Base(dir), true
 }
 
-// Installed is the name of the version current leads to, or empty.
+// Installed is the name of the version in use, or empty.
 func (l Layout) Installed() string {
-	target, err := junctionTarget(l.Current())
-	if err != nil {
+	if _, err := os.Stat(l.Program()); err != nil {
 		return ""
 	}
-	return filepath.Base(target)
+	of, version, ok := Of(l.Program())
+	if !ok || !strings.EqualFold(of.Root, l.Root) {
+		return ""
+	}
+	return version
 }
 
-// Use has current lead to version, in a single step: a runwhp started at any
-// moment is one or the other.
-func (l Layout) Use(version string) error {
-	if fi, err := os.Lstat(l.Current()); err == nil {
-		if _, jerr := junctionTarget(l.Current()); jerr != nil {
-			// An empty folder may become one, as one whose making was cut
-			// short.
-			if entries, err := os.ReadDir(l.Current()); !fi.IsDir() || err != nil || len(entries) > 0 {
-				return fmt.Errorf("%s is there, and is not runwhp's", l.Current())
-			}
+// Free returns an error if runwhp cannot be installed at l, as something
+// else is there.
+func (l Layout) Free() error {
+	if !filepath.IsAbs(l.Root) || strings.HasPrefix(l.Root, `\\`) {
+		return fmt.Errorf("%s is not a folder on a drive of this computer", l.Root)
+	}
+	entries, err := os.ReadDir(l.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.EqualFold(e.Name(), versions) {
+			return nil
 		}
 	}
-	return setJunction(l.Current(), l.Version(version))
+	if len(entries) > 0 && !(len(entries) == 1 && entries[0].Name() == lockName) {
+		return fmt.Errorf("%s has files in it that are not runwhp's: give a folder that is empty, or not there", l.Root)
+	}
+	return nil
+}
+
+// Lock is the file the setup that runs holds.
+func (l Layout) Lock() string { return filepath.Join(l.Root, lockName) }
+
+// lockName is the file at the root that the setup that runs holds.
+const lockName = "setup.lock"
+
+// aside is what the names begin with that bin\runwhp.exe gets as another
+// version's takes its place.
+const aside = "runwhp-before-"
+
+// Use makes bin\runwhp.exe the one of version. The one before gets another
+// name rather than being replaced: Windows would go on giving the path of
+// the processes that run it as bin\runwhp.exe, which then is the new one's,
+// while it follows a renaming. For a moment, a tenth of a millisecond, there
+// is no bin\runwhp.exe.
+func (l Layout) Use(version string) error {
+	if l.Installed() == version {
+		return nil
+	}
+	if err := os.MkdirAll(l.Bin(), 0o755); err != nil {
+		return err
+	}
+	next := filepath.Join(l.Bin(), aside+rand.Text()+".exe")
+	was := os.Rename(l.Program(), next)
+	if was != nil && !errors.Is(was, os.ErrNotExist) {
+		return was
+	}
+	if err := os.Link(filepath.Join(l.Version(version), program), l.Program()); err != nil {
+		if was == nil {
+			os.Rename(next, l.Program())
+		}
+		return fmt.Errorf("%w; runwhp is installed on NTFS or ReFS, as Windows itself is", err)
+	}
+	return nil
 }
 
 // Place copies the release in src into a folder of its own among the
@@ -185,7 +242,7 @@ func Running(dir string) ([]Process, error) {
 		if e.ProcessID == uint32(os.Getpid()) {
 			continue
 		}
-		if p := ImagePath(int(e.ProcessID)); strings.HasPrefix(strings.ToLower(p), prefix) {
+		if p := selfexe.ImagePath(int(e.ProcessID)); strings.HasPrefix(strings.ToLower(p), prefix) {
 			out = append(out, Process{int(e.ProcessID), p})
 		}
 	}
@@ -193,21 +250,6 @@ func Running(dir string) ([]Process, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-// ImagePath is the program the process pid runs, or empty.
-func ImagePath(pid int) string {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-	if err != nil {
-		return ""
-	}
-	defer windows.CloseHandle(h)
-	buf := make([]uint16, 1<<15)
-	n := uint32(len(buf))
-	if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) != nil {
-		return ""
-	}
-	return windows.UTF16ToString(buf[:n])
 }
 
 // removeSoon removes dir, trying for a moment more: an antivirus may still be
@@ -229,16 +271,24 @@ func (l Layout) Sweep(keep ...string) (removed, busy []string, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	running, err := Running(l.Versions())
+	running, err := Running(l.Root)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The names of versions before go once nothing runs by them, and a
+	// version once nothing runs from it, by whichever name.
+	links, _ := filepath.Glob(filepath.Join(l.Bin(), aside+"*.exe"))
+	for _, link := range links {
+		if !slices.ContainsFunc(running, func(p Process) bool { return strings.EqualFold(p.Path, link) }) {
+			os.Remove(link) // or next time
+		}
 	}
 	for _, e := range entries {
 		dir := l.Version(e.Name())
 		if !e.IsDir() || slices.ContainsFunc(keep, func(k string) bool { return strings.EqualFold(k, e.Name()) }) {
 			continue
 		}
-		if slices.ContainsFunc(running, func(p Process) bool { return strings.EqualFold(filepath.Dir(p.Path), dir) }) {
+		if slices.ContainsFunc(running, func(p Process) bool { return strings.EqualFold(filepath.Dir(selfexe.Real(p.Path)), dir) }) {
 			busy = append(busy, e.Name())
 			continue
 		}

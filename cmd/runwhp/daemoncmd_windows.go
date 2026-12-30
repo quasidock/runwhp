@@ -33,7 +33,7 @@ func daemonExe() (string, error) {
 		return "", err
 	}
 	if l, _, ok := install.Of(real); ok {
-		return filepath.Join(l.Current(), "runwhp.exe"), nil
+		return l.Program(), nil
 	}
 	exe, err := os.Executable()
 	if err != nil {

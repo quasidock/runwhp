@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'This changes the machine it runs on: it is for GitHub Actions alone.' }
 
 $root = Join-Path $env:LOCALAPPDATA 'Programs\runwhp'
-$exe = Join-Path $root 'current\runwhp.exe'
+$exe = Join-Path $root 'bin\runwhp.exe'
 $listed = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\runwhp'
 function UserPath { (Get-Item HKCU:\Environment).GetValue('Path', $null, 'DoNotExpandEnvironmentNames') }
 function Must($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; "ok: $what" }
@@ -38,7 +38,7 @@ try {
     '--- install.ps1, as the README has it, in ' + $PowerShell
     Run $PowerShell @('-NoProfile', '-Command', "irm $env:RUNWHP_RELEASES/latest/download/install.ps1 | iex; runwhp version")
     Must ($code -eq 0) 'install.ps1 installs, and its session finds runwhp'
-    Must ((UserPath) -like "*$root\current*") 'runwhp is on the user''s PATH'
+    Must ((UserPath) -like "*$root\bin*") 'runwhp is on the user''s PATH'
     Must (Test-Path $listed) 'runwhp is among Installed apps'
 
     '--- check'
@@ -73,12 +73,12 @@ try {
     Must (@(Get-ChildItem "$root\versions").Count -eq 1) 'the release is there once'
     if ($usable) {
         Must ((& $exe state web | ConvertFrom-Json).pid -eq $web) 'the container goes on'
-        Run $PowerShell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$root\current\uninstall.ps1")
+        Run $PowerShell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$root\uninstall.ps1")
         Must ($code -eq 3) 'a removal is refused while it runs'
     }
 
     '--- uninstall.ps1'
-    Run $PowerShell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$root\current\uninstall.ps1", '-Stop')
+    Run $PowerShell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$root\uninstall.ps1", '-Stop')
     Must ($code -eq 0) 'it removes runwhp'
     Must (-not (Test-Path $root)) 'the folder is gone'
     Must (-not (Test-Path $listed)) 'so is the entry in Installed apps'

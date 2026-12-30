@@ -143,12 +143,12 @@ func (k Keys) Register(l Layout, version string) error {
 		return fmt.Errorf("the entry in Installed apps: %w", err)
 	}
 	defer u.Close()
-	remove := `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "` + filepath.Join(l.Current(), "uninstall.ps1") + `"`
+	remove := `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "` + l.Uninstaller() + `"`
 	var errs []error
 	for name, value := range map[string]string{
 		"DisplayName":          "runwhp",
 		"DisplayVersion":       version,
-		"DisplayIcon":          filepath.Join(l.Current(), "runwhp.exe"),
+		"DisplayIcon":          l.Program(),
 		"Publisher":            "The runwhp authors",
 		"URLInfoAbout":         "https://github.com/quasidock/runwhp",
 		"InstallLocation":      l.Root,
@@ -175,6 +175,9 @@ func (k Keys) Location() string {
 	dir, _, _ := u.GetStringValue("InstallLocation")
 	return dir
 }
+
+// Uninstaller is the script that removes what is installed at l.
+func (l Layout) Uninstaller() string { return filepath.Join(l.Root, "uninstall.ps1") }
 
 // Unregister takes runwhp off the list of Installed apps.
 func (k Keys) Unregister() error {

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"github.com/quasidock/runwhp/internal/install"
+	"github.com/quasidock/runwhp/internal/selfexe"
 )
 
 // releases are the releases of runwhp the tests make, by version.
@@ -134,7 +135,7 @@ func newInstallation(t *testing.T) *installation {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		i.with(filepath.Join(i.Current(), "runwhp.exe"), "", "docker-api", "stop")
+		i.with(i.Program(), "", "docker-api", "stop")
 		for _, sub := range []string{`\Uninstall\runwhp`, `\Uninstall`, `\Environment`, ``} {
 			registry.DeleteKey(registry.CURRENT_USER, i.key+sub)
 		}
@@ -172,7 +173,7 @@ func (i *installation) setup(dir string, flags ...string) string {
 // now runs the runwhp installed, and fails the test unless it exits 0.
 func (i *installation) now(args ...string) string {
 	i.t.Helper()
-	r := i.with(filepath.Join(i.Current(), "runwhp.exe"), "", args...)
+	r := i.with(i.Program(), "", args...)
 	if r.code != 0 {
 		i.t.Fatalf("runwhp %s: exit %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), r.code, r.stdout, r.stderr)
 	}
@@ -196,13 +197,13 @@ func (i *installation) path() string {
 // versionOf is the version of the runwhp that runs a container.
 func (i *installation) versionOf(ref string) string {
 	i.t.Helper()
-	_, v, _ := install.Of(install.ImagePath(i.state(ref).Pid))
+	_, v, _ := install.Of(selfexe.ImagePath(i.state(ref).Pid))
 	return v
 }
 
 func (i *installation) uninstall(stdin string, flags ...string) result {
 	i.t.Helper()
-	r := i.with("powershell.exe", stdin, append([]string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(i.Current(), "uninstall.ps1")}, flags...)...)
+	r := i.with("powershell.exe", stdin, append([]string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", i.Uninstaller()}, flags...)...)
 	i.t.Logf("uninstall.ps1 %s: exit %d\n%s%s", strings.Join(flags, " "), r.code, r.stdout, r.stderr)
 	return r
 }
@@ -215,7 +216,7 @@ func TestInstall(t *testing.T) {
 	i := newInstallation(t)
 	src := releaseOf(t, "1.0.1")
 	i.setup(src)
-	if want := userPath + i.Current() + ";"; i.path() != want {
+	if want := userPath + i.Bin() + ";"; i.path() != want {
 		t.Errorf("the user's PATH is %q, want %q", i.path(), want)
 	}
 	if out := i.now("version", "-f", "{{.Client.Version}}"); !strings.HasPrefix(out, "1.0.1") {
@@ -229,7 +230,7 @@ func TestInstall(t *testing.T) {
 		t.Errorf("a container of the runwhp installed says %q", out)
 	}
 	i.setup(src)
-	if i.Installed() != "1.0.1" || i.path() != userPath+i.Current()+";" {
+	if i.Installed() != "1.0.1" || i.path() != userPath+i.Bin()+";" {
 		t.Errorf("installed again: version %s, PATH %q", i.Installed(), i.path())
 	}
 
@@ -237,7 +238,7 @@ func TestInstall(t *testing.T) {
 	if err := os.Remove(filepath.Join(i.Version("1.0.1"), "runwhp-init")); err != nil {
 		t.Fatal(err)
 	}
-	r := i.with(filepath.Join(i.Current(), "runwhp.exe"), "", "check")
+	r := i.with(i.Program(), "", "check")
 	if r.code != 1 || !strings.Contains(r.stdout, "runwhp-init is missing") || !strings.Contains(r.stdout, "antivirus") {
 		t.Errorf("check, with a file gone: exit %d\n%s", r.code, r.stdout)
 	}
@@ -306,7 +307,7 @@ func TestInstallUpgrade(t *testing.T) {
 	if st := i.now("docker-api", "status"); !strings.Contains(st, "1.0.2-noinit") {
 		t.Errorf("the Engine API is not the new version's:\n%s", st)
 	}
-	if r := i.with(filepath.Join(i.Current(), "runwhp.exe"), "", runArgs(img, "true")...); r.code == 0 {
+	if r := i.with(i.Program(), "", runArgs(img, "true")...); r.code == 0 {
 		t.Fatal("the version without an init ran a container: the test proves nothing")
 	}
 	i.now("exec", "policy", "kill", "1")
@@ -368,7 +369,7 @@ func TestUninstall(t *testing.T) {
 	if r := i.uninstall(""); r.code != 3 || !strings.Contains(r.stderr, "web") {
 		t.Errorf("with a container running: exit %d", r.code)
 	}
-	if st := i.state("web"); st.Status != "running" || gone(i.Current()) {
+	if st := i.state("web"); st.Status != "running" || gone(i.Bin()) {
 		t.Fatalf("refused, it took something: the container is %s", st.Status)
 	}
 	if r := i.uninstall("", "-Stop"); r.code != 0 || !strings.Contains(r.stdout, i.root) {
@@ -483,7 +484,7 @@ func TestInstallDaemon(t *testing.T) {
 	}
 	i := newInstallation(t)
 	i.setup(releaseOf(t, "1.0.1"))
-	t.Cleanup(func() { i.with(filepath.Join(i.Current(), "runwhp.exe"), "", "daemon", "disable") })
+	t.Cleanup(func() { i.with(i.Program(), "", "daemon", "disable") })
 	enable := []string{"daemon", "enable", "--docker-api"}
 	if mode != "s4u" {
 		enable = append(enable, "--logon-only")

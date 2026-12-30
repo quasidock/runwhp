@@ -70,8 +70,8 @@ param(
         # This session finds it too, and those started from it.
         if (-not $NoPath) {
             $keys = if ($env:RUNWHP_SETUP_KEY) { "HKCU:\$env:RUNWHP_SETUP_KEY\Uninstall\runwhp" } else { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\runwhp' }
-            $current = Join-Path (Get-ItemProperty -LiteralPath $keys).InstallLocation 'current'
-            if (($env:Path -split ';') -notcontains $current) { $env:Path = $env:Path.TrimEnd(';') + ';' + $current }
+            $bin = Join-Path (Get-ItemProperty -LiteralPath $keys).InstallLocation 'bin'
+            if (($env:Path -split ';') -notcontains $bin) { $env:Path = $env:Path.TrimEnd(';') + ';' + $bin }
         }
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

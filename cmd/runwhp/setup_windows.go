@@ -103,7 +103,7 @@ func cmdSetup(args []string) int {
 	}
 	switch {
 	case o.placed:
-		// Current may not be there yet for Of to know l by.
+		// Bin may not be there yet for Of to know l by.
 		version = filepath.Base(filepath.Dir(exe))
 		if !strings.EqualFold(l.Version(version), filepath.Dir(exe)) {
 			errorf("--placed is for runwhp's own use")
@@ -116,6 +116,10 @@ func cmdSetup(args []string) int {
 
 	if p := hostcheck.Diagnose(hostcheck.Facts{Usable: true, Arm64: hostcheck.IsArm64()}); p != nil {
 		errorf("%v", p)
+		return 1
+	}
+	if err := l.Free(); err != nil {
+		errorf("%v", err)
 		return 1
 	}
 	release, err := lockSetup(l)
@@ -152,7 +156,7 @@ func cmdSetup(args []string) int {
 func lockSetup(l install.Layout) (func(), error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	release, err := storefile.Lock(ctx, filepath.Join(l.Root, "setup"))
+	release, err := storefile.Lock(ctx, strings.TrimSuffix(l.Lock(), ".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("waiting for another setup of runwhp: %w", err)
 	}
@@ -168,11 +172,20 @@ func finishSetup(l install.Layout, version string, o setupOptions) int {
 		return 1
 	}
 	keys, code := install.UserKeys(), 0
+	// At the root, as the version that has it may go first.
+	script, err := os.ReadFile(filepath.Join(l.Version(version), "uninstall.ps1"))
+	if err == nil {
+		err = os.WriteFile(l.Uninstaller(), script, 0o644)
+	}
+	if err != nil {
+		errorf("the script that removes runwhp: %v", err)
+		code = 1
+	}
 	added := false
 	if !o.noPath {
 		var err error
-		if added, err = keys.AddToPath(l.Current(), filepath.Join(l.Root, "path-before.txt")); err != nil {
-			errorf("%v; add %s yourself", err, l.Current())
+		if added, err = keys.AddToPath(l.Bin(), filepath.Join(l.Root, "path-before.txt")); err != nil {
+			errorf("%v; add %s yourself", err, l.Bin())
 			code = 1
 		}
 	}
@@ -262,7 +275,7 @@ func containersOf(root string, match func(l install.Layout, version string) bool
 		if !c.State.Active() || c.State.Pid == 0 {
 			continue
 		}
-		if l, v, ok := install.Of(install.ImagePath(c.State.Pid)); ok && match(l, v) {
+		if l, v, ok := install.Of(selfexe.ImagePath(c.State.Pid)); ok && match(l, v) {
 			name := c.Name
 			if name == "" {
 				name = c.Short()
@@ -277,7 +290,7 @@ func containersOf(root string, match func(l install.Layout, version string) bool
 // ofLayout reports whether the process pid is installed at l, and as which
 // version.
 func ofLayout(pid int, l install.Layout) (string, bool) {
-	of, v, ok := install.Of(install.ImagePath(pid))
+	of, v, ok := install.Of(selfexe.ImagePath(pid))
 	return v, ok && strings.EqualFold(of.Root, l.Root)
 }
 
@@ -356,8 +369,9 @@ func stopAPI(pipe string, st *apiStatus) error {
 	return nil
 }
 
-// removeSetup removes the runwhp installed at l, all but the folder of the
-// version that runs this, which uninstall.ps1 removes once it has ended.
+// removeSetup removes the runwhp installed at l, all but bin and the folder
+// of the version that runs this, which uninstall.ps1 removes once it has
+// ended.
 func removeSetup(l install.Layout, o setupOptions) int {
 	fail := func(format string, a ...any) int {
 		errorf(format, a...)
@@ -425,21 +439,14 @@ func removeSetup(l install.Layout, o setupOptions) int {
 
 	code := 0
 	keys := install.UserKeys()
-	for _, err := range []error{keys.RemoveFromPath(l.Current()), removeDockerContext(apiContextName(root)), keys.Unregister()} {
+	for _, err := range []error{keys.RemoveFromPath(l.Bin()), removeDockerContext(apiContextName(root)), keys.Unregister()} {
 		if err != nil {
 			errorf("%v", err)
 			code = 1
 		}
 	}
-	if _, version, ok := install.Of(selfPath()); ok {
-		l.Sweep(version)
-	} else {
-		l.Sweep()
-	}
-	if err := os.Remove(l.Current()); err != nil { // the junction, not what it leads to
-		errorf("%v", err)
-		code = 1
-	}
+	_, version, _ := install.Of(selfPath())
+	l.Sweep(version)
 	os.Remove(filepath.Join(l.Root, "path-before.txt"))
 
 	switch _, err := os.Stat(root); {
@@ -486,7 +493,7 @@ func stopAll(root string, names []string) error {
 func waitGone(l install.Layout, d time.Duration) ([]install.Process, error) {
 	said := false
 	for start := time.Now(); ; time.Sleep(200 * time.Millisecond) {
-		left, err := install.Running(l.Versions())
+		left, err := install.Running(l.Root)
 		if err != nil || len(left) == 0 || time.Since(start) > d {
 			return left, err
 		}
