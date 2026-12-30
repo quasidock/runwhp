@@ -1,0 +1,131 @@
+# Builds a release and tries it on a clean Windows: on each push to main that
+# touches what it is made of, and for a tag vX.Y.Z or vX.Y.Z-rc.N, whose files
+# it then attests and puts in a draft release, for a person to publish. See
+# "Releases" in README.md.
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: ["**.go", "**/go.mod", "**/go.sum", "release/**", .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            guest/buildkitd/go.sum
+      - name: Build
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          sh release/build.sh out/release
+          cd out/release && sha256sum runwhp-windows-amd64.zip runwhp/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: out/release
+
+  # The wizard is made on Windows, from the same files.
+  wizard:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+          path: out/release
+      - name: Fetch Inno Setup
+        run: |
+          $is = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $is
+          if ((Get-FileHash $is).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'this is another Inno Setup' }
+          Start-Process $is -Wait -ArgumentList '/PORTABLE=1', '/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=$env:RUNNER_TEMP\inno"
+      - name: Build the wizard
+        run: |
+          $version = (Get-Item out\release\runwhp\runwhp.exe).VersionInfo.ProductVersion
+          & "$env:RUNNER_TEMP\inno\ISCC.exe" /Q "/DVersion=$version" "/DFrom=$PWD\out\release\runwhp" "/O$PWD\out\release" release\setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item out\release\runwhp -Recurse
+          go run ./release/pack -sums out/release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content out\release\SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out/release
+
+  try:
+    needs: wizard
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        powershell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out/release
+      - name: Install, run, upgrade and remove
+        shell: pwsh
+        run: .\release\try.ps1 -Release "$PWD\out\release" -PowerShell ${{ matrix.powershell }}
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=
+          case $TAG in *-rc.*) pre=--prerelease ;; esac
+          gh release create "$TAG" --draft $pre --verify-tag --title "runwhp ${TAG#v}" --generate-notes release/*
